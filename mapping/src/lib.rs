@@ -130,4 +130,28 @@ mod tests {
         let vp = Viewport { width: 1920, height: 1080 };
         assert_eq!(client_to_host(&d, vp, 100.0, 10.0), None);
     }
+
+    #[test]
+    fn topology_changed_recomputes_mapping() {
+        let before = VirtualDesktop::from_json(r#"{"monitors":[
+          {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
+          {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":96,"primary":false}
+        ]}"#);
+        let s = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/topology_changed.json"
+        )).unwrap();
+        let after = VirtualDesktop::from_json(&s);
+
+        assert_eq!(before.bounds(), Rect { x: 0, y: 0, w: 3840, h: 1080 });
+        assert_eq!(after.bounds(), Rect { x: 0, y: 0, w: 1280, h: 720 });
+        assert_ne!(before.bounds(), after.bounds());
+
+        let vp = Viewport { width: 1920, height: 1080 };
+        let p_before = client_to_host(&before, vp, 1500.0, 270.0);
+        let p_after = client_to_host(&after, vp, 1500.0, 270.0);
+        assert_eq!(p_before, Some((3000, 0)));
+        assert_eq!(p_after, Some((1000, 180)));
+        assert_ne!(p_before, p_after);
+    }
 }
