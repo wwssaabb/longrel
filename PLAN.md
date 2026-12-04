@@ -3,6 +3,34 @@
 > 拆到 2-5 分钟粒度。每个任务含精确文件路径、可粘贴代码或明确改法、验证命令。
 > 执行纪律：先写失败测试（RED）→ 写最少代码通过（GREEN）→ 提交。不得跳过测试。
 
+## 变更记录（v2，2026-12-05）
+
+本版依据 `docs/REVIEW.md` 的审视结论修订，`docs/PLAN-FIXES.md` 给出逐项替换代码（已复算验证）。
+
+| 编号 | 变更点 | 类型 | 影响范围 | 优先级 |
+|---|---|---|---|---|
+| CH-01 | C9 期望值 `(3000,0)` → `(3000,540)` | 修正错误 | 任务 C9 | 🔴 P0 |
+| CH-02 | C10 删除 `dpi/96` 双重缩放，直接返回虚拟桌面物理像素 | 修正错误 | 任务 C10、C14 | 🔴 P0 |
+| CH-03 | C11 换用有黑边的布局（原用例等比无黑边，断言永真失败） | 修正错误 | 任务 C11 | 🔴 P0 |
+| CH-04 | C12 越界判定合并进 C10，C12 改为纯验证任务 | 结构调整 | 任务 C10、C12 | 🔴 P0 |
+| CH-05 | 新增 C16：`to_sendinput()` 归一化（0–65535） | 新增任务 | 阶段 C 全局、C14 | 🔴 P0 |
+| CH-06 | 规格第 153 行修正：SendInput 需归一化坐标，非物理像素 | 修正规格 | 规格摘要 | 🔴 P0 |
+| CH-07 | B4 由「软件编码参数调优」改为「确认硬件编码链路」 | 方向调整 | 任务 B4、B5 | 🟠 P1 |
+| CH-08 | A8 增加分段延迟拆解（抓屏/编码/传输/解码/注入） | 补充 | 任务 A8 | 🟠 P1 |
+| CH-09 | D1/D2 `switch()` 增加 seq 参数与幂等保护 | 修正缺陷 | 任务 D1、D2、D4 | 🟠 P1 |
+| CH-10 | D3/D4 `&'static str` 改为 `Key` 枚举，补 Win 键与鼠标按键 | 修正缺陷 | 任务 D3、D4、D9 | 🟠 P1 |
+| CH-11 | D8 验证命令由 `nc` 改为 PowerShell / 集成测试 | 修正错误 | 任务 D8 | 🟠 P1 |
+| CH-12 | 新增 C17：权限 / DPI 感知 / 混合 DPI 平台基线 | 新增任务 | 阶段 C 全局 | 🟠 P1 |
+| CH-13 | A9 新增编译缓存（sccache）；A10 新增最小 CI | 新增任务 | 阶段 A、工程 | 🟡 P2 |
+| CH-14 | 执行纪律增加第 6 条：patch 重放失败预案 | 补充 | 执行纪律 | 🟡 P2 |
+| CH-15 | 工期由 12h 重估为 19–26h | 修正估算 | 预估工作量 | 🟡 P2 |
+
+**任务数**：43 → 47（新增 C16、C17、A9、A10 共 4 个；C12 由实现任务转为验证任务，仍保留）
+
+**未变更**：阶段划分、自研范围（仅坐标映射 + 切换一致性）、vendor 只读 + patch 策略、TDD 纪律、目标与非目标。
+
+---
+
 ## 0. 规格摘要（已由 grill 确认，不再变更）
 
 | 项 | 决策 |
@@ -101,8 +129,49 @@ cmake --build vendor/deskflow/build --parallel
 2. 控制端用 OBS 或手机 120fps 录像，同时拍到秒表和本地鼠标点击瞬间
 3. 逐帧数：点击发生帧 → 被控端画面变化帧，取 20 次中位数
 4. 记录单位 ms，目标：阶段 B 结束 ≤ 50ms，阶段 C 结束 ≤ 30ms
+
+## 分段延迟拆解（软件侧，用于定位瓶颈）
+1. 抓屏延迟：DXGI Desktop Duplication 取帧耗时
+2. 编码延迟：hwcodec 编码单帧耗时（硬件编码应 < 3ms）
+3. 传输延迟：局域网 RTT（ping 目标机，20 次取中位数）
+4. 解码渲染延迟：控制端解码 + 呈现耗时
+5. 输入注入延迟：SendInput 调用到目标窗口响应
+- 记录方式：RustDesk QoS 统计面板 + 抓包 RTT
+- 录像数帧法（120fps，单帧 8.3ms，误差占 30ms 目标约 27%）仅用于端到端交叉验证，
+  不作为「优化是否生效」的唯一依据
 ```
-- 验证：`grep -c '延迟测量方法' docs/baseline.md` 输出 `1`
+- 验证：`grep -c '延迟测量方法' docs/baseline.md` 输出 `1`；`grep -c '分段延迟拆解' docs/baseline.md` 输出 `1`
+
+### 任务 A9：配置编译缓存（CH-13 新增）
+- 文件路径：`docs/baseline.md`
+- 要做的：安装并启用 sccache，避免 B5 / C15 / D10 三次重编译 RustDesk 每次耗时 20–40min
+```bash
+cargo install sccache
+# 写入项目 .cargo/config.toml
+# [build]
+# rustc-wrapper = "sccache"
+```
+- 验证：`sccache --show-stats` 输出非空；`docs/baseline.md` 含「编译缓存」
+- 说明：RustDesk 与 Deskflow 的 target / build 目录在 vendor 下，注意缓存体积
+
+### 任务 A10：建立最小 CI（CH-13 新增）
+- 文件路径：`.github/workflows/ci.yml`（新建）
+- 要做的：写入
+```yaml
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path mapping/Cargo.toml
+      - run: cargo test --manifest-path handoff/Cargo.toml
+      - run: cargo build --manifest-path bridge/Cargo.toml
+```
+- 验证：`test -s .github/workflows/ci.yml && grep -c 'cargo test' .github/workflows/ci.yml` 输出 ≥2
+- 说明：CI 只覆盖三个自研 crate，不编译 vendor（避免 CI 超时）
 
 ---
 
@@ -123,14 +192,24 @@ cmake --build vendor/deskflow/build --parallel
 - 要做的：按 A8 方法测 20 次，把中位数写入「阶段 B 基线」小节
 - 验证：`docs/baseline.md` 含 `阶段 B 基线` 且后面跟一个数字 + `ms`
 
-### 任务 B4：调优编码参数（无 B 帧）
-- 文件路径：`vendor/rustdesk/patches/low_latency.patch`（新建，记录改法，不改 vendor 源码本体）
-- 要做的：定位编码配置（执行 `grep -rn 'BFrames\|bframes\|RC_METHOD\|CBR' vendor/rustdesk/src vendor/rustdesk/libs | head -20`），把 B 帧设为 0、码控设 CBR、GOP 设为 30，写成 patch 文件
-- 验证：`test -s vendor/rustdesk/patches/low_latency.patch && echo OK`
+### 任务 B4：确认硬件编码链路生效（CH-07，延迟优化主路径）
+- 文件路径：`docs/baseline.md`
+- 要做的：
+  1. 被控端 RustDesk「设置 → 显示」启用 H.264 / H.265 硬件编码
+  2. 记录编码器型号（NVENC / AMF / QSV）、显卡型号与驱动版本到「硬件编码」小节
+  3. 若硬件编码不可用，记录降级原因，任务 B5 改走软件编码参数调优
+- 验证：`docs/baseline.md` 含「硬件编码」小节且写明编码器型号
+- 依据：RustDesk 的 hwcodec（NVENC/AMF/QSV）官方标注 latency-free，1080p 单帧编码 1–3ms；
+  软件 x264 约十几毫秒。这是延迟的最大单项收益，优先级高于 B 帧 / 码控等软件编码参数。
+- 注意：`BFrames` / `RC_METHOD` / `CBR` 是 FFmpeg/x264 符号，RustDesk 走 hwcodec 封装，
+  直接 grep 大概率搜不到，不要在此处耗时。
 
-### 任务 B5：应用 patch 并复测延迟
-- 文件路径：`vendor/rustdesk/`
-- 要做的：`git -C vendor/rustdesk apply patches/low_latency.patch`，重新执行 A6 编译，按 A8 复测，写入「阶段 B 调优后」小节
+### 任务 B5：应用编码配置并复测延迟
+- 文件路径：`vendor/rustdesk/`、`docs/baseline.md`
+- 要做的：若 B4 硬件编码已生效，本任务仅复测并记录；若降级到软件编码，则按原方案
+  定位编码配置（`grep -rn 'BFrames\|bframes\|RC_METHOD\|CBR' vendor/rustdesk/src vendor/rustdesk/libs | head -20`），
+  把 B 帧设为 0、码控设 CBR、GOP 设为 30，写成 `vendor/rustdesk/patches/low_latency.patch` 后应用。
+  重新执行 A6 编译，按 A8 复测，写入「阶段 B 调优后」小节
 - 验证：编译退出码 0；`docs/baseline.md` 含「阶段 B 调优后」且数值 ≤ 基线
 
 ### 任务 B6：单屏坐标映射冒烟
@@ -150,7 +229,11 @@ cmake --build vendor/deskflow/build --parallel
 ## 阶段 C：多屏坐标映射（自研核心 ①，全程 TDD）
 
 > 坐标系约定：被控端 Windows 虚拟桌面坐标（主屏左上为原点，副屏可为负坐标）。
-> 注入 API（SendInput）期望的是**被控端物理像素坐标**，因此采集端与注入端必须共用同一个 `VirtualDesktop` 矩阵，不能各算各的。
+> `rect` 存放的**已是物理像素坐标**。注入时 SendInput 需要 0..=65535 归一化绝对坐标，
+> 由 `to_sendinput()` 统一换算（见任务 C16），调用方须同时设置
+> `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`。
+> 采集端与注入端必须共用同一个 `VirtualDesktop` 矩阵，不能各算各的。
+> ⚠️ 映射链路**不做任何 DPI 换算**：DPI 只影响 `rect` 的取值来源（由被控端采集时决定）。
 
 ### 任务 C1：建 mapping crate 并写第一个失败测试
 - 文件路径：`mapping/Cargo.toml`、`mapping/src/lib.rs`（新建）
@@ -317,7 +400,7 @@ pub fn fit_transform(bounds: Rect, vp: Viewport) -> Transform {
 ```
 - 验证：`cd mapping && cargo test` 全绿（GREEN）
 
-### 任务 C9：为客户端→被控端坐标映射写失败测试
+### 任务 C9：为客户端→被控端坐标映射写失败测试（CH-01 修正）
 - 文件路径：`mapping/src/lib.rs`
 - 要做的：追加
 ```rust
@@ -331,74 +414,176 @@ fn maps_client_to_second_monitor() {
     ]}"#);
     let vp = Viewport { width: 1920, height: 540 };
     let p = client_to_host(&d, vp, 1500.0, 270.0).unwrap();
-    assert_eq!(p, (3000, 0));
+    assert_eq!(p, (3000, 540));
 }
 ```
 - 验证：`cd mapping && cargo test` 失败（RED）
+- 推导（已复算）：bounds 3840×1080，视口 1920×540 → scale=0.5，offset=(0,0)；
+  `(1500,270) → (3000,540)`，落在显示器 b 内。
+- ⚠️ 原期望值 `(3000, 0)` 是错的：`py=270` 经 scale=0.5 映射应得 `vy=540`。
 
-### 任务 C10：实现 client_to_host 并转绿
+### 任务 C10：实现 client_to_host 并转绿（CH-02 / CH-04 修正）
 - 文件路径：`mapping/src/lib.rs`
 - 要做的：
 ```rust
+/// 视口像素坐标 → 被控端虚拟桌面物理像素坐标。
+/// `rect` 已是物理像素（Windows 虚拟桌面坐标），SendInput 也需要物理像素，
+/// 因此不做任何 DPI 换算。DPI 只影响 `rect` 的取值来源，不参与映射。
 pub fn client_to_host(d: &VirtualDesktop, vp: Viewport, px: f64, py: f64) -> Option<(i32, i32)> {
-    let t = fit_transform(d.bounds(), vp);
-    let vx = ((px - t.offset_x) / t.scale) as i32 + d.bounds().x;
-    let vy = ((py - t.offset_y) / t.scale) as i32 + d.bounds().y;
-    let m = d.monitor_at(vx, vy)?;
-    let scale = m.dpi as f64 / 96.0;
-    Some((((vx - m.rect.x) as f64 / scale) as i32 + m.rect.x,
-          ((vy - m.rect.y) as f64 / scale) as i32 + m.rect.y))
+    let b = d.bounds();
+    let t = fit_transform(b, vp);
+    let vx = ((px - t.offset_x) / t.scale) as i32 + b.x;
+    let vy = ((py - t.offset_y) / t.scale) as i32 + b.y;
+    if vx < b.x || vy < b.y || vx >= b.x + b.w as i32 || vy >= b.y + b.h as i32 {
+        return None;
+    }
+    d.monitor_at(vx, vy)?;
+    Some((vx, vy))
 }
 ```
 - 验证：`cd mapping && cargo test` 全绿（GREEN）
-- 自检：DPI 缩放只在 monitor 内、加回 `m.rect.x/y` 的偏移，不做跨屏累加
+- 自检：返回值即为虚拟桌面物理像素，**不做 DPI 缩放**；`bounds()` 缓存为局部变量 `b`，避免重复遍历
+- ⚠️ 原实现按 `dpi/96` 缩放是**双重缩放**：`rect` 与 SendInput 都用物理像素，再除一次会让
+  144dpi 屏上的坐标偏到 `(2640, 360)`，与 C9 期望值永不匹配。
 
-### 任务 C11：为越界与黑边点击写失败测试
+### 任务 C11：为越界与黑边点击写失败测试（CH-03 修正）
 - 文件路径：`mapping/src/lib.rs`
 - 要做的：追加
 ```rust
 #[test]
 fn letterbox_click_returns_none() {
+    // 双屏横排 3840x1080，视口 1920x1080 → scale=0.5, offset_y=270
+    // 上方 0..270 为黑边区，点击 py=10 落在黑边内，应返回 None
     let d = VirtualDesktop::from_json(r#"{"monitors":[
-      {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true}
+      {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
+      {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":96,"primary":false}
     ]}"#);
     let vp = Viewport { width: 1920, height: 1080 };
     assert_eq!(client_to_host(&d, vp, 100.0, 10.0), None);
 }
 ```
 - 验证：`cd mapping && cargo test` 失败（RED）
+- ⚠️ 原用例用单屏 1920×1080 + 视口 1920×1080，等比时**不存在黑边**，点击必然有效，
+  断言 `None` 永远失败。必须用有黑边的布局。
 
-### 任务 C12：实现越界判定
+### 任务 C12：验证越界用例转绿（CH-04，由实现任务转为验证任务）
 - 文件路径：`mapping/src/lib.rs`
-- 要做的：在 `client_to_host` 计算 `vx/vy` 后、`monitor_at` 之前插入
-```rust
-let b = d.bounds();
-if vx < b.x || vy < b.y || vx >= b.x + b.w as i32 || vy >= b.y + b.h as i32 {
-    return None;
-}
-```
-- 验证：`cd mapping && cargo test` 全绿（GREEN）
+- 要做的：越界判定已合并进 C10 的 `client_to_host`，本任务**无需再改代码**，只做验证。
+  若 C11 仍为 RED，读错误输出确认是越界判定缺失还是布局问题，一次修好，不做试错补丁
+- 验证：`cd mapping && cargo test` 全绿（GREEN）；`grep -c 'vx < b.x' mapping/src/lib.rs` 输出 ≥1
 
 ### 任务 C13：写拓扑变化重协商测试
 - 文件路径：`mapping/src/lib.rs`，夹具 `tests/fixtures/topology_changed.json`
 - 要做的：夹具写一个单屏 1280x720、dpi 120 的布局；追加测试断言 `bounds()` 与 `client_to_host()` 在换布局后结果变化
 - 验证：`cd mapping && cargo test` 全绿；`grep -c topology_changed mapping/src/lib.rs` 输出 ≥1
+- ⚠️ 本任务只覆盖"换了布局后结果变化"，**未覆盖如何检测拓扑变化**（WM_DISPLAYCHANGE /
+  RegisterDeviceNotification），也未处理重协商瞬间的坐标跳变。见任务 C17。
 
 ### 任务 C14：把 mapping 接入 RustDesk 事件处理
 - 文件路径：`vendor/rustdesk/patches/mapping_integration.patch`
-- 要做的：定位输入事件入口（`grep -rn 'on_mouse\|handle_mouse\|mouse_event' vendor/rustdesk/src | head -20`），把原始坐标替换为 `kvm_mapping::client_to_host(&desktop, vp, x, y)` 的返回值；写成 patch
-- 验证：`test -s vendor/rustdesk/patches/mapping_integration.patch && echo OK`
+- 要做的：定位输入事件入口（`grep -rn 'on_mouse\|handle_mouse\|mouse_event' vendor/rustdesk/src | head -20`），把原始坐标替换为 `kvm_mapping::client_to_host(&desktop, vp, x, y)` 的返回值，**再经 `to_sendinput()` 归一化后**写入 `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 的 `dx/dy`；写成 patch
+- 验证：`test -s vendor/rustdesk/patches/mapping_integration.patch && echo OK`；patch 中同时出现 `client_to_host` 与 `to_sendinput`
+- 依赖：C10、C16 完成
 
 ### 任务 C15：应用 patch 并做真实多屏冒烟
 - 文件路径：`vendor/rustdesk/`、`docs/baseline.md`
 - 要做的：`git -C vendor/rustdesk apply patches/mapping_integration.patch`，重新编译，按 A8 复测，写入「阶段 C 多屏」小节
 - 验证：编译退出码 0；`docs/baseline.md` 含「阶段 C 多屏」；真实两屏下鼠标跨屏无跳变、延迟 ≤ 30ms
 
+### 任务 C16：物理像素 → SendInput 归一化（CH-05 新增，全程 TDD）
+- 文件路径：`mapping/src/lib.rs`
+- 要做的：先写失败测试
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Normalized { pub x: u16, pub y: u16 }
+
+/// 虚拟桌面物理像素 → SendInput 的 0..=65535 归一化绝对坐标。
+/// 调用方必须同时设置 MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK。
+pub fn to_sendinput(bounds: Rect, px: i32, py: i32) -> Normalized { unimplemented!() }
+
+#[test]
+fn normalizes_to_65535_range() {
+    let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+    assert_eq!(to_sendinput(b, 0, 0), Normalized { x: 0, y: 0 });
+    assert_eq!(to_sendinput(b, 3839, 1079), Normalized { x: 65535, y: 65535 });
+}
+
+#[test]
+fn normalizes_monotonically() {
+    let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+    let a = to_sendinput(b, 1000, 500);
+    let c = to_sendinput(b, 2000, 600);
+    assert!(c.x > a.x && c.y > a.y);
+}
+
+#[test]
+fn normalizes_clamps_out_of_bounds() {
+    let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+    assert_eq!(to_sendinput(b, -500, -500), Normalized { x: 0, y: 0 });
+    assert_eq!(to_sendinput(b, 99999, 99999), Normalized { x: 65535, y: 65535 });
+}
+
+#[test]
+fn normalizes_with_negative_origin() {
+    let b = Rect { x: -1920, y: -200, w: 3840, h: 1280 };
+    assert_eq!(to_sendinput(b, -1920, -200), Normalized { x: 0, y: 0 });
+    assert_eq!(to_sendinput(b, 1919, 1079), Normalized { x: 65535, y: 65535 });
+}
+```
+- 实现：
+```rust
+pub fn to_sendinput(bounds: Rect, px: i32, py: i32) -> Normalized {
+    let w = (bounds.w as i64 - 1).max(1);
+    let h = (bounds.h as i64 - 1).max(1);
+    let x = ((px as i64 - bounds.x as i64) * 65535 + w / 2) / w;
+    let y = ((py as i64 - bounds.y as i64) * 65535 + h / 2) / h;
+    Normalized {
+        x: x.clamp(0, 65535) as u16,
+        y: y.clamp(0, 65535) as u16,
+    }
+}
+```
+- 验证：`cd mapping && cargo test` 全绿（GREEN）
+- 自检：用 `i64` 防止 `3840 * 65535` 溢出；四舍五入而非截断；clamp 兜底越界
+- ⚠️ 不要断言「中点映射到 32768」：归一化把 `[0, w-1]` 映射到 `[0, 65535]`，
+  几何中点 `(1920, 540)` 实际得到 `(32776, 32798)`。用边界 + 单调性断言更稳。
+- 依据：SendInput 在 `MOUSEEVENTF_ABSOLUTE` 下要求 dx/dy 为 0–65535 归一化值；
+  直接传像素会被 Windows 当成相对位移，光标几乎不动 → 多屏 KVM 最典型的"鼠标漂移"症状。
+
+### 任务 C17：平台权限与 DPI 感知基线（CH-12 新增）
+- 文件路径：`docs/platform-notes.md`（新建）
+- 要做的：逐项实测并记录
+```markdown
+## DPI 感知
+- 被控端进程必须声明 Per-Monitor DPI Aware V2，否则 Windows 会系统级缩放坐标，
+  与 `rect` 物理像素不一致
+- 验证：GetDpiForWindow 返回值与显示器实际 DPI 一致
+
+## 输入注入边界
+- 管理员权限窗口（任务管理器、UAC 弹窗）：SendInput 无法注入到更高完整性级别进程
+  → 需确认 RustDesk 服务端是否以 SYSTEM 权限运行
+- 安全桌面（Ctrl+Alt+Del、锁屏）：无法注入，属已知限制
+- 多用户会话：确认输入归属当前交互会话
+
+## 混合 DPI
+- 125% / 150% / 175% 混合布局下的边界取整行为
+- 竖屏（90°/270°）下 rect 语义与坐标方向
+
+## 拓扑变更检测
+- 监听方式：WM_DISPLAYCHANGE / RegisterDeviceNotification
+- 重协商瞬间的坐标跳变处理：切换期间丢弃输入事件，避免光标瞬移
+
+## Windows 版本
+- Win10 与 Win11 虚拟桌面行为差异
+```
+- 验证：`test -s docs/platform-notes.md && grep -c '^## ' docs/platform-notes.md` 输出 ≥5
+- 优先级：🟠 P1。**必须在 C15 真实多屏冒烟前完成**，否则权限类问题会伪装成映射 bug
+
 ---
 
 ## 阶段 D：切换状态一致性（自研核心 ②，全程 TDD）
 
-### 任务 D1：定义切换状态机失败测试
+### 任务 D1：定义切换状态机失败测试（CH-09 修正）
 - 文件路径：`handoff/Cargo.toml`、`handoff/src/lib.rs`（新建）
 - 要做的：Cargo.toml 同 C1（去掉 serde_json，保留 serde 可选）；lib.rs 写入
 ```rust
@@ -409,17 +594,26 @@ pub enum Owner { Local, Remote }
 pub enum Side { Left, Right }
 
 #[derive(Debug, Clone, Default)]
-pub struct Modifiers { pub ctrl: bool, pub alt: bool, pub shift: bool }
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,        // ← CH-10：补 Win 键
+    pub mouse_left: bool, // ← CH-10：补鼠标按键，防拖拽状态残留
+    pub mouse_right: bool,
+}
 
 pub struct Handoff {
     pub owner: Owner,
     pub modifiers: Modifiers,
     pub clipboard_owner: Owner,
+    last_seq: u64,        // ← CH-09：幂等保护
 }
 
 impl Handoff {
     pub fn new() -> Self { unimplemented!() }
-    pub fn switch(&mut self) -> Owner { unimplemented!() }
+    /// 返回 Some(new_owner) 表示已切换；None 表示重复 seq，已忽略。
+    pub fn switch(&mut self, seq: u64) -> Option<Owner> { unimplemented!() }
 }
 
 #[cfg(test)]
@@ -428,38 +622,61 @@ mod tests {
     #[test]
     fn switch_flips_owner() {
         let mut h = Handoff::new();
-        assert_eq!(h.switch(), Owner::Remote);
-        assert_eq!(h.switch(), Owner::Local);
+        assert_eq!(h.switch(1), Some(Owner::Remote));
+        assert_eq!(h.switch(2), Some(Owner::Local));
+    }
+
+    #[test]
+    fn duplicate_seq_is_ignored() {
+        let mut h = Handoff::new();
+        assert_eq!(h.switch(5), Some(Owner::Remote));
+        assert_eq!(h.switch(5), None);          // 重发，不重复切换
+        assert_eq!(h.owner, Owner::Remote);
     }
 }
 ```
 - 验证：`cd handoff && cargo test` 失败（RED）
+- 依据：IPC 协议（D7）规定 seq + ack + 200ms 重发。若 `switch()` 无 seq 去重，
+  ack 丢失 → 重发 → 二次 switch → **控制权被意外切回**。
 
-### 任务 D2：实现状态机基础
+### 任务 D2：实现状态机基础（CH-09 修正）
 - 文件路径：`handoff/src/lib.rs`
 - 要做的：
 ```rust
 impl Handoff {
     pub fn new() -> Self {
-        Self { owner: Owner::Local, modifiers: Modifiers::default(), clipboard_owner: Owner::Local }
+        Self {
+            owner: Owner::Local,
+            modifiers: Modifiers::default(),
+            clipboard_owner: Owner::Local,
+            last_seq: 0,
+        }
     }
-    pub fn switch(&mut self) -> Owner {
-        self.owner = match self.owner { Owner::Local => Owner::Remote, Owner::Remote => Owner::Local };
-        self.owner
+
+    pub fn switch(&mut self, seq: u64) -> Option<Owner> {
+        if seq == self.last_seq {
+            return None;   // 幂等：重发包直接忽略
+        }
+        self.last_seq = seq;
+        self.owner = match self.owner {
+            Owner::Local => Owner::Remote,
+            Owner::Remote => Owner::Local,
+        };
+        Some(self.owner)
     }
 }
 ```
 - 验证：`cd handoff && cargo test` 全绿（GREEN）
 
-### 任务 D3：为修饰键粘滞写失败测试
+### 任务 D3：为修饰键粘滞写失败测试（CH-10 修正）
 - 文件路径：`handoff/src/lib.rs`
 - 要做的：追加
 ```rust
 #[derive(Debug, Clone, PartialEq)]
-pub enum HandoffEvent { InjectKeyUp(&'static str), RestoreFocus }
+pub enum HandoffEvent { InjectKeyUp(Key), ReleaseMouseButtons, RestoreFocus }
 
 impl Handoff {
-    pub fn on_switch_with_modifiers(&mut self) -> Vec<HandoffEvent> { unimplemented!() }
+    pub fn on_switch_with_modifiers(&mut self, seq: u64) -> Vec<HandoffEvent> { unimplemented!() }
 }
 
 #[test]
@@ -467,31 +684,59 @@ fn releases_held_modifiers_on_switch() {
     let mut h = Handoff::new();
     h.modifiers.ctrl = true;
     h.modifiers.alt = true;
-    let events = h.on_switch_with_modifiers();
-    assert!(events.contains(&HandoffEvent::InjectKeyUp("ctrl")));
-    assert!(events.contains(&HandoffEvent::InjectKeyUp("alt")));
+    h.modifiers.win = true;
+    h.modifiers.mouse_left = true;
+    let events = h.on_switch_with_modifiers(1);
+    assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Ctrl)));
+    assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Alt)));
+    assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Win)));
+    assert!(events.contains(&HandoffEvent::ReleaseMouseButtons));
     assert!(events.contains(&HandoffEvent::RestoreFocus));
-    assert!(!h.modifiers.ctrl && !h.modifiers.alt);
+    assert!(!h.modifiers.ctrl && !h.modifiers.alt && !h.modifiers.win);
+    assert!(!h.modifiers.mouse_left);
 }
 ```
 - 验证：`cd handoff && cargo test` 失败（RED）
+- ⚠️ 原设计用 `&'static str` 只能承载编译期字面量，**无法运行时映射扫描码**，
+  D9 接入 Deskflow 时会立刻暴露。改用 `Key` 枚举后可映射到 Windows 虚拟键码。
+- 新增 `Key` 枚举定义见 D4。
 
-### 任务 D4：实现修饰键释放
+### 任务 D4：实现修饰键释放（CH-10 修正）
 - 文件路径：`handoff/src/lib.rs`
 - 要做的：
 ```rust
-pub fn on_switch_with_modifiers(&mut self) -> Vec<HandoffEvent> {
-    let mut events = Vec::new();
-    if self.modifiers.ctrl { events.push(HandoffEvent::InjectKeyUp("ctrl")); }
-    if self.modifiers.alt { events.push(HandoffEvent::InjectKeyUp("alt")); }
-    if self.modifiers.shift { events.push(HandoffEvent::InjectKeyUp("shift")); }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key { Ctrl, Alt, Shift, Win }
+
+impl Key {
+    /// 映射到 Windows 虚拟键码，供 SendInput 的 wVk 使用
+    pub fn to_vk(self) -> u16 {
+        match self {
+            Key::Ctrl => 0x11,   // VK_CONTROL
+            Key::Alt => 0x12,    // VK_MENU
+            Key::Shift => 0x10,  // VK_SHIFT
+            Key::Win => 0x5B,    // VK_LWIN
+        }
+    }
+}
+
+pub fn on_switch_with_modifiers(&mut self, seq: u64) -> Vec<HandoffEvent> {
+    let mut events = Vec::with_capacity(6);
+    if self.modifiers.ctrl  { events.push(HandoffEvent::InjectKeyUp(Key::Ctrl)); }
+    if self.modifiers.alt   { events.push(HandoffEvent::InjectKeyUp(Key::Alt)); }
+    if self.modifiers.shift { events.push(HandoffEvent::InjectKeyUp(Key::Shift)); }
+    if self.modifiers.win   { events.push(HandoffEvent::InjectKeyUp(Key::Win)); }
+    if self.modifiers.mouse_left || self.modifiers.mouse_right {
+        events.push(HandoffEvent::ReleaseMouseButtons);
+    }
     self.modifiers = Modifiers::default();
-    self.switch();
+    self.switch(seq);
     events.push(HandoffEvent::RestoreFocus);
     events
 }
 ```
 - 验证：`cd handoff && cargo test` 全绿（GREEN）
+- 自检：`Vec::with_capacity` 避免热路径多次重分配
 
 ### 任务 D5：为剪贴板方向写失败测试
 - 文件路径：`handoff/src/lib.rs`
@@ -502,13 +747,14 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> { uni
 #[test]
 fn clipboard_follows_owner() {
     let mut h = Handoff::new();
-    h.switch();
+    h.switch(1);
     let events = h.on_clipboard_changed(Owner::Remote);
     assert_eq!(h.clipboard_owner, Owner::Remote);
     assert!(events.is_empty());
 }
 ```
 - 验证：`cd handoff && cargo test` 失败（RED）
+- 注意：`switch()` 已带 seq 参数（CH-09）
 
 ### 任务 D6：实现剪贴板归属
 - 文件路径：`handoff/src/lib.rs`
@@ -527,19 +773,35 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 ```markdown
 # IPC 协议（localhost TCP 127.0.0.1:38117，换行分隔 JSON）
 
-- 控制端 → 被控端：`{"type":"switch","to":"remote"}`、`{"type":"keyup","key":"ctrl"}`
-- 被控端 → 控制端：`{"type":"state","owner":"local|remote"}`、`{"type":"clipboard","owner":"local|remote"}`
+- 控制端 → 被控端：`{"type":"switch","to":"remote","seq":1}`、`{"type":"keyup","key":"ctrl","seq":2}`
+- 被控端 → 控制端：`{"type":"state","owner":"local|remote","seq":1}`、`{"type":"clipboard","owner":"local|remote","seq":2}`
 - 所有消息带 `"seq": <u64>`，接收方回 `{"type":"ack","seq":<u64>}`，超时 200ms 重发一次
+- **接收方必须按 seq 去重**：重复 seq 直接回 ack，不重复执行（见 handoff::switch 的幂等保护）
+- 连接建立后先发 `{"type":"hello","role":"controller|controlled"}`，用于识别对端角色
 
 ## 仲裁规则
 同一时刻只有一方持有控制权；热键触发后先发 keyup 释放修饰键，再发 switch，收到 ack 后切焦点。
-```
-- 验证：`test -s docs/ipc-protocol.md && echo OK`
+收到未知 seq 或重复 seq 时，只回 ack，不改变状态。
 
-### 任务 D8：实现桥接服务端骨架
+## 传输注意
+- 必须设置 `TCP_NODELAY`：键鼠事件是小包，Nagle 会引入约 40ms 延迟
+- 200ms 重发对 KVM 切换偏长，若实测感知明显可下调到 50–80ms（记录到 baseline.md）
+```
+- 验证：`test -s docs/ipc-protocol.md && echo OK`；`grep -c 'seq' docs/ipc-protocol.md` 输出 ≥4
+
+### 任务 D8：实现桥接服务端骨架（CH-11 修正）
 - 文件路径：`bridge/src/main.rs`（新建）
-- 要做的：写入最小 TCP 监听 + JSON 行解析（用 `std::net::TcpListener`，绑定 `127.0.0.1:38117`），收到 `switch` 后调用 `handoff::Handoff::on_switch_with_modifiers()`，把返回的事件逐条发回对端
-- 验证：`cd bridge && cargo build` 退出码 0；`echo '{"type":"switch","to":"remote","seq":1}' | nc 127.0.0.1 38117` 能收到 ack
+- 要做的：写入最小 TCP 监听 + JSON 行解析（用 `std::net::TcpListener`，绑定 `127.0.0.1:38117`），
+  设置 `TCP_NODELAY`，收到 `switch` 后调用 `handoff::Handoff::on_switch_with_modifiers(seq)`，
+  把返回的事件逐条发回对端，并回 `ack`
+- 验证：`cd bridge && cargo build` 退出码 0；冒烟方式二选一：
+  - 集成测试：`bridge/tests/smoke.rs` 用 `std::net::TcpStream` 发包，断言收到 ack 与 state
+  - PowerShell（Windows 无 `nc`）：
+    ```bash
+    powershell -Command "$c=New-Object System.Net.Sockets.TcpClient('127.0.0.1',38117);$s=$c.GetStream();$w=New-Object System.IO.StreamWriter($s);$w.WriteLine('{\"type\":\"switch\",\"to\":\"remote\",\"seq\":1}');$w.Flush();$r=New-Object System.IO.StreamReader($s);$r.ReadLine()"
+    ```
+- ⚠️ 原验证命令用了 `nc`，Windows 默认不自带；且实现描述里没提 seq/ack 处理，
+  验证却要求"能收到 ack"，两者不匹配。
 
 ### 任务 D9：接入 Deskflow 热键
 - 文件路径：`vendor/deskflow/patches/handoff_hook.patch`
@@ -591,19 +853,29 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 3. 每完成一个任务立刻提交一次（`-m "阶段X 任务Y：一句话"`），不堆积未验证代码。
 4. 同一问题连续 3 次未解决，停下汇报，不做试错式补丁。
 5. 计划变更必须回头改本文件，不悄悄改实现。
+6. **（CH-14 新增）** `git apply` 失败时，先记录冲突文件与上游 commit，评估是适配还是放弃该 patch；
+   不做强行 `--3way` 或手工改 vendor 源码。patch 冲突超过 2 个任务未解决则停下汇报。
+7. **（CH-14 新增）** 平台类问题（权限、DPI 感知、混合 DPI）先查 `docs/platform-notes.md`，
+   避免把权限问题误判为映射 bug 反复调试。
 
-## 预估工作量
+## 预估工作量（CH-15 重估）
 
-- 阶段 A：约 1 小时（含 clone 和编译等待）
-- 阶段 B：约 2 小时
-- 阶段 C：约 4 小时（TDD 15 个任务，核心难点）
-- 阶段 D：约 3 小时（TDD 10 个任务）
-- 阶段 E：约 2 小时
-- 合计：约 12 小时，可分 3 个工作日推进
+| 阶段 | 原估 | 修订 | 依据 |
+|---|---|---|---|
+| A | 1h | 2–3h | RustDesk 首次 release 编译 20–40min，Deskflow 15–30min |
+| B | 2h | 3h | 硬件编码验证 + 延迟基线 |
+| C | 4h | 8–12h | 15+2 个 TDD 任务；C14/C15 改 RustDesk 源码并重编译 |
+| D | 3h | 4–5h | 幂等改造 + Deskflow 适配 |
+| E | 2h | 2–3h | 保持 |
+| **合计** | **12h** | **19–26h** | 约 4–5 个工作日 |
+
+原 12h 估算未计入 vendor 编译耗时与真实多屏冒烟的调试时间。
 
 ## 已知限制
 
 - 本计划不含 UI（沿用 RustDesk / Deskflow 现有界面）
 - macOS / Linux / 音频 / 文件传输不在本轮范围
 - 公网质量取决于中继带宽，本计划只保证可用，不保证低延迟
+- **安全桌面（Ctrl+Alt+Del、锁屏）无法注入输入**，属平台限制（见 C17）
+- **管理员权限窗口**：取决于 RustDesk 服务端运行权限，需在 C17 实测确认
 
