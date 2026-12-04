@@ -118,4 +118,16 @@ mod tests {
         let p = client_to_host(&d, vp, 1500.0, 270.0).unwrap();
         assert_eq!(p, (3000, 540));
     }
+
+    #[test]
+    fn letterbox_click_returns_none() {
+        // 双屏横排 3840x1080，视口 1920x1080 → scale=0.5, offset_y=270
+        // 上方 0..270 为黑边区，点击 py=10 落在黑边内，应返回 None
+        let d = VirtualDesktop::from_json(r#"{"monitors":[
+          {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
+          {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":96,"primary":false}
+        ]}"#);
+        let vp = Viewport { width: 1920, height: 1080 };
+        assert_eq!(client_to_host(&d, vp, 100.0, 10.0), None);
+    }
 }
