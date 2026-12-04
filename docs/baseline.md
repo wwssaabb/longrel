@@ -29,7 +29,25 @@ RUSTDESK_BIN=rustdesk
 
 ## Wave 0 编译状态（2026-12-05）
 
-| 任务 | 状态 | 阻塞原因 |
+### 更新 2（代理就绪后重试）
+
+- **网络阻塞已解除**：配置 git URL 重写后，`chromium.googlesource.com/webm/libwebm` 依赖已通过 GitHub 镜像 `webmproject/libwebm` 成功拉取。配置（全局 git config）：
+  ```
+  git config --global url."https://github.com/webmproject/libwebm".insteadOf "https://chromium.googlesource.com/webm/libwebm"
+  ```
+  注意：`webmproject/libwebm` 与 googlesource 的 commit hash 体系不同，镜像仅用于绕过网络封锁，若编译期出现 API 不匹配需重新评估。
+- **编译推进到链接阶段**，但暴露共同根因：**本机无 MSVC 链接器**。`link.exe` 实际调用到 GNU coreutils 的 `/usr/bin/link`，报 `extra operand` 错误。A6 与 A7 现为同一阻塞。
+
+| 任务 | 状态 | 阻塞原因（最新） |
 |---|---|---|
-| A6 编译 RustDesk | ❌ 阻塞 | `chromium.googlesource.com/webm/libwebm` 被代理持续返回 502，cargo 依赖 `rust-webm` 的子模块无法拉取。`--depth 1` 子模块已补齐（hbb_common 4aa4ed2），但该上游子模块仍不可达。 |
-| A7 编译 Deskflow | ❌ 阻塞 | CMake 用 NMake 生成器但本机无 MSVC 工具链（`cl.exe`/`nmake` 不在 PATH）。VS 2022 Community 缺 VC workload；winget 装 BuildTools 退出码 1602，手动下载静默安装因无管理员提权未生效。 |
+| A6 编译 RustDesk | ❌ 阻塞 | 网络已解决；现缺 MSVC `link.exe`（调用到 GNU link）。需管理员提权安装 VS BuildTools 2022（VCTools workload + Windows SDK）。 |
+| A7 编译 Deskflow | ❌ 阻塞 | 同 A6：缺 MSVC 工具链（`cl.exe`/`nmake`/Windows SDK）。winget 静默安装退出码 1602，无管理员权限无法完成。 |
+
+**解除阻塞的方法（需用户在管理员 PowerShell 执行，或图形界面安装）**：
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements
+# 安装后在「Visual Studio Installer → 修改」勾选：
+#   - C++ 生成工具 (MSVC v143)
+#   - Windows 11 SDK
+```
+安装完成后重开终端使 PATH 生效，再重跑 A6/A7。
