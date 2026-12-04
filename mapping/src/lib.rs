@@ -36,6 +36,20 @@ impl VirtualDesktop {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Viewport { pub width: u32, pub height: u32 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform { pub scale: f64, pub offset_x: f64, pub offset_y: f64 }
+
+pub fn fit_transform(bounds: Rect, vp: Viewport) -> Transform {
+    let scale = (vp.width as f64 / bounds.w as f64)
+        .min(vp.height as f64 / bounds.h as f64);
+    let offset_x = (vp.width as f64 - bounds.w as f64 * scale) / 2.0;
+    let offset_y = (vp.height as f64 - bounds.h as f64 * scale) / 2.0;
+    Transform { scale, offset_x, offset_y }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +80,16 @@ mod tests {
         let d = VirtualDesktop::from_json(&s);
         assert_eq!(d.bounds(), Rect { x: -1920, y: -200, w: 3840, h: 1280 });
         assert_eq!(d.monitor_at(-1000, 0).unwrap().id, "left");
+    }
+
+    #[test]
+    fn letterbox_transform() {
+        let t = fit_transform(
+            Rect { x: 0, y: 0, w: 3840, h: 1080 },
+            Viewport { width: 1920, height: 1080 },
+        );
+        assert_eq!(t.scale, 0.5);
+        assert_eq!(t.offset_x, 0.0);
+        assert_eq!(t.offset_y, 270.0);
     }
 }
