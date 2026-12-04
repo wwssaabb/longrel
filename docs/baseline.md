@@ -26,3 +26,10 @@ RUSTDESK_BIN=rustdesk
 - 已安装 sccache 0.20.1（winget 独立二进制，避免 rustc 1.84 与新版 cargo install 的版本冲突）。
 - 配置：`.cargo/config.toml` 设置 `rustc-wrapper = "sccache"`。
 - 验证：`sccache --show-stats` 输出非空。
+
+## Wave 0 编译状态（2026-12-05）
+
+| 任务 | 状态 | 阻塞原因 |
+|---|---|---|
+| A6 编译 RustDesk | ❌ 阻塞 | `chromium.googlesource.com/webm/libwebm` 被代理持续返回 502，cargo 依赖 `rust-webm` 的子模块无法拉取。`--depth 1` 子模块已补齐（hbb_common 4aa4ed2），但该上游子模块仍不可达。 |
+| A7 编译 Deskflow | ❌ 阻塞 | CMake 用 NMake 生成器但本机无 MSVC 工具链（`cl.exe`/`nmake` 不在 PATH）。VS 2022 Community 缺 VC workload；winget 装 BuildTools 退出码 1602，手动下载静默安装因无管理员提权未生效。 |
