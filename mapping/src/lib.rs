@@ -56,4 +56,15 @@ mod tests {
         assert_eq!(d.bounds(), Rect { x: 0, y: 0, w: 4480, h: 1440 });
         assert_eq!(d.monitor_at(2000, 100).unwrap().id, "b");
     }
+
+    #[test]
+    fn handles_negative_origin() {
+        let s = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/negative_origin.json"
+        )).unwrap();
+        let d = VirtualDesktop::from_json(&s);
+        assert_eq!(d.bounds(), Rect { x: -1920, y: -200, w: 3840, h: 1280 });
+        assert_eq!(d.monitor_at(-1000, 0).unwrap().id, "left");
+    }
 }
