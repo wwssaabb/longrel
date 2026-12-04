@@ -1,0 +1,22 @@
+# Rust 构建产物
+target/
+**/target/
+
+# CMake 构建产物
+build/
+**/build/
+
+# 第三方 vendor 源码（只保留 patch 与 COMMIT 锁）
+vendor/rustdesk/**
+!vendor/rustdesk/patches/
+!vendor/rustdesk/patches/*.patch
+!vendor/rustdesk/COMMIT
+vendor/deskflow/**
+!vendor/deskflow/patches/
+!vendor/deskflow/patches/*.patch
+!vendor/deskflow/COMMIT
+
+# 本地状态
+*.log
+.DS_Store
+.env
