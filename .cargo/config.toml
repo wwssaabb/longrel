@@ -1,2 +1,4 @@
-[build]
-rustc-wrapper = "sccache"
+# sccache 0.20.1 与 rustc 1.84 的 rustc-wrapper 模式存在兼容性问题（exit code 5），
+# 编译 RustDesk 时临时禁用；待升级 sccache 或确认兼容后再启用。
+# [build]
+# rustc-wrapper = "sccache"

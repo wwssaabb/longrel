@@ -17,6 +17,9 @@ vendor/deskflow/*
 !vendor/deskflow/patches/*.patch
 !vendor/deskflow/COMMIT
 
+# 本地依赖编译缓存（opus/vpx 等第三方源码，不入库）
+build-deps/
+
 # 本地状态
 *.log
 .DS_Store
