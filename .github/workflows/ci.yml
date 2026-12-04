@@ -1,0 +1,11 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path mapping/Cargo.toml
+      - run: cargo test --manifest-path handoff/Cargo.toml
+      - run: cargo build --manifest-path bridge/Cargo.toml
