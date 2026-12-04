@@ -50,6 +50,21 @@ pub fn fit_transform(bounds: Rect, vp: Viewport) -> Transform {
     Transform { scale, offset_x, offset_y }
 }
 
+/// 视口像素坐标 → 被控端虚拟桌面物理像素坐标。
+/// `rect` 已是物理像素（Windows 虚拟桌面坐标），SendInput 也需要物理像素，
+/// 因此不做任何 DPI 换算。DPI 只影响 `rect` 的取值来源，不参与映射。
+pub fn client_to_host(d: &VirtualDesktop, vp: Viewport, px: f64, py: f64) -> Option<(i32, i32)> {
+    let b = d.bounds();
+    let t = fit_transform(b, vp);
+    let vx = ((px - t.offset_x) / t.scale) as i32 + b.x;
+    let vy = ((py - t.offset_y) / t.scale) as i32 + b.y;
+    if vx < b.x || vy < b.y || vx >= b.x + b.w as i32 || vy >= b.y + b.h as i32 {
+        return None;
+    }
+    d.monitor_at(vx, vy)?;
+    Some((vx, vy))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +106,16 @@ mod tests {
         assert_eq!(t.scale, 0.5);
         assert_eq!(t.offset_x, 0.0);
         assert_eq!(t.offset_y, 270.0);
+    }
+
+    #[test]
+    fn maps_client_to_second_monitor() {
+        let d = VirtualDesktop::from_json(r#"{"monitors":[
+          {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
+          {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":144,"primary":false}
+        ]}"#);
+        let vp = Viewport { width: 1920, height: 540 };
+        let p = client_to_host(&d, vp, 1500.0, 270.0).unwrap();
+        assert_eq!(p, (3000, 540));
     }
 }
