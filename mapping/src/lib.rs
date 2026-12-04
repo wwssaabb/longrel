@@ -65,6 +65,22 @@ pub fn client_to_host(d: &VirtualDesktop, vp: Viewport, px: f64, py: f64) -> Opt
     Some((vx, vy))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Normalized { pub x: u16, pub y: u16 }
+
+/// 虚拟桌面物理像素 → SendInput 的 0..=65535 归一化绝对坐标。
+/// 调用方必须同时设置 MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK。
+pub fn to_sendinput(bounds: Rect, px: i32, py: i32) -> Normalized {
+    let w = (bounds.w as i64 - 1).max(1);
+    let h = (bounds.h as i64 - 1).max(1);
+    let x = ((px as i64 - bounds.x as i64) * 65535 + w / 2) / w;
+    let y = ((py as i64 - bounds.y as i64) * 65535 + h / 2) / h;
+    Normalized {
+        x: x.clamp(0, 65535) as u16,
+        y: y.clamp(0, 65535) as u16,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +169,34 @@ mod tests {
         assert_eq!(p_before, Some((3000, 0)));
         assert_eq!(p_after, Some((1000, 180)));
         assert_ne!(p_before, p_after);
+    }
+
+    #[test]
+    fn normalizes_to_65535_range() {
+        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        assert_eq!(to_sendinput(b, 0, 0), Normalized { x: 0, y: 0 });
+        assert_eq!(to_sendinput(b, 3839, 1079), Normalized { x: 65535, y: 65535 });
+    }
+
+    #[test]
+    fn normalizes_monotonically() {
+        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        let a = to_sendinput(b, 1000, 500);
+        let c = to_sendinput(b, 2000, 600);
+        assert!(c.x > a.x && c.y > a.y);
+    }
+
+    #[test]
+    fn normalizes_clamps_out_of_bounds() {
+        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        assert_eq!(to_sendinput(b, -500, -500), Normalized { x: 0, y: 0 });
+        assert_eq!(to_sendinput(b, 99999, 99999), Normalized { x: 65535, y: 65535 });
+    }
+
+    #[test]
+    fn normalizes_with_negative_origin() {
+        let b = Rect { x: -1920, y: -200, w: 3840, h: 1280 };
+        assert_eq!(to_sendinput(b, -1920, -200), Normalized { x: 0, y: 0 });
+        assert_eq!(to_sendinput(b, 1919, 1079), Normalized { x: 65535, y: 65535 });
     }
 }
