@@ -1,0 +1,109 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
+
+fn read_until_ack(stream: TcpStream, ack_seq: u64) -> Vec<serde_json::Value> {
+    let mut reader = BufReader::new(stream);
+    let mut lines = Vec::new();
+    for _ in 0..16 {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                    let is_ack = value.get("type").and_then(|v| v.as_str()) == Some("ack")
+                        && value.get("seq").and_then(|v| v.as_u64()) == Some(ack_seq);
+                    lines.push(value);
+                    if is_ack {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    lines
+}
+
+#[test]
+fn switch_returns_ack_and_state() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let _ = kvm_bridge::serve(listener);
+    });
+
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_nodelay(true).unwrap();
+
+    writeln!(stream, r#"{{"type":"hello","role":"controller","seq":0}}"#).unwrap();
+    writeln!(stream, r#"{{"type":"switch","to":"remote","seq":1}}"#).unwrap();
+    stream.flush().unwrap();
+
+    let lines = read_until_ack(stream, 1);
+    assert!(
+        lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("ack")
+            && v.get("seq").and_then(|s| s.as_u64()) == Some(1)),
+        "缺少 ack: {:?}",
+        lines
+    );
+    assert!(
+        lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
+            && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
+        "缺少 state(remote): {:?}",
+        lines
+    );
+}
+
+#[test]
+fn duplicate_seq_is_acked_without_state_change() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let _ = kvm_bridge::serve(listener);
+    });
+
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_nodelay(true).unwrap();
+
+    writeln!(stream, r#"{{"type":"switch","to":"remote","seq":7}}"#).unwrap();
+    stream.flush().unwrap();
+    let first = read_until_ack(stream.try_clone().unwrap(), 7);
+    assert!(
+        first.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
+            && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
+        "首次 switch 应切到 remote: {:?}",
+        first
+    );
+
+    // 用同一连接重发 seq=7（模拟 ack 丢失后的 200ms 重发）
+    writeln!(stream, r#"{{"type":"switch","to":"remote","seq":7}}"#).unwrap();
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    reader.read_line(&mut reply).unwrap();
+    let value: serde_json::Value = serde_json::from_str(reply.trim()).unwrap();
+    assert_eq!(value.get("type").and_then(|v| v.as_str()), Some("ack"));
+    assert_eq!(value.get("seq").and_then(|v| v.as_u64()), Some(7));
+
+    // 重复包不应再收到 state（owner 不应被切回 local）
+    stream_check_no_state(&mut reader);
+}
+
+fn stream_check_no_state(reader: &mut BufReader<TcpStream>) {
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => {} // 无后续消息，符合预期
+        Ok(_) => panic!("重复 seq 不应产生额外消息，实际收到: {}", line.trim()),
+    }
+}
