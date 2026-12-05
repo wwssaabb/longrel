@@ -72,6 +72,11 @@ impl Handoff {
         events.push(HandoffEvent::RestoreFocus);
         events
     }
+
+    pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
+        self.clipboard_owner = writer;
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,5 +148,14 @@ mod tests {
         assert_eq!(Key::Alt.to_vk(), 0x12);
         assert_eq!(Key::Shift.to_vk(), 0x10);
         assert_eq!(Key::Win.to_vk(), 0x5B);
+    }
+
+    #[test]
+    fn clipboard_follows_owner() {
+        let mut h = Handoff::new();
+        h.switch(1);
+        let events = h.on_clipboard_changed(Owner::Remote);
+        assert_eq!(h.clipboard_owner, Owner::Remote);
+        assert!(events.is_empty());
     }
 }
