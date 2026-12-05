@@ -24,6 +24,8 @@
 | CH-13 | A9 新增编译缓存（sccache）；A10 新增最小 CI | 新增任务 | 阶段 A、工程 | 🟡 P2 |
 | CH-14 | 执行纪律增加第 6 条：patch 重放失败预案 | 补充 | 执行纪律 | 🟡 P2 |
 | CH-15 | 工期由 12h 重估为 19–26h | 修正估算 | 预估工作量 | 🟡 P2 |
+| CH-16 | D10 应用命令改用 `git apply --directory=vendor/deskflow`（deskflow 非 git 仓库） | 修正错误 | 任务 D10 | 🔴 P0 |
+| CH-17 | C14 原设计作废（会致三重换算），改为客户端侧显示器命中校验 | 方向调整 | 任务 C14、C15 | 🔴 P0 |
 
 **任务数**：43 → 47（新增 C16、C17、A9、A10 共 4 个；C12 由实现任务转为验证任务，仍保留）
 
@@ -479,11 +481,30 @@ fn letterbox_click_returns_none() {
 - ⚠️ 本任务只覆盖"换了布局后结果变化"，**未覆盖如何检测拓扑变化**（WM_DISPLAYCHANGE /
   RegisterDeviceNotification），也未处理重协商瞬间的坐标跳变。见任务 C17。
 
-### 任务 C14：把 mapping 接入 RustDesk 事件处理
-- 文件路径：`vendor/rustdesk/patches/mapping_integration.patch`
-- 要做的：定位输入事件入口（`grep -rn 'on_mouse\|handle_mouse\|mouse_event' vendor/rustdesk/src | head -20`），把原始坐标替换为 `kvm_mapping::client_to_host(&desktop, vp, x, y)` 的返回值，**再经 `to_sendinput()` 归一化后**写入 `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 的 `dx/dy`；写成 patch
-- 验证：`test -s vendor/rustdesk/patches/mapping_integration.patch && echo OK`；patch 中同时出现 `client_to_host` 与 `to_sendinput`
+### 任务 C14：把 mapping 接入 RustDesk 事件处理 ✅ 已完成（2026-12-05，方案 A1 重新定义）
+- 文件路径：`vendor/rustdesk/patches/mapping_integration.patch`、`docs/C14-mapping-audit.md`
+- **原设计作废（CH-17）**：原计划要求插入 `client_to_host` + `to_sendinput`，
+  但审计发现这两层换算 RustDesk 都已实现——客户端 `_handlePointerDevicePos`
+  已做视口→远端换算（`input_model.dart:2347-2404`），服务端 `enigo::mouse_move_to`
+  已做 0–65535 归一化（`win_impl.rs:145`）。按原计划插入会造成**三重换算**，光标乱飞。
+  且 RustDesk 已有「全部显示器」模式（`kAllDisplayValue = -1`），
+  `displaysRect()` 算的就是并集 bounds，跨屏连续映射本就具备。
+- **改为（方案 A1）**：客户端侧补「显示器命中校验」，填补真实缺口——
+  `getPointInRemoteRect` 只校验 `rect`（并集 bounding box），不校验点是否落在实际显示器内。
+  非矩形布局（两屏高度不同）下 box 内存在「空洞」，命中空洞的坐标发给服务端后
+  enigo 归一化会落在无显示器区域，表现为光标跳变/点击失效。
+  语义对齐 `mapping::client_to_host` 的 `monitor_at`。
+- **实现**：新增 `_kvmDisplays` getter + `_kvmPointOnMonitor(x, y)`，
+  在 `return getPointInRemoteRect(...)` 前调用，未命中则丢弃事件。
+  两处保护：单屏（`displays.length <= 1`）不校验以避免回归；mouse-up 例外以免远端残留按下状态。
+  改动 38 行新增，无删除。
+- **未采纳**：DPI `useDisplayScale` 取值修正——服务端 `scale` 在 Windows 恒为 1.0
+  （仅 macOS/Linux 填充），该参数在 Windows 路径无实际影响。
+- 验证：`test -s vendor/rustdesk/patches/mapping_integration.patch && echo OK`
+  ✅ 已验证：`git apply --check` 通过，vendor 已还原干净，标识符可达性已核对源码。
+  ⚠️ **Dart 静态分析未执行**（本机无 dart/flutter）；真实双屏行为属 C15。
 - 依赖：C10、C16 完成
+- 详见：`docs/C14-mapping-audit.md`（完整证据链与逐项对照）
 
 ### 任务 C15：应用 patch 并做真实多屏冒烟
 - 文件路径：`vendor/rustdesk/`、`docs/baseline.md`
@@ -803,14 +824,27 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 - ⚠️ 原验证命令用了 `nc`，Windows 默认不自带；且实现描述里没提 seq/ack 处理，
   验证却要求"能收到 ack"，两者不匹配。
 
-### 任务 D9：接入 Deskflow 热键
+### 任务 D9：接入 Deskflow 热键 ✅ 已完成（2026-12-05）
 - 文件路径：`vendor/deskflow/patches/handoff_hook.patch`
-- 要做的：定位热键处理（`grep -rn 'hotkey\|HotKey' vendor/deskflow/src/lib | head -20`），在切换回调里先向 bridge 发 keyup 事件再发 switch；写成 patch
+- 要做的：定位热键处理，在切换回调里先向 bridge 发 keyup 事件再发 switch；写成 patch
+- **实际 hook 点**（不在 `onHotKey`，而在切换动作执行处 `src/lib/server/InputFilter.cpp`）：
+  - `SwitchToComputerAction::perform`
+  - `SwitchInDirectionAction::perform`
+  - `SwitchToNextComputerAction::perform`
+
+  三处均调用 `kvmNotifySwitch()`，按协议顺序发 `hello` → `keyup` → `switch`。
+  patch 内含原生 socket 客户端（127.0.0.1:38117 + TCP_NODELAY），bridge 未启动时静默失败，
+  不中断 Deskflow 自身切换流程。未改 CMake（`InputFilter.cpp` 已在编译列表）。
 - 验证：`test -s vendor/deskflow/patches/handoff_hook.patch && echo OK`
+  ✅ 已验证：patch 147 行 / 4 个 hunk / 3 个 hook 点；`git apply` 与 `--reverse` 均成功
+- 注意：上游文件为 **CRLF**，patch 生成与还原时须保持换行符一致，否则整文件被判为差异
 
 ### 任务 D10：应用 patch 并冒烟切换
 - 文件路径：`vendor/deskflow/`
-- 要做的：`git -C vendor/deskflow apply patches/handoff_hook.patch`，重新执行 A7 编译
+- 要做的：`git apply --directory=vendor/deskflow vendor/deskflow/patches/handoff_hook.patch`，重新执行 A7 编译
+- **命令修正（CH-16）**：`vendor/deskflow` **不是 git 仓库**（无 `.git`，仅 `COMMIT` 锁文件记录
+  `554230c`），原计划的 `git -C vendor/deskflow apply` 会失败。改用主仓库
+  `git apply --directory=vendor/deskflow`。
 - 验证：编译退出码 0；按住 Ctrl 切到远端再切回，远端无残留 Ctrl 按下
 
 ---

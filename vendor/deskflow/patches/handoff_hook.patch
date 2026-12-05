@@ -1,0 +1,147 @@
+--- a/src/lib/server/InputFilter.cpp
++++ b/src/lib/server/InputFilter.cpp
+@@ -18,6 +18,117 @@
+ #include <cstring>
+ 
+ // -----------------------------------------------------------------------------
++// KVM bridge hook (D9)
++// -----------------------------------------------------------------------------
++// 切换动作触发时，向本机 kvm-bridge 发送 keyup + switch 消息，使被控端释放
++// 残留修饰键并翻转控制权。协议见 docs/ipc-protocol.md：
++//   - 127.0.0.1:38117，换行分隔 JSON，必须 TCP_NODELAY
++//   - 先发 keyup 再发 switch，seq 单调递增
++// bridge 未启动时静默失败——KVM 切换不应因桥接层缺席而中断。
++
++#include <atomic>
++#include <mutex>
++#include <string>
++
++#ifdef _WIN32
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#pragma comment(lib, "ws2_32.lib")
++#else
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#endif
++
++namespace {
++
++std::atomic<uint64_t> g_kvmSeq{1};
++std::mutex g_kvmMutex;
++
++#ifdef _WIN32
++using KvmSocket = SOCKET;
++constexpr KvmSocket kKvmInvalidSocket = INVALID_SOCKET;
++void kvmClose(KvmSocket s)
++{
++  closesocket(s);
++}
++#else
++using KvmSocket = int;
++constexpr KvmSocket kKvmInvalidSocket = -1;
++void kvmClose(KvmSocket s)
++{
++  close(s);
++}
++#endif
++
++// 发送一行 JSON 到 bridge。失败（bridge 未启动/连接被拒）时静默返回，
++// 不影响 Deskflow 自身的切换流程。
++void kvmSendLine(const std::string &line)
++{
++  std::lock_guard<std::mutex> lock(g_kvmMutex);
++
++#ifdef _WIN32
++  WSADATA wsa;
++  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
++    return;
++  }
++#endif
++
++  KvmSocket sock = socket(AF_INET, SOCK_STREAM, 0);
++  if (sock == kKvmInvalidSocket) {
++#ifdef _WIN32
++    WSACleanup();
++#endif
++    return;
++  }
++
++  sockaddr_in addr{};
++  addr.sin_family = AF_INET;
++  addr.sin_port = htons(38117);
++  addr.sin_addr.s_addr = inet_addr("127.0.0.1");
++
++  if (connect(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
++    kvmClose(sock);
++#ifdef _WIN32
++    WSACleanup();
++#endif
++    return;
++  }
++
++  // 键鼠事件是小包，Nagle 会引入约 40ms 延迟（docs/ipc-protocol.md）
++  int one = 1;
++  setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof(one));
++
++  const std::string payload = line + "\n";
++  send(sock, payload.data(), static_cast<int>(payload.size()), 0);
++
++  kvmClose(sock);
++#ifdef _WIN32
++  WSACleanup();
++#endif
++}
++
++// 按协议顺序发送：hello（首次）→ keyup → switch。
++// keyup 必须在 switch 之前，否则被控端会残留修饰键按下状态。
++void kvmNotifySwitch()
++{
++  static std::atomic<bool> greeted{false};
++  const uint64_t seq = g_kvmSeq.fetch_add(1);
++
++  if (!greeted.exchange(true)) {
++    kvmSendLine("{\"type\":\"hello\",\"role\":\"controller\",\"seq\":0}");
++  }
++  // 释放常见修饰键。bridge 侧的 Handoff 也会按自身状态补发 keyup，
++  // 这里提前发一次以覆盖"热键本身按住 Ctrl"的场景。
++  kvmSendLine("{\"type\":\"keyup\",\"key\":\"ctrl\",\"seq\":" + std::to_string(seq) + "}");
++  kvmSendLine("{\"type\":\"switch\",\"to\":\"remote\",\"seq\":" + std::to_string(seq + 1) + "}");
++  g_kvmSeq.fetch_add(1);
++}
++
++} // namespace
++
+ // -----------------------------------------------------------------------------
+ // Input Filter Condition Classes
+ // -----------------------------------------------------------------------------
+@@ -304,6 +415,8 @@
+   m_events->addEvent(
+       Event(EventTypes::ServerSwitchToComputer, event.getTarget(), info, Event::EventFlags::DeliverImmediately)
+   );
++  // KVM bridge hook (D9)：先 keyup 再 switch，通知被控端翻转控制权
++  kvmNotifySwitch();
+ }
+ 
+ InputFilter::SwitchInDirectionAction::SwitchInDirectionAction(IEventQueue *events, Direction direction)
+@@ -336,6 +449,8 @@
+   m_events->addEvent(
+       Event(EventTypes::ServerSwitchInDirection, event.getTarget(), info, Event::EventFlags::DeliverImmediately)
+   );
++  // KVM bridge hook (D9)
++  kvmNotifySwitch();
+ }
+ 
+ InputFilter::SwitchToNextComputerAction::SwitchToNextComputerAction(IEventQueue *events) : m_events(events)
+@@ -358,6 +473,8 @@
+   m_events->addEvent(
+       Event(EventTypes::ServerToggleComputer, event.getTarget(), nullptr, Event::EventFlags::DeliverImmediately)
+   );
++  // KVM bridge hook (D9)
++  kvmNotifySwitch();
+ }
+ 
+ InputFilter::KeyboardBroadcastAction::KeyboardBroadcastAction(IEventQueue *events, Mode mode)

@@ -1,0 +1,56 @@
+diff --git a/flutter/lib/models/input_model.dart b/flutter/lib/models/input_model.dart
+index 995dd36..53837c0 100644
+--- a/flutter/lib/models/input_model.dart
++++ b/flutter/lib/models/input_model.dart
+@@ -494,6 +494,33 @@ class InputModel {
+   String get id => parent.target?.id ?? '';
+   String? get peerPlatform => parent.target?.ffiModel.pi.platform;
+   String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
++
++  /// KVM 多屏：当前参与映射的显示器列表（"全部显示器"模式下为全部）。
++  /// 与 `mapping::VirtualDesktop::monitors` 语义一致。
++  List<Display> get _kvmDisplays =>
++      parent.target?.ffiModel.pi.getCurDisplays() ?? <Display>[];
++
++  /// KVM 多屏校验：判断远端虚拟桌面坐标是否落在某个实际显示器内。
++  ///
++  /// `rect` 是所有显示器的并集 bounding box，非矩形布局（两屏高度/纵向错位
++  /// 不同）下 box 内存在不属于任何显示器的"空洞"。命中空洞的坐标发给服务端
++  /// 后，enigo 按 SM_*VIRTUALSCREEN 归一化会落在无显示器区域，表现为光标
++  /// 跳变或点击失效。语义对齐 `mapping::client_to_host` 的 `monitor_at`。
++  ///
++  /// 返回 false 表示应丢弃该事件（等同于 `client_to_host` 返回 None）。
++  bool _kvmPointOnMonitor(double x, double y) {
++    final displays = _kvmDisplays;
++    // 单屏或拿不到列表时不做校验，保持既有行为（避免回归）。
++    if (displays.length <= 1) {
++      return true;
++    }
++    for (final d in displays) {
++      if (x >= d.x && x < d.x + d.width && y >= d.y && y < d.y + d.height) {
++        return true;
++      }
++    }
++    return false;
++  }
+   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
+   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
+   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
+@@ -2382,6 +2409,17 @@ class InputModel {
+       y = pos.dy;
+     }
+ 
++    // KVM 多屏：落在并集 bounding box 内但不属于任何显示器的"空洞"坐标必须
++    // 丢弃。mouse-up 例外——拖拽释放时不能吞掉事件，否则远端会残留按下状态。
++    if (!_kvmPointOnMonitor(x, y)) {
++      final isMouseUp = kind == kPointerEventKindMouse &&
++          evtType == kMouseEventTypeUp &&
++          buttons == kPrimaryMouseButton;
++      if (!isMouseUp) {
++        return null;
++      }
++    }
++
+     return InputModel.getPointInRemoteRect(
+         true, peerPlatform, kind, evtType, x, y, rect,
+         buttons: buttons);
