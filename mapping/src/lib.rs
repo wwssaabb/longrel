@@ -114,6 +114,19 @@ mod tests {
     }
 
     #[test]
+    fn single_monitor_fixture_loads() {
+        let s = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/single_1080p.json"
+        )).unwrap();
+        let d = VirtualDesktop::from_json(&s);
+        assert_eq!(d.monitors.len(), 1);
+        assert_eq!(d.bounds(), Rect { x: 0, y: 0, w: 1920, h: 1080 });
+        assert_eq!(d.monitor_at(1919, 1079).unwrap().id, "single");
+        assert!(d.monitor_at(1920, 0).is_none());
+    }
+
+    #[test]
     fn letterbox_transform() {
         let t = fit_transform(
             Rect { x: 0, y: 0, w: 3840, h: 1080 },

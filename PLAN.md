@@ -26,6 +26,7 @@
 | CH-15 | 工期由 12h 重估为 19–26h | 修正估算 | 预估工作量 | 🟡 P2 |
 | CH-16 | D10 应用命令改用 `git apply --directory=vendor/deskflow`（deskflow 非 git 仓库） | 修正错误 | 任务 D10 | 🔴 P0 |
 | CH-17 | C14 原设计作废（会致三重换算），改为客户端侧显示器命中校验 | 方向调整 | 任务 C14、C15 | 🔴 P0 |
+| CH-18 | B6 夹具示例字段 `width`/`height` 改为 `w`/`h`（与 `mapping::Rect` 及现有夹具一致） | 修正错误 | 任务 B6 | 🟠 P1 |
 
 **任务数**：43 → 47（新增 C16、C17、A9、A10 共 4 个；C12 由实现任务转为验证任务，仍保留）
 
@@ -220,7 +221,7 @@ jobs:
 ```json
 {
   "monitors": [
-    { "id": "single", "rect": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "dpi": 96, "primary": true }
+    { "id": "single", "rect": { "x": 0, "y": 0, "w": 1920, "h": 1080 }, "dpi": 96, "primary": true }
   ]
 }
 ```
