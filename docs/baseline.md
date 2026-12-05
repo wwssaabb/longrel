@@ -74,7 +74,7 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-ag
 $msvc = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
 $sdk = "C:\Program Files (x86)\Windows Kits\10"; $sdkver = "10.0.26100.0"
 $env:PATH = "C:\Users\long\.cargo\bin;$msvc\bin\Hostx64\x64;$sdk\bin\$sdkver\x64;C:\Program Files\LLVM\bin;$env:PATH"
-$env:INCLUDE = "$msvc\include;$sdk\include\$sdkver\ucrt;$sdk\include\$sdkver\um;$sdk\include\$sdkver\winrt;$sdk\include\$sdkver\cppwinrt"
+$env:INCLUDE = "$msvc\include;$sdk\include\$sdkver\shared;$sdk\include\$sdkver\ucrt;$sdk\include\$sdkver\um;$sdk\include\$sdkver\winrt;$sdk\include\$sdkver\cppwinrt"
 $env:LIB = "$msvc\lib\x64;$sdk\Lib\$sdkver\ucrt\x64;$sdk\Lib\$sdkver\um\x64"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 $env:VCPKG_ROOT = "C:\vcpkg"
@@ -103,4 +103,31 @@ cargo build --release --bin rustdesk
 
 **第四个坑**：换库后必须清 scrap 编译缓存（`target/release/deps/libscrap-*.rlib`、`target/release/build/scrap-*/output`、`touch libs/scrap/build.rs`），否则 rustc 用旧 rlib，错误符号不变，会误判修复无效。
 
-**A7 状态**：Qt 6.9.3/msvc2022_64 已装且完整（≥6.7，含 Core/Widgets/Network）；CMake 识别成功；剩余阻塞为 **OpenSSL ≥3.0**（winget 安装因 VC++ Redist 提权失败 exit 5；MSI 326MB 下载太慢；正在尝试源码静态编译）。
+**A7 状态（更新 4 时）**：Qt 6.9.3/msvc2022_64 已装且完整（≥6.7，含 Core/Widgets/Network）；CMake 识别成功；剩余阻塞为 **OpenSSL ≥3.0**（winget 安装因 VC++ Redist 提权失败 exit 5；MSI 326MB 下载太慢；正在尝试源码静态编译）。
+
+### 更新 5（A7 完成，2026-12-05 09:40）
+
+**✅ A7 编译 Deskflow 成功**：`vendor/deskflow/build/bin/` 下生成 `deskflow.exe`（4.76MB）、`deskflow-core.exe`（5.59MB）、`deskflow-daemon.exe`（0.55MB）+ Qt6 DLL 自动部署。冒烟 `deskflow.exe --version` 输出 `Deskflow: 1.27.0`（GUI 程序，`--version` 后进程常驻，冒烟完需 `Stop-Process` 清理）。
+
+**OpenSSL 3.4.0 静态源码编译（替代 winget/MSI）**：
+- `Configure VC-WIN64A no-shared no-tests no-apps` + `nmake`（MSYS2 mingw Perl）。注意：曾误用 `Configure --fips=no` 重置了 `--prefix`，导致 `install_sw` 目标指向默认 `C:\Program Files\OpenSSL`，故改为手动安装。
+- **关键坑**：OpenSSL 3.x 同时生成两类库——`libcrypto.lib`(1.3MB)/`libssl.lib`(143KB) 是**导入库**，真正静态库是 `libcrypto_static.lib`(48MB)/`libssl_static.lib`(9.5MB)。手动复制静态库并重命名为 `lib/libcrypto.lib`/`lib/libssl.lib` 到 `build-deps/openssl-install/`（含 141 个头文件），用 `OPENSSL_ROOT_DIR` 指向它。
+- **CRT 判断（与 A6 相反，别照搬）**：OpenSSL 静态库含 `__imp_malloc`/`__imp_fopen` 等 CRT 导入符号 → 是 `/MD`。A6 RustDesk 强制 `+crt-static` 需 `/MT`；但 A7 Deskflow 的 `cmake/Libraries.cmake` 明确 `CMAKE_CXX_FLAGS_RELEASE="/MD /O2"`，Qt6 官方包也是 `/MD`，故 OpenSSL **保持 /MD 即匹配**，无需 `/MT` 重编。
+
+**Deskflow CMake 配置（exit 0）关键参数**：
+```powershell
+cmake -S vendor/deskflow -B vendor/deskflow/build -G "NMake Makefiles" `
+  -DCMAKE_BUILD_TYPE=Release `
+  "-DCMAKE_PREFIX_PATH=C:\Qt\6.9.3\msvc2022_64" `
+  "-DOPENSSL_ROOT_DIR=<repo>\build-deps\openssl-install" `
+  -DOPENSSL_USE_STATIC_LIBS=ON -DVCPKG_QT=OFF -DBUILD_INSTALLER=OFF -DVSCMD_ARG_TGT_ARCH=x64
+```
+识别结果：Qt 6.9.3 + OpenSSL 3.4.0 (SSL/Crypto) + MSVC 19.44。两个隐藏坑：
+1. `find_program(DEPLOYQT windeployqt)` 是 FATAL_ERROR 级检查，即使 `BUILD_INSTALLER=OFF` 也必须把 `%Qt%\bin` 加进 PATH。
+2. 顶层校验 MSVC runtime 14.44 与编译器 19.44 一致（工具 cl 19.44 → CRT 14.44）。
+
+**编译期坑（两个）**：
+1. **INCLUDE 必须含 `SDK\include\<ver>\shared`**：A6 的模板漏了这项，编译到 7%（`ArchDaemonWindows.cpp`）报 `fatal error C1083: winapifamily.h 找不到`（该文件在 `shared\`）。补上后通过。A6 模板（更新 3）也建议补此路径以防复发。
+2. **全量 `cmake --build` exit 2 是上游单测失败，非编译失败**：30 项 CTest 中 29 通过，`ArchNetworkTests::setNoDelayOnSocket_returnsPreviousValue` 1 项失败（IPv6 loopback `TCP_NODELAY` 本机语义与上游期望不符；vendor 只读未改，非本次改造引入）。`run_tests` 是无条件 `ALL` target（无 BUILD_TESTING 开关）。**验收正确做法**：`cmake --build <build> --target deskflow deskflow-core deskflow-daemon` → exit 0，产物齐全。
+
+**Wave 0 状态**：A1–A10 全部完成（A6/A7 两个难点任务均编译成功）。
