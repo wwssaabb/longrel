@@ -49,6 +49,56 @@ impl Handoff {
         };
         Some(self.owner)
     }
+
+    pub fn on_switch_with_modifiers(&mut self, seq: u64) -> Vec<HandoffEvent> {
+        let mut events = Vec::with_capacity(6);
+        if self.modifiers.ctrl {
+            events.push(HandoffEvent::InjectKeyUp(Key::Ctrl));
+        }
+        if self.modifiers.alt {
+            events.push(HandoffEvent::InjectKeyUp(Key::Alt));
+        }
+        if self.modifiers.shift {
+            events.push(HandoffEvent::InjectKeyUp(Key::Shift));
+        }
+        if self.modifiers.win {
+            events.push(HandoffEvent::InjectKeyUp(Key::Win));
+        }
+        if self.modifiers.mouse_left || self.modifiers.mouse_right {
+            events.push(HandoffEvent::ReleaseMouseButtons);
+        }
+        self.modifiers = Modifiers::default();
+        self.switch(seq);
+        events.push(HandoffEvent::RestoreFocus);
+        events
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandoffEvent {
+    InjectKeyUp(Key),
+    ReleaseMouseButtons,
+    RestoreFocus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Ctrl,
+    Alt,
+    Shift,
+    Win,
+}
+
+impl Key {
+    /// 映射到 Windows 虚拟键码，供 SendInput 的 wVk 使用
+    pub fn to_vk(self) -> u16 {
+        match self {
+            Key::Ctrl => 0x11,  // VK_CONTROL
+            Key::Alt => 0x12,   // VK_MENU
+            Key::Shift => 0x10, // VK_SHIFT
+            Key::Win => 0x5B,   // VK_LWIN
+        }
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +118,30 @@ mod tests {
         assert_eq!(h.switch(5), Some(Owner::Remote));
         assert_eq!(h.switch(5), None);
         assert_eq!(h.owner, Owner::Remote);
+    }
+
+    #[test]
+    fn releases_held_modifiers_on_switch() {
+        let mut h = Handoff::new();
+        h.modifiers.ctrl = true;
+        h.modifiers.alt = true;
+        h.modifiers.win = true;
+        h.modifiers.mouse_left = true;
+        let events = h.on_switch_with_modifiers(1);
+        assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Ctrl)));
+        assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Alt)));
+        assert!(events.contains(&HandoffEvent::InjectKeyUp(Key::Win)));
+        assert!(events.contains(&HandoffEvent::ReleaseMouseButtons));
+        assert!(events.contains(&HandoffEvent::RestoreFocus));
+        assert!(!h.modifiers.ctrl && !h.modifiers.alt && !h.modifiers.win);
+        assert!(!h.modifiers.mouse_left);
+    }
+
+    #[test]
+    fn key_to_vk_matches_win32_codes() {
+        assert_eq!(Key::Ctrl.to_vk(), 0x11);
+        assert_eq!(Key::Alt.to_vk(), 0x12);
+        assert_eq!(Key::Shift.to_vk(), 0x10);
+        assert_eq!(Key::Win.to_vk(), 0x5B);
     }
 }
