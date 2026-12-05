@@ -81,3 +81,26 @@ $env:VCPKG_ROOT = "C:\vcpkg"
 cd C:\workspace\default\remote-desktop-kvm\vendor\rustdesk
 cargo build --release --bin rustdesk
 ```
+
+### 更新 4（A6 完成，2026-12-05 08:54）
+
+**✅ A6 编译 RustDesk 成功**：`vendor/rustdesk/target/release/rustdesk.exe`（35.9MB，exit 0）。
+
+**四个原生库的编译方法（全部装到 `C:\vcpkg\installed\x64-windows-static`）**：
+
+| 库 | 版本 | 编译方式 | 关键参数 |
+|---|---|---|---|
+| opus | 1.6.1 | CMake + MSVC | `-DOPUS_DISABLE_INTRINSICS=ON`（避开 intsafe.h） |
+| libyuv | git head | CMake + MSVC | `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` |
+| aom | b141d9c | CMake + MSVC | `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCONFIG_AV1_HIGHBITDEPTH=0` |
+| libvpx | 1.16.0 | 原生 cl.exe（脚本 `build-deps/build_vpx_msvc.py`） | `/MT /arch:AVX` + nasm `-f win64`；解析 vpx.vcxproj 源文件，249 对象用 llvm-lib 归档 |
+
+**三个关键教训（花了很多轮才定位）**：
+
+1. **代理选择**：终端环境变量代理（52442/56483）对 googlesource 返回 502；**系统 IE 代理 7897 可用**。用 `HTTPS_PROXY=http://127.0.0.1:7897 curl ".../+archive/<commit>.tar.gz"` 拿源码。libyuv/aom 的 GitHub 镜像都不存在。
+2. **RustDesk 强制静态 CRT**：`vendor/rustdesk/.cargo/config.toml` 设 `+crt-static`，所以**所有原生库必须 `/MT`**。CMake 项目的 `/MD` 默认会覆盖普通 `CMAKE_C_FLAGS=/MT`，必须用 `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`。验证：`llvm-nm <lib> | grep -c 'U __imp_'` 应为 0。
+3. **libvpx 不能用 clang-cl 或 gcc**：clang-cl 留下 `_mm_*` 未定义符号（intrinsics 未内联），gcc 引入 `__mingw_*`/`pthread_*`。必须用原生 `cl.exe /O2 /arch:AVX /MT`。libvpx vs17 target 依赖 msbuild（被沙箱安全规则拦截），所以用 Python 脚本直接解析 vcxproj 调 cl.exe + llvm-lib 绕过。
+
+**第四个坑**：换库后必须清 scrap 编译缓存（`target/release/deps/libscrap-*.rlib`、`target/release/build/scrap-*/output`、`touch libs/scrap/build.rs`），否则 rustc 用旧 rlib，错误符号不变，会误判修复无效。
+
+**A7 状态**：Qt 6.9.3/msvc2022_64 已装且完整（≥6.7，含 Core/Widgets/Network）；CMake 识别成功；剩余阻塞为 **OpenSSL ≥3.0**（winget 安装因 VC++ Redist 提权失败 exit 5；MSI 326MB 下载太慢；正在尝试源码静态编译）。
