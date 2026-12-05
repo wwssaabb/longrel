@@ -1,0 +1,34 @@
+# IPC 协议（localhost TCP 127.0.0.1:38117，换行分隔 JSON）
+
+桥接层（RustDesk ↔ Deskflow）之间的控制通道。监听地址固定 `127.0.0.1:38117`，
+仅本机可达，不监听 `0.0.0.0`。每条消息是**一行 JSON**（`\n` 分隔），不以 NUL 结尾。
+
+## 消息类型
+
+- 控制端 → 被控端：`{"type":"switch","to":"remote","seq":1}`、`{"type":"keyup","key":"ctrl","seq":2}`
+- 被控端 → 控制端：`{"type":"state","owner":"local|remote","seq":1}`、`{"type":"clipboard","owner":"local|remote","seq":2}`
+- 所有消息带 `"seq": <u64>`，接收方回 `{"type":"ack","seq":<u64>}`，超时 200ms 重发一次
+- **接收方必须按 seq 去重**：重复 seq 直接回 ack，不重复执行（见 `handoff::switch` 的幂等保护）
+- 连接建立后先发 `{"type":"hello","role":"controller|controlled"}`，用于识别对端角色
+
+## 仲裁规则
+
+同一时刻只有一方持有控制权；热键触发后先发 keyup 释放修饰键，再发 switch，收到 ack 后切焦点。
+收到未知 seq 或重复 seq 时，只回 ack，不改变状态。
+
+## 传输注意
+
+- 必须设置 `TCP_NODELAY`：键鼠事件是小包，Nagle 会引入约 40ms 延迟
+- 200ms 重发对 KVM 切换偏长，若实测感知明显可下调到 50–80ms（记录到 baseline.md）
+
+## seq 去重要点
+
+`seq` 单调递增，接收方维护 `last_seq`：`seq <= last_seq` 视为重发，只回 ack 不执行动作。
+这与 `kvm-handoff::Handoff::switch(seq)` 的幂等语义一致（`None` 表示重复包已忽略），
+桥接层不应在收到重复 switch 时再次翻转 owner。
+
+## 实现映射
+
+- `switch` 消息 → `Handoff::on_switch_with_modifiers(seq)`，返回的 `HandoffEvent` 逐条发回对端
+- `keyup` 消息 → `Key::from_str` → `Key::to_vk()`（Windows VK 码，供 SendInput 使用）
+- `clipboard` 消息 → `Handoff::on_clipboard_changed(writer)`，更新归属
