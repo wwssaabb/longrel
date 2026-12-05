@@ -131,3 +131,26 @@ cmake -S vendor/deskflow -B vendor/deskflow/build -G "NMake Makefiles" `
 2. **全量 `cmake --build` exit 2 是上游单测失败，非编译失败**：30 项 CTest 中 29 通过，`ArchNetworkTests::setNoDelayOnSocket_returnsPreviousValue` 1 项失败（IPv6 loopback `TCP_NODELAY` 本机语义与上游期望不符；vendor 只读未改，非本次改造引入）。`run_tests` 是无条件 `ALL` target（无 BUILD_TESTING 开关）。**验收正确做法**：`cmake --build <build> --target deskflow deskflow-core deskflow-daemon` → exit 0，产物齐全。
 
 **Wave 0 状态**：A1–A10 全部完成（A6/A7 两个难点任务均编译成功）。
+
+## 更新 6：D10 集成冒烟（2026-12-05，含 bridge 缺陷修复）
+
+**patch 应用**：D9 `handoff_hook.patch` 按 CH-16 用 `git apply --directory=vendor/deskflow`（vendor 无独立 `.git`）。应用前备份 `build-deps/InputFilter.cpp.orig`（25,872 字节），应用后 `kvmNotifySwitch` 标记 4 处；git 工作区仍干净（vendor 源码被 gitignore 隔离，patch 文件是真相源）。
+
+**重编**：复用 A7 配置（INCLUDE 含 `SDK\include\<ver>\shared`，Qt bin 在 PATH），`cmake --build --target deskflow deskflow-core deskflow-daemon` → **exit 0**。`InputFilter.cpp` 增量编译并重新链接 `deskflow-core.exe`（4.76MB → 5.59MB，22:23:43）。hook JSON 字面量在 core exe 从 **0 → 1 命中**（未改动的 `deskflow.exe` 仍 0 命中），确认 hook 编译进产物。deskflow.exe/daemon 不链接 server.lib，时间戳不变属正常。
+
+**冒烟暴露的两个真实缺陷（已修复，非编译问题）**：
+1. `bridge::handle_client` 每连接创建独立 `Handoff` + `last_seq`，而 D9 hook 每条消息新建 TCP 连接 → 跨连接 seq 去重完全失效（重复 switch 仍回 `focus`/`state`），owner 每次重置为 Local。原 D8 单测只测"同一连接重发"，是覆盖盲区。
+2. bridge 忽略 `keyup` 消息，且 `Handoff::new()` 的 `modifiers` 全为 false → `on_switch_with_modifiers` 从不生成 `InjectKeyUp`，**D9 核心目的（释放残留 Ctrl）完全失效**，远端必然粘键。
+
+修复：TDD 先补 2 个失败测试（`duplicate_seq_across_connections_is_acked_without_state_change`、`keyup_before_switch_releases_modifier_on_remote`，RED exit 101），再将 `Handoff` + `last_seq` 提升为 `serve` 级 `Arc<Mutex<_>>` 共享状态，`keyup` 消息标记修饰键供 switch 统一回送 → 4 项测试全绿。
+
+**修复后端到端冒烟**（bridge 独立进程，按 D9 实际行为逐条新连接）：
+```
+hello(0)         => ack(0)
+keyup ctrl(1)    => ack(1)
+switch remote(2) => keyup(ctrl) | focus | state(remote) | ack(2)
+DUP switch(2)    => ack(2)                        ← 跨连接去重生效
+switch next(3)   => focus | state(local) | ack(3)  ← owner 跨连接持久翻转
+```
+
+**未覆盖（如实标注）**：真实双机热键切换 + "按住 Ctrl 切到远端再切回无粘键"需人工环境（与 C15 同类）。`to:"remote"` 字段被 bridge 忽略（handoff 为翻转语义）——切换动作本身是"切到另一台"，语义一致但字段冗余，后续若引入指定目标切换需重新设计。

@@ -27,8 +27,16 @@
 这与 `kvm-handoff::Handoff::switch(seq)` 的幂等语义一致（`None` 表示重复包已忽略），
 桥接层不应在收到重复 switch 时再次翻转 owner。
 
+**状态作用域（D10 冒烟修正）**：发送方允许**每条消息新建一条 TCP 连接**（D9 Deskflow hook
+即如此实现，连接失败时静默丢弃以不中断切换）。因此 `last_seq` 与 `Handoff` 必须保存在
+**服务端全局（serve 级）**，不能放在单连接处理器内——否则每条连接都会重置去重与 owner，
+导致重复 seq 再次翻转控制权。**验收必须覆盖跨连接重发**，仅测"同一连接重发"会漏掉此缺陷。
+
 ## 实现映射
 
 - `switch` 消息 → `Handoff::on_switch_with_modifiers(seq)`，返回的 `HandoffEvent` 逐条发回对端
-- `keyup` 消息 → `Key::from_str` → `Key::to_vk()`（Windows VK 码，供 SendInput 使用）
+- `keyup` 消息 → 先标记对应修饰键到 `Handoff::modifiers`；后续 `switch` 时由
+  `on_switch_with_modifiers` 统一回送 `{"type":"keyup","key":"ctrl","seq":<switch seq>}`，
+  供被控端经 `Key::to_vk()`（Windows VK 码）+ SendInput 释放残留修饰键。
+  仅回 `ack` 而不回送 keyup 事件会导致远端粘键（D10 冒烟实测确认）。
 - `clipboard` 消息 → `Handoff::on_clipboard_changed(writer)`，更新归属

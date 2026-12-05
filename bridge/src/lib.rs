@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
 pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
 
@@ -13,14 +14,30 @@ struct Message {
     seq: u64,
     #[serde(default)]
     owner: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// 跨连接共享的桥接状态。
+///
+/// D9 hook 每条消息新建一条 TCP 连接，因此 Handoff 与 last_seq 必须存在于
+/// serve 级别；若放在 handle_client 内，seq 去重与 owner 翻转会在每条消息
+/// 被重置（D10 冒烟暴露的缺陷）。
+struct BridgeState {
+    handoff: Handoff,
+    last_seq: u64,
 }
 
 /// 运行桥接服务端，阻塞接受连接。
 pub fn serve(listener: TcpListener) -> std::io::Result<()> {
+    let state = Arc::new(Mutex::new(BridgeState {
+        handoff: Handoff::new(),
+        last_seq: 0,
+    }));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(e) = handle_client(stream) {
+                if let Err(e) = handle_client(stream, Arc::clone(&state)) {
                     eprintln!("bridge: 连接处理失败: {}", e);
                 }
             }
@@ -30,14 +47,11 @@ pub fn serve(listener: TcpListener) -> std::io::Result<()> {
     Ok(())
 }
 
-fn handle_client(stream: TcpStream) -> std::io::Result<()> {
+fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::Result<()> {
     // 键鼠事件是小包，Nagle 会引入约 40ms 延迟（见 docs/ipc-protocol.md）
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
-    let mut handoff = Handoff::new();
-    // 传输层 seq 去重：重复 seq 只回 ack，不执行动作（与 handoff::switch 幂等一致）
-    let mut last_seq = 0u64;
 
     loop {
         let mut line = String::new();
@@ -55,63 +69,91 @@ fn handle_client(stream: TcpStream) -> std::io::Result<()> {
             }
         };
 
-        let duplicate = message.seq == 0 || message.seq <= last_seq;
-        if !duplicate {
-            last_seq = message.seq;
-        }
-
-        match message.kind.as_str() {
-            "hello" => {
-                // 仅握手，回 ack
+        // 在锁内一次性完成状态变更与响应构造，锁外写 socket，避免持有锁阻塞其他连接。
+        let responses: Vec<serde_json::Value> = {
+            let mut st = state.lock().unwrap();
+            let duplicate = message.seq == 0 || message.seq <= st.last_seq;
+            if !duplicate {
+                st.last_seq = message.seq;
             }
-            "switch" => {
-                if !duplicate {
-                    for event in handoff.on_switch_with_modifiers(message.seq) {
-                        let value = match event {
-                            HandoffEvent::InjectKeyUp(key) => json!({
-                                "type": "keyup",
-                                "key": key_name(key),
-                                "seq": message.seq,
-                            }),
-                            HandoffEvent::ReleaseMouseButtons => json!({
-                                "type": "mouse_release", "seq": message.seq,
-                            }),
-                            HandoffEvent::RestoreFocus => json!({
-                                "type": "focus", "seq": message.seq,
-                            }),
-                        };
-                        writeln!(writer, "{}", value)?;
+
+            let mut responses = Vec::new();
+            match message.kind.as_str() {
+                "hello" => {
+                    // 仅握手，回 ack
+                }
+                "keyup" => {
+                    // D9 hook 在 switch 前发送 keyup(ctrl)，表示"切换后需释放该键"。
+                    // handoff 在 switch 时统一生成注入事件，故先标记修饰键。
+                    if !duplicate {
+                        if let Some(key) = message.key.as_deref() {
+                            mark_modifier(&mut st.handoff, key);
+                        }
                     }
-                    writeln!(
-                        writer,
-                        "{}",
-                        json!({
+                }
+                "switch" => {
+                    if !duplicate {
+                        for event in st.handoff.on_switch_with_modifiers(message.seq) {
+                            responses.push(event_to_json(event, message.seq));
+                        }
+                        responses.push(json!({
                             "type": "state",
-                            "owner": owner_name(handoff.owner),
+                            "owner": owner_name(st.handoff.owner),
                             "seq": message.seq,
-                        })
-                    )?;
-                }
-            }
-            "clipboard" => {
-                if !duplicate {
-                    if let Some(owner) = message.owner.as_deref() {
-                        handoff.on_clipboard_changed(parse_owner(owner));
+                        }));
                     }
                 }
+                "clipboard" => {
+                    if !duplicate {
+                        if let Some(owner) = message.owner.as_deref() {
+                            st.handoff.on_clipboard_changed(parse_owner(owner));
+                        }
+                    }
+                }
+                "ack" => {
+                    // 对端确认，无需动作
+                }
+                other => {
+                    eprintln!("bridge: 忽略未知消息类型: {}", other);
+                }
             }
-            "keyup" | "ack" => {
-                // keyup 由 handoff 在 switch 时统一生成；ack 无需动作
-            }
-            other => {
-                eprintln!("bridge: 忽略未知消息类型: {}", other);
-            }
-        }
+            responses
+        };
 
+        for value in responses {
+            writeln!(writer, "{}", value)?;
+        }
         writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq}))?;
         writer.flush()?;
     }
     Ok(())
+}
+
+/// 把 keyup 消息标记到 handoff 的修饰键状态，供 switch 时统一释放。
+fn mark_modifier(handoff: &mut Handoff, key: &str) {
+    match key {
+        "ctrl" => handoff.modifiers.ctrl = true,
+        "alt" => handoff.modifiers.alt = true,
+        "shift" => handoff.modifiers.shift = true,
+        "win" => handoff.modifiers.win = true,
+        _ => {}
+    }
+}
+
+fn event_to_json(event: HandoffEvent, seq: u64) -> serde_json::Value {
+    match event {
+        HandoffEvent::InjectKeyUp(key) => json!({
+            "type": "keyup",
+            "key": key_name(key),
+            "seq": seq,
+        }),
+        HandoffEvent::ReleaseMouseButtons => json!({
+            "type": "mouse_release", "seq": seq,
+        }),
+        HandoffEvent::RestoreFocus => json!({
+            "type": "focus", "seq": seq,
+        }),
+    }
 }
 
 fn owner_name(owner: Owner) -> &'static str {
