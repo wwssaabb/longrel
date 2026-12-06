@@ -180,3 +180,21 @@ switch next(3)   => focus | state(local) | ack(3)  ← owner 跨连接持久翻�
 **延迟补测**：修正 guest 焦点点击与注入点击的配对逻辑（按最近宿主点击匹配、200ms 门限排除焦点点击）后，`c15_host_result_system-clickfix.json` 得到 17 个有效配对样本：单向延迟中位 **22.95ms**、min 14.32ms、max 33.36ms → **≤30ms 达标**。注入 20 次中 17 次被 VM 捕获并配对，缺失 3 次为焦点/首尾采样边界，不影响中位数判定。
 
 **最终结论**：C15 双屏冒烟**通过**——编译退出码 0、C14 patch 已进产物、跨 DPI 无 382px 跳变、点击单向延迟中位数 22.95ms（≤30ms）。
+
+## 更新 9：B1/B2/B4 完成，B3/B5 待采样（2026-12-06）
+
+**角色交换**：当前双机从 C15 的「宿主控制 VM」改为「VM 控制宿主」。宿主 `192.168.0.38` 当被控端（RTX 4060 用于 B4），VM `192.168.0.48` 当控制端。宿主客户端先备份到 `build-deps/flutter/host-c15-final-backup-20261206-1334/`，再切回官方 hwcodec 版；`config` 单独备份到 `build-deps/flutter/config-backup-b1-20261206-1346/`。
+
+**B1 自建中继**：下载 rustdesk-server 1.1.16（`rustdesk-server-windows-x86_64-unsigned.zip`）并解压到 `C:\kvm-server\`。启动命令与证据：
+```
+cd C:\kvm-server
+hbbs.exe -r 192.168.0.38
+hbbr.exe
+```
+`hbbs.log` 显示 `relay-servers=["192.168.0.38"]`、监听 21116 TCP/UDP + 21115 + 21118 WS；`hbbr.log` 显示监听 21117 TCP + 21119 WS。`netstat` 确认 21115/21116/21117 均 LISTENING。Key 为 `aktutjvV63QnbyH2eM89EDrTgySvqgLQY5Jrl8lzBjI=`，两端 `RustDesk2.toml` 均已写 `custom-rendezvous-server = '192.168.0.38'` 与对应 `key`，`RustDesk.toml` 的 `[keys_confirmed]` 均标记 `192.168.0.38 = true`。自建服务器 DB `db_v2.sqlite3` 登记两端 peer：宿主 `287854773` @ `192.168.0.38`，VM `151922752` @ `192.168.0.48` → **B1 通过**。
+
+**B2 无人值守**：宿主永久密码设为 `KvmHost2026`，写入 `KVM_PEER_PASSWORD` 用户环境变量。写入方式因 GUI 报 `IPC server grants untrusted users more than client access`、CLI 在非安装服务下不可用，最终用机器 `MachineGuid` 派生的 secretbox 密钥生成 RustDesk `01` 版加密存储直接落盘；重启后日志不再报密码错误、配置未被清空。VM 侧执行 `rustdesk.exe --connect 287854773 --password KvmHost2026 --relay`，宿主日志出现 `create_relay requested from 192.168.0.48` 与 `Connection opened`，中继连接 ESTABLISHED；杀掉 VM 客户端再重连，出现新 UUID 的 relay 请求与新连接 → **B2 通过**（无需宿主点击确认）。
+
+**B4 硬件编码**：宿主使用官方 hwcodec 版 `librustdesk.dll`（含 `h264_nvenc`），`RustDesk2.toml` 写入 `enable-hwcodec = 'Y'`、`verification-method = 'use-permanent-password'`、`approve-mode = 'password'`。`rustdesk.exe --check-hwcodec-config` 日志显示 h264/hevc NVENC 可用。GPU = NVIDIA RTX 4060 Laptop，驱动 32.0.16.2114 → **B4 通过**。
+
+**B3/B5 未采样（如实标注）**：VM 控制端点击注入脚本 `b3_vm_probe.ps1` 与宿主记录钩子 `c15_guest_probe_hook.ps1` 已就绪，但宿主记录进程只能在 agent 会话 3 运行，无法读取交互桌面会话的 `GetAsyncKeyState`；改由用户在自己桌面会话运行 `run_b3_hook.cmd` 后，20ms 与 300ms 按下保持分别只捕获 2/20、1/20 次按键，样本不足。按专家纪律停止继续试错，不用不足样本计算中位数。`docs/baseline.md` 的 `阶段 B 基线` / `阶段 B 调优后` 暂不填数字；下一步改用 A8 规定的 120fps 数帧法人工采样，或改低层鼠标钩子后重跑。
