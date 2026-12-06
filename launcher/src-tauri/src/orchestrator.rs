@@ -253,6 +253,47 @@ pub fn build_launch_plan_with_rustdesk(
     }
 }
 
+/// G7：在启动计划里注入两份运行时文件路径。
+///
+/// - `deskflow_config`：仅被控端（server 模式）需要，写热键 INI；
+/// - `seats_file`：bridge 启动参数 `--seats`，恢复座位表绑定。
+///
+/// 两个参数都可选，旧调用方（`build_launch_plan*`）行为保持不变。
+pub fn build_launch_plan_with_runtime_paths(
+    config: &AppConfig,
+    install_dir: PathBuf,
+    rustdesk_path: PathBuf,
+    deskflow_config: Option<PathBuf>,
+    seats_file: Option<PathBuf>,
+) -> LaunchPlan {
+    let mut plan = build_launch_plan_with_rustdesk(config, install_dir, rustdesk_path);
+
+    if let Some(path) = seats_file {
+        if let Some(bridge) = plan
+            .processes
+            .iter_mut()
+            .find(|p| p.component == Component::Bridge)
+        {
+            bridge.args = vec!["--seats".to_string(), path.to_string_lossy().into_owned()];
+        }
+    }
+
+    if let Some(path) = deskflow_config {
+        if config.role == "controlled" {
+            if let Some(deskflow) = plan
+                .processes
+                .iter_mut()
+                .find(|p| p.component == Component::Deskflow)
+            {
+                deskflow.args.push("--config".to_string());
+                deskflow.args.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    plan
+}
+
 /// 生成写入 RustDesk2.toml 的直连片段（追加到 [options]）。
 /// Disabled 返回空串——调用方据此跳过写入。
 pub fn build_rustdesk_direct_toml(access: DirectAccess) -> String {

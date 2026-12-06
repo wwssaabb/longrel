@@ -103,8 +103,8 @@
 
 ## 8. 已知限制 / 后续
 
-- **热键未接 deskflow settings**：`config.hotkeys` 目前只快照到 `LaunchPlan.hotkeys` 回显 UI，尚未写进 deskflow 的 INI（数组格式，较复杂）。归 G9（配置字段结构化）处理。
+- ~~**热键未接 deskflow settings**~~：**G7 已修**（2026-12-06）。`deskflow_config.rs` 把热键写成 QSettings INI，被控端 server 加 `--config`。真机 deskflow-core 触发 D9 hook 待验证，见 `docs/G7-SELF-UPDATE-IMPLEMENTATION.md` §5。
 - **UDP 端口 21116 未放行**：RustDesk 打洞/发现仍用 21116，本版只处理直连 21118（路径 A 默认直连）。
 - **防火墙未自动执行**：见 §5，待 G4/G6 提权路径。
-- **座位表尚未喂给 bridge**：`seat_limit` 已进 `LaunchPlan`，但 bridge 启动参数未使用它（bridge 从 handoff 读默认值）。G9 扩展时接线。
-- **崩溃自动重启未挂定时器**：`restart` 能力已实现，但需 G6 加定时轮询调用 `kvm_state`/`restart`；当前由 UI 主动查询触发。
+- ~~**座位表尚未喂给 bridge**~~：**G7 已修**（2026-12-06）。bridge 支持 `--seats <json>` 恢复座位表，注入后 `switch_to` 只允许已绑定座位；launcher 启动前原子写 `seats.json`。
+- ~~**崩溃自动重启未挂定时器**~~：**G6 已修**（2 秒后台 tick + 指数退避 + 次数上限）。

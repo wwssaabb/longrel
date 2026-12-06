@@ -111,6 +111,40 @@ pub fn seats_from_config(entries: &[SeatEntry], table: &mut SeatTable) {
     table.restore(&snapshot);
 }
 
+/// bridge `--seats` 参数消费的座位表文件格式（与 bridge::seats::SeatBootstrap 同形）。
+#[derive(Debug, Serialize)]
+struct SeatBootstrapFile<'a> {
+    seat_limit: usize,
+    seats: &'a [SeatEntry],
+}
+
+/// `%APPDATA%\Longrel\seats.json`。
+pub fn seats_file_path() -> std::path::PathBuf {
+    crate::config_dir().join("seats.json")
+}
+
+/// 原子写座位表文件，供 bridge 启动时恢复绑定。
+pub fn write_seats_file(path: &std::path::Path, config: &AppConfig) -> std::io::Result<()> {
+    let payload = SeatBootstrapFile {
+        seat_limit: config.seat_limit,
+        seats: &config.seats,
+    };
+    let text = serde_json::to_string_pretty(&payload)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// 从磁盘加载配置。文件不存在或损坏时返回默认值（不抛错）。
 pub fn load_config(path: &std::path::Path) -> AppConfig {
     match std::fs::read_to_string(path) {

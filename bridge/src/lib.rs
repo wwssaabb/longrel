@@ -1,9 +1,13 @@
-use kvm_handoff::{Handoff, HandoffEvent, Key, Owner, Seat};
+use kvm_handoff::{Handoff, HandoffEvent, Key, Owner, Seat, SeatTable};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+
+pub mod seats;
+
+use seats::SeatBootstrap;
 
 pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
 
@@ -28,13 +32,34 @@ struct Message {
 struct BridgeState {
     handoff: Handoff,
     last_seq: u64,
+    /// G7：Some = 已注入座位表，`switch_to` 必须命中已绑定座位。
+    /// None 保持 D11–D13 旧行为（仅按 seat_limit 校验），兼容未接配置的老客户端。
+    seat_table: Option<SeatTable>,
 }
 
-/// 运行桥接服务端，阻塞接受连接。
+/// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
 pub fn serve(listener: TcpListener) -> std::io::Result<()> {
+    serve_inner(listener, None)
+}
+
+/// G7：带座位表启动。`seat_limit` 同时约束 Handoff 与 SeatTable。
+pub fn serve_with_seats(listener: TcpListener, bootstrap: &SeatBootstrap) -> std::io::Result<()> {
+    let limit = bootstrap.seat_limit.max(2);
+    let mut table = SeatTable::with_limit(limit);
+    let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
+    table.restore(&snapshots);
+    serve_inner(listener, Some(table))
+}
+
+fn serve_inner(listener: TcpListener, seat_table: Option<SeatTable>) -> std::io::Result<()> {
+    let limit = seat_table
+        .as_ref()
+        .map(|t| t.limit())
+        .unwrap_or(kvm_handoff::DEFAULT_SEAT_LIMIT);
     let state = Arc::new(Mutex::new(BridgeState {
-        handoff: Handoff::new(),
+        handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
+        seat_table,
     }));
     for stream in listener.incoming() {
         match stream {
@@ -98,18 +123,29 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
                         for event in st.handoff.on_switch_with_modifiers(message.seq) {
                             responses.push(event_to_json(event, message.seq));
                         }
-                        responses.push(state_json(&st.handoff, message.seq));
+                        responses.push(state_json(&st.handoff, message.seq, st.seat_table.as_ref()));
                     }
                 }
                 "switch_to" => {
                     // D12：定向切换。缺 seat 视为非法，仅回 ack，不改变状态。
+                    // G7：注入座位表后，目标座位必须已绑定设备（seat 0 = 本机除外）。
                     if !duplicate {
                         if let Some(seat) = message.seat {
-                            for event in st.handoff.on_switch_to_with_modifiers(message.seq, seat) {
-                                responses.push(event_to_json(event, message.seq));
-                            }
-                            if st.handoff.seat() == seat {
-                                responses.push(state_json(&st.handoff, message.seq));
+                            let bound = match st.seat_table.as_ref() {
+                                None => true, // 旧行为：只按 seat_limit 校验
+                                Some(table) => seat == 0 || table.device_at(seat).is_some(),
+                            };
+                            if bound {
+                                for event in st.handoff.on_switch_to_with_modifiers(message.seq, seat) {
+                                    responses.push(event_to_json(event, message.seq));
+                                }
+                                if st.handoff.seat() == seat {
+                                    responses.push(state_json(
+                                        &st.handoff,
+                                        message.seq,
+                                        st.seat_table.as_ref(),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -168,13 +204,30 @@ fn event_to_json(event: HandoffEvent, seq: u64) -> serde_json::Value {
 }
 
 /// state 响应同时带 owner（旧客户端兼容）与 seat（多机直达）。
-fn state_json(handoff: &Handoff, seq: u64) -> serde_json::Value {
-    json!({
+/// G7：注入座位表后额外回显 seat_limit / seats，供 UI 与远端核对绑定。
+fn state_json(handoff: &Handoff, seq: u64, table: Option<&SeatTable>) -> serde_json::Value {
+    let mut body = json!({
         "type": "state",
         "owner": owner_name(handoff.owner),
         "seat": handoff.seat(),
         "seq": seq,
-    })
+    });
+    if let Some(table) = table {
+        body["seat_limit"] = json!(table.limit());
+        body["seats"] = json!(
+            table
+                .export()
+                .iter()
+                .map(|s| json!({
+                    "seat": s.seat,
+                    "device_id": s.device_id,
+                    "name": s.name,
+                    "connected": s.connected,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    body
 }
 
 fn owner_name(owner: Owner) -> &'static str {

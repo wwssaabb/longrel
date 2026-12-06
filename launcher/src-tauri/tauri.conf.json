@@ -6,6 +6,18 @@
   "build": {
     "frontendDist": "../../ui-product"
   },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/wwssaabb/longrel/releases/latest/download/latest.json"
+      ],
+      "pubkey": "RWRSq/V+2C9PaPAou9vHiA8YE3HbL8vBW8PAtrgyd/E9hyqlZug/H9ns",
+      "dialog": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "app": {
     "windows": [
       {

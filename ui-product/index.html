@@ -75,6 +75,16 @@
       <button class="btn btn--ghost" id="exportDiag">导出诊断包</button>
       <div class="status" id="diagStatus"></div>
     </section>
+
+    <section class="diag">
+      <h2>软件更新</h2>
+      <p>更新包会验签后才安装，签名不通过一律拒绝。</p>
+      <div class="btnrow">
+        <button class="btn btn--ghost" id="checkUpdate">检查更新</button>
+        <button class="btn btn--ghost" id="installUpdate">安装更新</button>
+      </div>
+      <div class="status" id="updateStatus"></div>
+    </section>
   </div>
   <script>
     const $ = id => document.getElementById(id);
@@ -183,6 +193,35 @@
       } catch (e) {
         $('diagStatus').textContent = '导出失败：' + e;
         $('diagStatus').className = 'status';
+      }
+    });
+
+    $('checkUpdate').addEventListener('click', async () => {
+      if (!invoke) { $('updateStatus').textContent = '预览模式：无法检查更新'; return; }
+      $('updateStatus').textContent = '正在检查…';
+      try {
+        const u = await invoke('kvm_update_check');
+        $('updateStatus').textContent = u
+          ? '发现新版本 ' + u.version + '（当前 ' + u.current + '）' + (u.notes ? '：' + u.notes : '')
+          : '已是最新版本';
+        if (u) { $('updateStatus').className = 'status ok'; }
+      } catch (e) {
+        $('updateStatus').textContent = '检查失败：' + e;
+        $('updateStatus').className = 'status';
+      }
+    });
+
+    $('installUpdate').addEventListener('click', async () => {
+      if (!invoke) { $('updateStatus').textContent = '预览模式：无法安装更新'; return; }
+      if (!window.confirm('安装更新会重启 Longrel，确定继续？')) { return; }
+      $('updateStatus').textContent = '正在下载并验签…';
+      try {
+        await invoke('kvm_update_install');
+        $('updateStatus').textContent = '已安装，启动器即将重启。';
+        $('updateStatus').className = 'status ok';
+      } catch (e) {
+        $('updateStatus').textContent = '安装失败：' + e;
+        $('updateStatus').className = 'status';
       }
     });
 

@@ -6,9 +6,11 @@ use serde::Serialize;
 
 pub mod config;
 pub mod crypto;
+pub mod deskflow_config;
 pub mod diagnostics;
 pub mod orchestrator;
 pub mod supervisor;
+pub mod updater;
 pub mod watchdog;
 
 /// 启动器元数据，前端「关于」与诊断包使用。

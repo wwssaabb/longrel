@@ -1,17 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use kvm_launcher::config::{
-    get_password, load_config, save_config, set_password, AppConfig,
+    get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
+    AppConfig,
+};
+use kvm_launcher::deskflow_config::{
+    deskflow_config_path, render_hotkey_ini, write_hotkey_config,
 };
 use kvm_launcher::diagnostics::{
     build_report, export_report, DiagnosticReport, FileLogger, Level,
 };
 use kvm_launcher::orchestrator::{
-    build_launch_plan_with_rustdesk, collect_rustdesk_locations, resolve_rustdesk_path, LaunchPlan,
+    build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
+    LaunchPlan,
 };
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
+use kvm_launcher::updater::verify_signature;
 use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
 use kvm_launcher::{app_meta as core_app_meta, config_dir, config_path, AppMeta};
+use serde::Serialize;
+use tauri_plugin_updater::UpdaterExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -122,7 +130,10 @@ fn kvm_plan() -> LaunchPlan {
 /// G3：一键启动。重置看门狗计数，记住计划供崩溃重启使用。
 #[tauri::command]
 fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    let plan = kvm_plan_from(&load_config(&config_path()));
+    let config = load_config(&config_path());
+    let warnings = prepare_runtime_files(&config)?;
+    let mut plan = kvm_plan_from(&config);
+    plan.warnings.extend(warnings);
     let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
     rt.watchdog.reset();
     rt.supervisor.start(&plan)?;
@@ -213,7 +224,97 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
     // 先看环境变量与注册表卸载项指向的目录，再决定计划里的真实路径。
     let locations = collect_rustdesk_locations();
     let rustdesk_path = resolve_rustdesk_path(&install_dir, &locations);
-    build_launch_plan_with_rustdesk(config, install_dir, rustdesk_path)
+    // G7：dry-run 也展示两份运行时文件将在哪里生成；只有被控端会带 --config。
+    build_launch_plan_with_runtime_paths(
+        config,
+        install_dir,
+        rustdesk_path,
+        Some(deskflow_config_path()),
+        Some(seats_file_path()),
+    )
+}
+
+/// G7：启动前生成运行时文件。座位表损坏则拒绝启动；热键 INI 有跳过项则记入告警。
+/// 返回追加到计划的告警（供热键解析跳过的键提示用户）。
+fn prepare_runtime_files(config: &AppConfig) -> Result<Vec<String>, String> {
+    write_seats_file(&seats_file_path(), config).map_err(|e| format!("座位表写入失败：{}", e))?;
+
+    if config.role != "controlled" {
+        return Ok(Vec::new());
+    }
+    let rendered = render_hotkey_ini(&config.hotkeys)
+        .map_err(|e| format!("deskflow 热键配置生成失败：{}", e))?;
+    write_hotkey_config(&deskflow_config_path(), &rendered.text)
+        .map_err(|e| format!("deskflow 热键配置写入失败：{}", e))?;
+    Ok(rendered.warnings)
+}
+
+/// G7：从 Tauri 配置读公钥并验证，拒绝占位符配置。
+fn updater_pubkey(app: &tauri::AppHandle) -> Result<String, String> {
+    let key = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "更新配置缺少 pubkey".to_string())?;
+    kvm_launcher::updater::validate_pubkey(key)?;
+    Ok(key.to_string())
+}
+
+/// G7：检查更新（不下载、不安装）。
+#[derive(Debug, Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+    notes: Option<String>,
+    target: String,
+}
+
+#[tauri::command]
+async fn kvm_update_check(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    updater_pubkey(&app)?;
+    let update = app
+        .updater_builder()
+        .build()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current: u.current_version.clone(),
+        notes: u.body.clone(),
+        target: u.target.clone(),
+    }))
+}
+
+/// G7：下载并安装更新。插件验签后再独立验一次，两次都通过才安装。
+#[tauri::command]
+async fn kvm_update_install(app: tauri::AppHandle) -> Result<(), String> {
+    let pubkey = updater_pubkey(&app)?;
+    let update = app
+        .updater_builder()
+        .build()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+
+    let version = update.version.clone();
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    verify_signature(&bytes, &update.signature, &pubkey)?;
+    update.install(&bytes).map_err(|e| e.to_string())?;
+    let _ = std::fs::write(
+        config_dir().join("logs").join("update-installed.pending"),
+        format!("{} -> {}\n", kvm_launcher::app_meta().version, version),
+    );
+    Ok(())
 }
 
 fn main() {
@@ -221,6 +322,7 @@ fn main() {
     spawn_watchdog_thread(state.clone());
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             app_meta,
@@ -234,7 +336,9 @@ fn main() {
             kvm_state,
             kvm_watchdog_status,
             kvm_diagnostic_report,
-            kvm_diagnostic_export
+            kvm_diagnostic_export,
+            kvm_update_check,
+            kvm_update_install
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");
