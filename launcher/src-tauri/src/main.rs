@@ -1,5 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use kvm_launcher::component_updater::{
+    backup_binary_path, backup_config, build_update_plan,
+    current_versions, detect_unmanaged_rustdesk, list_backups, migrate_config,
+    missing_notices, missing_source_info, parse_manifest, replace_binary, restore_binary,
+    restore_config, ComponentManifest, RustdeskConflict, UpdatePlan, COMPONENT_BRIDGE,
+    COMPONENT_DESKFLOW, COMPONENT_LAUNCHER, COMPONENT_RUSTDESK,
+};
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
     AppConfig,
@@ -17,7 +24,9 @@ use kvm_launcher::orchestrator::{
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
 use kvm_launcher::updater::verify_signature;
 use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
-use kvm_launcher::{app_meta as core_app_meta, config_dir, config_path, AppMeta};
+use kvm_launcher::{
+    app_meta as core_app_meta, config_dir, config_path, notices_dir, AppMeta,
+};
 use serde::Serialize;
 use tauri_plugin_updater::UpdaterExt;
 use std::sync::{Arc, Mutex};
@@ -30,6 +39,8 @@ struct Runtime {
     watchdog: Watchdog,
     plan: Option<LaunchPlan>,
     logger: FileLogger,
+    /// G8：协同更新期间为 true，watchdog 跳过 tick，避免把刚停掉的进程又拉起来。
+    updating: bool,
 }
 
 /// Tauri 托管状态。Arc 克隆给后台定时器线程，命令侧仍用 `tauri::State<LauncherState>`。
@@ -47,6 +58,7 @@ impl Default for LauncherState {
                 watchdog: Watchdog::new(Default::default()),
                 plan: None,
                 logger: FileLogger::new(config_dir().join("logs")),
+                updating: false,
             })),
             config: Arc::new(Mutex::new(load_config(&config_path()))),
         }
@@ -74,6 +86,10 @@ fn spawn_watchdog_thread(state: LauncherState) {
                     Some(p) => p,
                     None => continue,
                 };
+                // G8：协同更新期间停进程替换文件，watchdog 不得插手重启。
+                if rt.updating {
+                    continue;
+                }
                 // 显式解构，避免方法调用时对 rt 整体的重复可变借用
                 let Runtime { supervisor, watchdog, logger, .. } = &mut *rt;
                 let outcome = watchdog.tick(supervisor, &plan);
@@ -317,6 +333,306 @@ async fn kvm_update_install(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ───────────────────────────── G8 多组件协同更新 ─────────────────────────────
+
+/// G8：加载组件版本清单；文件缺失时返回 None（不伪造版本）。
+fn load_component_manifest() -> Option<ComponentManifest> {
+    let path = kvm_launcher::component_manifest_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| parse_manifest(&text).ok())
+}
+
+/// G8：安装目录（三个被管理 exe 的父目录）。
+fn install_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// G8：组件名 → 真实 exe 路径。RustDesk 走 G9 系统路径解析。
+fn component_exe_path(component: &str) -> Option<std::path::PathBuf> {
+    let root = install_dir();
+    match component {
+        COMPONENT_LAUNCHER => Some(root.join("kvm-launcher.exe")),
+        COMPONENT_BRIDGE => Some(root.join("kvm-bridge.exe")),
+        COMPONENT_DESKFLOW => Some(root.join("deskflow-core.exe")),
+        COMPONENT_RUSTDESK => Some(resolve_rustdesk_path(&root, &collect_rustdesk_locations())),
+        _ => None,
+    }
+}
+
+/// G8：更新计划回显（含冲突与合规自检，前端据此提示）。
+#[derive(Debug, Serialize)]
+struct ComponentPlanView {
+    manifest: Option<ComponentManifest>,
+    current_versions: std::collections::BTreeMap<String, String>,
+    plan: UpdatePlan,
+    conflicts: Vec<RustdeskConflict>,
+    compliance_problems: Vec<String>,
+    notices_dir: String,
+}
+
+/// G8：预览组件协同更新计划。只读，不改进程不写文件。
+#[tauri::command]
+fn kvm_component_plan(c15_verified: bool) -> ComponentPlanView {
+    let config = load_config(&config_path());
+    let current = current_versions(&config);
+    let manifest = load_component_manifest();
+    let plan = manifest
+        .as_ref()
+        .map(|m| build_update_plan(&current, m, c15_verified))
+        .unwrap_or_else(|| UpdatePlan {
+            actions: vec![],
+            skipped: vec![],
+            warnings: vec!["未找到组件版本清单 component-manifest.json，无法 checks 更新".into()],
+            blockers: vec![],
+            ready: false,
+        });
+    let candidates = collect_rustdesk_locations();
+    let managed = component_exe_path(COMPONENT_RUSTDESK)
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let conflicts = detect_unmanaged_rustdesk(&candidates, &managed);
+    let mut compliance = Vec::new();
+    match missing_notices(&notices_dir()) {
+        Ok(missing) => {
+            for name in missing {
+                compliance.push(format!("缺少 GPL 声明文件：{}", name));
+            }
+        }
+        Err(e) => compliance.push(format!("GPL 声明目录检查失败：{}", e)),
+    }
+    if let Some(m) = &manifest {
+        compliance.extend(missing_source_info(m));
+    }
+    ComponentPlanView {
+        manifest,
+        current_versions: current,
+        plan,
+        conflicts,
+        compliance_problems: compliance,
+        notices_dir: notices_dir().to_string_lossy().into_owned(),
+    }
+}
+
+/// G8：执行结果回显。
+#[derive(Debug, Serialize)]
+struct ComponentApplyResult {
+    applied: Vec<String>,
+    config_backup: Option<String>,
+    restarted: bool,
+}
+
+/// G8：执行协同更新。流程：校验 → 停进程 → 备份配置 → 校验哈希并替换 →
+/// 迁移配置 → 按 G3 顺序重启。任一步失败即回滚（配置 + 已替换二进制 + 重启）。
+#[tauri::command]
+fn kvm_component_apply(
+    c15_verified: bool,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<ComponentApplyResult, String> {
+    let config = load_config(&config_path());
+    let current = current_versions(&config);
+    let manifest = load_component_manifest().ok_or_else(|| {
+        "未找到组件版本清单 component-manifest.json，拒绝更新（fail-closed）".to_string()
+    })?;
+
+    // 冲突检测：官方 RustDesk 存在且本轮要动 rustdesk → 拒绝，不静默覆盖。
+    let candidates = collect_rustdesk_locations();
+    let managed = component_exe_path(COMPONENT_RUSTDESK)
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let conflicts = detect_unmanaged_rustdesk(&candidates, &managed);
+    let plan = build_update_plan(&current, &manifest, c15_verified);
+    if !conflicts.is_empty()
+        && plan.actions.iter().any(|a| a.component == COMPONENT_RUSTDESK)
+    {
+        return Err("检测到非 Longrel 管理的 RustDesk，拒绝覆盖官方版；请先卸载官方版并重装 Longrel".into());
+    }
+
+    // GPL 合规：声明文件与源码信息不全则拒绝分发更新（硬要求）。
+    // 目录不存在也算失败（fail-closed），不能因为自检读不到就放行更新。
+    let missing = missing_notices(&notices_dir())
+        .map_err(|e| format!("GPL 合规自检无法执行：{}", e))?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "GPL 合规自检未通过，缺少声明文件：{}",
+            missing.join("、")
+        ));
+    }
+    let source_problems = missing_source_info(&manifest);
+    if !source_problems.is_empty() {
+        return Err(format!("GPL 合规自检未通过：{}", source_problems.join("；")));
+    }
+
+    if !plan.ready {
+        return Err(format!("更新计划被阻止：{}", plan.blockers.join("；")));
+    }
+
+    let staging = kvm_launcher::component_staging_dir();
+    let mut prepared: Vec<(String, std::path::PathBuf, std::path::PathBuf, Option<String>)> =
+        Vec::new();
+    // preflight：所有资产必须存在，且 hash 与清单一致，否则一个都不替换。
+    for action in &plan.actions {
+        if action.component == COMPONENT_LAUNCHER {
+            continue; // 启动器自身归 G7 plugin-updater，不能热替换正在运行的 exe
+        }
+        let asset = action.asset.as_ref().ok_or_else(|| {
+            format!("组件 {} 未指定资产文件名", action.component)
+        })?;
+        let source = staging.join(asset);
+        if !source.is_file() {
+            return Err(format!(
+                "组件 {} 的更新资产未下载：{}（请先放到暂存目录）",
+                action.component,
+                source.display()
+            ));
+        }
+        if let Some(expected) = &action.sha256 {
+            kvm_launcher::component_updater::check_file_hash(&source, expected)?;
+        }
+        let dest = component_exe_path(&action.component).ok_or_else(|| {
+            format!("未知组件 {}，拒绝替换", action.component)
+        })?;
+        prepared.push((action.component.clone(), source, dest, action.sha256.clone()));
+    }
+
+    // 抢占更新标志：watchdog 从此刻起不再重启进程。
+    {
+        let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+        rt.updating = true;
+        rt.supervisor.stop()?;
+        rt.plan = None;
+    }
+
+    let backup_dir = kvm_launcher::config_backup_dir();
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let backup = backup_config(&config_path(), &backup_dir, &manifest.release, unix_secs);
+
+    let mut applied: Vec<String> = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for (name, source, dest, hash) in &prepared {
+            replace_binary(source, dest, hash.as_deref())?;
+            applied.push(name.clone());
+        }
+        // 配置迁移：只更新版本清单与 schema，用户 IP/密码/热键/座位表保留。
+        let mut incoming = config.clone();
+        for action in &plan.actions {
+            incoming.components.insert(action.component.clone(), action.to.clone());
+        }
+        incoming.schema_version = manifest.schema_version;
+        let migrated = migrate_config(&config, &incoming);
+        save_config(&config_path(), &migrated).map_err(|e| format!("迁移配置写入失败：{}", e))?;
+        if let Ok(mut cached) = state.config.lock() {
+            *cached = migrated;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        // 回滚：按已替换列表逐个还原 .old，再还原配置。
+        for name in applied.iter().rev() {
+            if let Some(dest) = component_exe_path(name) {
+                let bak = backup_binary_path(&dest);
+                let _ = restore_binary(&bak, &dest);
+            }
+        }
+        if let Ok(backup) = &backup {
+            let _ = restore_config(backup, &config_path());
+        }
+        let mut rt = state.runtime.lock().map_err(|m| format!("{}（回滚后锁异常：{}）", e, m))?;
+        rt.updating = false;
+        return Err(format!("协同更新失败，已回滚：{}", e));
+    }
+
+    // 重启：用迁移后的配置重建计划，按 G3 顺序拉起。
+    let new_config = load_config(&config_path());
+    let mut new_plan = kvm_plan_from(&new_config);
+    let warnings = prepare_runtime_files(&new_config)?;
+    new_plan.warnings.extend(warnings);
+    let mut restarted = false;
+    {
+        let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+        match rt.supervisor.start(&new_plan) {
+            Ok(()) => {
+                rt.plan = Some(new_plan);
+                rt.watchdog.reset();
+                restarted = true;
+                let _ = rt.logger.log(
+                    Level::Info,
+                    "component-updater",
+                    &format!("协同更新完成，{} 个组件已替换并按 G3 顺序重启", applied.len()),
+                );
+            }
+            Err(e) => {
+                let _ = rt.logger.log(Level::Error, "component-updater", &format!("更新后重启失败：{}", e));
+            }
+        }
+        rt.updating = false;
+    }
+
+    Ok(ComponentApplyResult {
+        applied,
+        config_backup: backup.ok().map(|p| p.to_string_lossy().into_owned()),
+        restarted,
+    })
+}
+
+/// G8：从最近一次配置备份回滚（二进制由 replace_binary 保留的 .old 还原）。
+#[tauri::command]
+fn kvm_component_rollback(state: tauri::State<'_, LauncherState>) -> Result<String, String> {
+    let backups = list_backups(&kvm_launcher::config_backup_dir())
+        .map_err(|e| e.to_string())?;
+    let latest = backups.first().ok_or_else(|| "没有任何配置备份可回滚".to_string())?;
+
+    {
+        let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+        rt.updating = true;
+        rt.supervisor.stop()?;
+        rt.plan = None;
+    }
+
+    restore_config(latest, &config_path())?;
+    for name in [COMPONENT_BRIDGE, COMPONENT_DESKFLOW, COMPONENT_RUSTDESK] {
+        if let Some(dest) = component_exe_path(name) {
+            let bak = backup_binary_path(&dest);
+            if bak.is_file() {
+                let _ = restore_binary(&bak, &dest);
+            }
+        }
+    }
+
+    let config = load_config(&config_path());
+    let mut plan = kvm_plan_from(&config);
+    let warnings = prepare_runtime_files(&config)?;
+    plan.warnings.extend(warnings);
+    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    let restart_result = rt.supervisor.start(&plan);
+    rt.updating = false;
+    restart_result?;
+    rt.plan = Some(plan);
+    rt.watchdog.reset();
+    Ok(latest.to_string_lossy().into_owned())
+}
+
+/// G8：GPL 合规自检（发版前前端可点）。
+#[tauri::command]
+fn kvm_gpl_check() -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    let missing = missing_notices(&notices_dir()).map_err(|e| e.to_string())?;
+    problems.extend(missing.into_iter().map(|n| format!("缺少声明文件：{}", n)));
+    if let Some(m) = load_component_manifest() {
+        problems.extend(missing_source_info(&m));
+    }
+    Ok(problems)
+}
+
 fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
@@ -338,7 +654,11 @@ fn main() {
             kvm_diagnostic_report,
             kvm_diagnostic_export,
             kvm_update_check,
-            kvm_update_install
+            kvm_update_install,
+            kvm_component_plan,
+            kvm_component_apply,
+            kvm_component_rollback,
+            kvm_gpl_check
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");

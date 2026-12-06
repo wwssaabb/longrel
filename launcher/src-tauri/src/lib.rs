@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use serde::Serialize;
 
+pub mod component_updater;
 pub mod config;
 pub mod crypto;
 pub mod deskflow_config;
@@ -50,6 +51,30 @@ fn dirs_fallback() -> PathBuf {
 /// 配置文件完整路径。
 pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
+}
+
+/// G8：组件版本清单路径（随更新发布，can be overwritten by updater）。
+pub fn component_manifest_path() -> PathBuf {
+    config_dir().join("component-manifest.json")
+}
+
+/// G8：组件发布资产的暂存目录（下载后的 exe/zip 放这里，验签后替换）。
+pub fn component_staging_dir() -> PathBuf {
+    config_dir().join("updates")
+}
+
+/// G8：配置备份目录（升级前备份，失败可回滚）。
+pub fn config_backup_dir() -> PathBuf {
+    config_dir().join("backups")
+}
+
+/// G8：第三方声明目录。MSI 把 licenses 装到安装目录，开发态回退到 config_dir。
+pub fn notices_dir() -> PathBuf {
+    let install = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("licenses")))
+        .filter(|p| p.is_dir());
+    install.unwrap_or_else(|| config_dir().join("licenses"))
 }
 
 /// 启动器需要编排的子进程清单（G3 消费）。顺序即启动顺序：

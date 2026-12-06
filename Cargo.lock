@@ -1894,10 +1894,12 @@ version = "0.1.0"
 name = "kvm-launcher"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "kvm-handoff",
  "minisign",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",

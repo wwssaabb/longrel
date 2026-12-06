@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "release": "0.2.0",
+  "components": {
+    "launcher": {
+      "version": "0.2.0",
+      "asset": "Longrel_0.2.0_x64.msi.zip",
+      "auto_update": true
+    },
+    "rustdesk": {
+      "version": "1.5.3",
+      "auto_update": false,
+      "source": {
+        "repo": "https://github.com/rustdesk/rustdesk",
+        "commit": "PLACEHOLDER_FILL_ACTUAL_COMMIT",
+        "license": "AGPL-3.0-only"
+      }
+    },
+    "deskflow": {
+      "version": "1.27.0-g8",
+      "asset": "deskflow-core.exe",
+      "sha256": "PLACEHOLDER_FILL_ACTUAL_SHA256",
+      "source": {
+        "repo": "https://github.com/deskflow/deskflow",
+        "commit": "PLACEHOLDER_FILL_ACTUAL_COMMIT",
+        "patch": "vendor/deskflow/patches/handoff_hook.patch",
+        "license": "GPL-2.0-only"
+      }
+    },
+    "bridge": { "version": "0.2.0", "asset": "kvm-bridge.exe" },
+    "handoff": { "version": "0.2.0" }
+  },
+  "notices": [
+    "README.md",
+    "CHECKLIST.md",
+    "RustDesk-AGPL-3.0.txt",
+    "Deskflow-GPL-2.0.txt",
+    "Deskflow-OpenSSL-Exception.txt",
+    "Longrel-MIT.txt"
+  ]
+}

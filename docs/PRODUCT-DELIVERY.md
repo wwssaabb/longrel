@@ -170,7 +170,7 @@
 - 验证：旧版本能检出新版本 → 下载 → 验签 → 安装成功；篡改包被拒绝；断网/部分下载可恢复
 - 优先级 P2 · 依赖：G4 · 验收：无签名包无法安装；私钥不存在于仓库任何文件
 
-**G8 · 多组件协同更新** `launcher/src/component_updater.rs`、`installer/third-party-notices/`
+**G8 · 多组件协同更新** `launcher/src/component_updater.rs`、`installer/third-party-notices/` ✅ 已实现（2026-12-06，实际落点 `launcher/src-tauri/src/component_updater.rs`，详见 `docs/G8-COMPONENT-UPDATE-IMPLEMENTATION.md`；真机协同更新与精确 commit 待发版补齐）
 - 框架 updater 只覆盖启动器自身，其余组件必须自己编排：
   - **版本清单**：`config.json` 记录每组件期望版本（RustDesk 锁定 1.5.3、Deskflow 带 D9 patch 的构建号、bridge/handoff 版本号），支持整体升级与单独回滚
   - **RustDesk**：默认不跟随官方升级（配置格式变化会导致直连失效）；确需升级时先在新版本上重跑 C15 直连验证，再更新锁版本

@@ -85,6 +85,19 @@
       </div>
       <div class="status" id="updateStatus"></div>
     </section>
+
+    <section class="diag">
+      <h2>组件版本与协同更新</h2>
+      <p>RustDesk 锁定 1.5.3 不跟随官方升级；Deskflow/bridge/handoff 按清单校验哈希后替换，升级前自动备份配置，失败可回滚。</p>
+      <div class="btnrow">
+        <button class="btn btn--ghost" id="checkComponents">检查组件更新</button>
+        <button class="btn btn--ghost" id="applyComponents">协同更新</button>
+        <button class="btn btn--ghost" id="rollbackComponents">回滚配置</button>
+        <button class="btn btn--ghost" id="gplCheck">合规自检</button>
+      </div>
+      <div class="row"><input type="checkbox" id="c15Verified"><label for="c15Verified">已在新版 RustDesk 上重跑 C15 直连验证</label></div>
+      <div class="status" id="componentStatus"></div>
+    </section>
   </div>
   <script>
     const $ = id => document.getElementById(id);
@@ -222,6 +235,82 @@
       } catch (e) {
         $('updateStatus').textContent = '安装失败：' + e;
         $('updateStatus').className = 'status';
+      }
+    });
+
+    // G8：多组件协同更新
+    function fmtComponentPlan(v) {
+      if (!v.manifest) return '未找到组件版本清单 component-manifest.json。';
+      const cur = v.current_versions || {};
+      const lines = (v.plan.actions || []).map(a =>
+        `${a.component}: ${a.from || '未安装'} → ${a.to}`);
+      let out = lines.length ? '待更新：' + lines.join('；') : '组件均为期望版本。';
+      if ((v.plan.skipped || []).length) {
+        out += '\n跳过：' + v.plan.skipped.map(s => `${s.component}（${s.reason}）`).join('；');
+      }
+      if ((v.conflicts || []).length) {
+        out += '\n冲突：检测到非 Longrel 管理的 RustDesk，拒绝覆盖官方版。';
+      }
+      if ((v.compliance_problems || []).length) {
+        out += '\n合规问题：' + v.compliance_problems.join('；');
+      }
+      if ((v.plan.blockers || []).length) {
+        out += '\n阻止：' + v.plan.blockers.join('；');
+      }
+      return out;
+    }
+
+    $('checkComponents').addEventListener('click', async () => {
+      if (!invoke) { $('componentStatus').textContent = '预览模式：无法检查组件'; return; }
+      $('componentStatus').textContent = '正在检查…';
+      try {
+        const v = await invoke('kvm_component_plan', { c15Verified: $('c15Verified').checked });
+        $('componentStatus').textContent = fmtComponentPlan(v);
+        $('componentStatus').className = v.plan.ready && !v.compliance_problems.length ? 'status ok' : 'status';
+      } catch (e) {
+        $('componentStatus').textContent = '检查失败：' + e;
+        $('componentStatus').className = 'status';
+      }
+    });
+
+    $('applyComponents').addEventListener('click', async () => {
+      if (!invoke) { $('componentStatus').textContent = '预览模式：无法协同更新'; return; }
+      if (!window.confirm('协同更新会短暂停止 KVM 并替换组件，失败自动回滚。确定继续？')) return;
+      $('componentStatus').textContent = '正在校验并替换…';
+      try {
+        const r = await invoke('kvm_component_apply', { c15Verified: $('c15Verified').checked });
+        $('componentStatus').textContent = `已更新 ${r.applied.length} 个组件，重启${r.restarted ? '成功' : '失败'}。配置备份：${r.config_backup || '无'}`;
+        $('componentStatus').className = 'status ok';
+      } catch (e) {
+        $('componentStatus').textContent = '更新失败（已回滚）：' + e;
+        $('componentStatus').className = 'status';
+      }
+    });
+
+    $('rollbackComponents').addEventListener('click', async () => {
+      if (!invoke) { $('componentStatus').textContent = '预览模式：无法回滚'; return; }
+      if (!window.confirm('回滚会恢复最近一次配置与组件备份，确定继续？')) return;
+      try {
+        const p = await invoke('kvm_component_rollback');
+        $('componentStatus').textContent = '已回滚到备份：' + p;
+        $('componentStatus').className = 'status ok';
+      } catch (e) {
+        $('componentStatus').textContent = '回滚失败：' + e;
+        $('componentStatus').className = 'status';
+      }
+    });
+
+    $('gplCheck').addEventListener('click', async () => {
+      if (!invoke) { $('componentStatus').textContent = '预览模式：无法自检'; return; }
+      try {
+        const problems = await invoke('kvm_gpl_check');
+        $('componentStatus').textContent = problems.length
+          ? '合规问题：' + problems.join('；')
+          : 'GPL 合规自检通过：声明文件与源码信息齐全。';
+        $('componentStatus').className = problems.length ? 'status' : 'status ok';
+      } catch (e) {
+        $('componentStatus').textContent = '自检失败：' + e;
+        $('componentStatus').className = 'status';
       }
     });
 

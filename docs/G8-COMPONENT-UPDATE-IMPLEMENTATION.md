@@ -1,0 +1,131 @@
+# G8 多组件协同更新实现记录
+
+日期：2026-12-06。范围：版本清单、升级/回滚计划、RustDesk 锁定与 C15 门、
+配置备份迁移回滚、二进制哈希校验与原子替换、官方版冲突检测、GPL 合规自检、
+Tauri 命令与前端界面。依赖 G7（启动器自更新）与 G3（进程编排）。
+
+## 1. 纯逻辑层 `launcher/src-tauri/src/component_updater.rs`
+
+不依赖 Tauri，便于单测。职责边界：只产出「要做什么」的数据与文件级原子操作，
+进程停/启由命令层调用 supervisor 完成。
+
+### 1.1 版本清单（`ComponentManifest`）
+
+`component-manifest.json`（`config_dir()` 下，随更新发布、可被覆盖）：
+
+```json
+{
+  "schema_version": 1,
+  "release": "0.2.0",
+  "components": {
+    "rustdesk": { "version": "1.5.3", "auto_update": false, "source": {...} },
+    "deskflow": { "version": "1.27.0-g8", "asset": "deskflow-core.exe",
+                  "sha256": "<64 hex>", "source": {..., "patch": "..."} },
+    "bridge":   { "version": "0.2.0", "asset": "kvm-bridge.exe" }
+  },
+  "notices": ["README.md", "CHECKLIST.md", ...]
+}
+```
+
+模板见 `installer/component-manifest.example.json`；占位符 `PLACEHOLDER_*` 不会被放行
+（`missing_source_info` / `check_file_hash` 都拒绝）。
+
+### 1.2 升级/回滚计划
+
+- `build_update_plan(current, desired, c15_verified)` → `UpdatePlan{actions, skipped, warnings, blockers, ready}`。
+  - 版本相同跳过；目标更旧则记 `skipped`（拒绝降级，回滚走显式流程）。
+  - `ready=false`（有 blocker）时命令层拒绝执行任何替换。
+- `build_rollback_plan`：允许降级，回到备份清单里的已验证版本。
+- 进程安全：`shutdown_order()` = `rustdesk → deskflow → bridge`（G3 启动序的反序），
+  `restart_order()` = `bridge → deskflow → rustdesk`（G3 正序）。
+
+### 1.3 RustDesk 锁定与 C15 门
+
+- 锁定常量 `RUSTDESK_LOCKED_VERSION = "1.5.3"`。清单里 RustDesk 版本 ≠ 锁定值即 blocker，
+  提示先在目标版本重跑 C15 直连验证再改锁定常量。
+- 默认 `auto_update=false`：即使版本不同也只记 `skipped`，绝不静默跟随官方升级。
+- 确需升级：清单置 `auto_update=true` **且**调用方传 `c15_verified=true`，才进 actions。
+- 冲突检测 `detect_unmanaged_rustdesk`：候选位置有 `rustdesk.exe` 且不在受管目录集合内
+  （MSI 静默安装位置由 G9 解析后传入），提示存在官方版，命令层拒绝覆盖。
+
+### 1.4 配置迁移与回滚
+
+- `backup_config`：升级前把 `config.json` 原样备份到 `%APPDATA%\Longrel\backups\config.<release>.<secs>.json.bak`；
+  版本号做字符净化防目录穿越。`list_backups` 按修改时间倒序。
+- `migrate_config`：用户字段（role/peer_address/seat_limit/hotkeys/autostart/
+  start_minimized/no_unmount_confirm/seats/password）**一律保留当前值**；
+  只有 `components` 与 `schema_version` 来自新版本。密码 blob 原样保留，不解密不重写。
+- `restore_config`：从备份原子写回，失败不留临时文件。
+
+### 1.5 二进制校验与替换
+
+- `sha256_file` / `check_file_hash`：小写十六进制，大小写不敏感；占位符哈希直接拒绝。
+- `replace_binary`：源资产先校验哈希 → 复制临时文件 → 旧文件改名 `.old` 保留 →
+  原子 rename 新文件；任一步失败自动还原，不留半截状态。
+- `restore_binary`：从 `.old` 还原，供回滚使用。
+- 启动器自身（`launcher`）在计划里会出现，但命令层跳过——它归 G7 plugin-updater，
+  运行中 exe 不能热替换。
+
+## 2. Tauri 命令（`main.rs`）
+
+| 命令 | 作用 |
+|---|---|
+| `kvm_component_plan(c15_verified)` | 只读预览：清单/当前版本/计划/冲突/GPL 自检 |
+| `kvm_component_apply(c15_verified)` | 校验 → 停进程 → 备份配置 → 校验哈希并替换 → 迁移配置 → 按 G3 重启；失败回滚 |
+| `kvm_component_rollback` | 从最近备份还原配置 + 各组件 `.old`，按 G3 重启 |
+| `kvm_gpl_check` | GPL 声明文件与源码信息自检，返回问题数组 |
+
+关键实现细节：
+
+- `Runtime` 新增 `updating` 标志。更新期间 watchdog 线程跳过 tick，
+  避免把刚停掉的进程又拉起来（这是 G6 自动重启与 G8 停进程之间的真实竞态）。
+- 更新前 `supervisor.stop()` 反序停进程；替换成功后用迁移后的配置重建 `LaunchPlan`，
+  `supervisor.start()` 正序重启，`watchdog.reset()` 清零计数。
+- 失败路径：按已替换列表**反序**还原 `.old` → 还原配置 → 清 `updating` → 返回错误。
+- GPL 合规是硬门：声明文件缺失或源码声明不合格，`apply` 直接拒绝，不分发更新。
+- 路径辅助集中在 `lib.rs`：`component_manifest_path` / `component_staging_dir` /
+  `config_backup_dir` / `notices_dir`；与测试共用，避免命令层硬编码路径。
+
+## 3. GPL 合规（`installer/third-party-notices/`）
+
+- 新增 `CHECKLIST.md`：随包文件、源码获取方式、分发渠道可见性、版本哈希、
+  构建留痕、自检命令，六类逐项勾选；每次发版追加记录行，不覆盖历史。
+- `README.md`：RustDesk tag `1.5.3` 与 Deskflow `1.27.0` 的精确 commit 列为**发版必填**，
+  不再写「以官方为准」；明确 D9 patch 路径与影响文件。
+- MSI 已通过 `generate_wxs.py` 把 `third-party-notices` 安装到 `[INSTALLFOLDER]licenses\`，
+  运行时 `notices_dir()` 优先读该目录。
+- 注意：**精确 commit 尚未填写**（模板里是占位符），发版前必须按 CHECKLIST 补上并自检通过。
+
+## 4. 前端（`ui-product/index.html`）
+
+软件更新区下新增「组件版本与协同更新」：检查组件更新 / 协同更新 / 回滚配置 / 合规自检
+四个按钮，外加「已重跑 C15 直连验证」勾选框（对应 `c15_verified` 参数）。
+协同更新与回滚均有二次确认；失败提示明确「已回滚」。
+
+## 5. 验证
+
+- launcher **119 项测试全过**（G7 的 105 + G8 新增 14）：
+  - 计划：版本升级/跳过/拒绝降级、RustDesk 锁定与 C15 门、Deskflow 缺哈希 blocker；
+  - 文件：哈希篡改拒绝、原子替换保留 `.old`、失败还原；
+  - 配置：备份/回滚保留 IP 与热键、`migrate_config` 保留全部用户字段；
+  - 冲突：官方版识别、大小写路径归一化；
+  - 合规：缺文件/缺源码声明/占位符 commit 与 sha256 均被拒绝。
+- 自研 crate（handoff/bridge/mapping）全过。
+- `cargo check --lib` 与 `cargo check --bins` 均通过。
+- 构建目录隔离到 `target/g8-test`、`target/g8-full` 并对 launcher 禁用增量编译，
+  规避此前并行构建 `tauri-codegen-assets` / incremental 目录拒绝访问的问题。
+
+## 6. 已知边界（如实标注）
+
+- **未做真机协同更新**：没有把新资产上传到 staging 目录、也没有真实 MSI 升级包，
+  `kvm_component_apply` 的端到端（停→替换→重启→回滚）只在单测层验证文件操作，
+  进程编排部分靠 `cargo check` 与既有 G3/G6 测试覆盖，需真机执行确认。
+- **manifest 分发未接入发布流程**：模板 `component-manifest.example.json` 需发版时填好
+  并上传到发布渠道，运行时尚无自动拉取逻辑；第一版需人工放到
+  `%APPDATA%\Longrel\component-manifest.json` 与 `updates\` 暂存目录。
+- **精确 commit 待填**：README/manifest 里 RustDesk 与 Deskflow 的 commit 是占位符，
+  发版前必须按 CHECKLIST 补齐，否则合规自检会拒绝。
+- **组件资产下载未实现**：G8 只做「已暂存资产 → 校验 → 替换」，HTTP 下载交给后续发布工具链
+  （或 G7 updater 扩展），避免为 Windows TLS 引入新依赖。
+- **启动器自身更新仍归 G7**：G8 不会热替换正在运行的 `kvm-launcher.exe`。
+- G4 的 MSI 管理员安装、G7 的真机更新安装仍未执行，保持原状。
