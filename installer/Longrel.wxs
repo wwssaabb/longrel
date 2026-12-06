@@ -2,8 +2,8 @@
 <!--
   Longrel 安装包（WiX v6，perMachine 安装自动 UAC 提权）。
   文件清单 LongrelFiles.wxs 由 installer/generate_wxs.py 生成。
-  防火墙 21118 入站规则由 MSI 以 SYSTEM 权限执行 FirewallException，卸载自动回滚——
-  这解决了 G3 不能静默 netsh（普通权限会失败）的问题。
+  防火墙入站规则（21118 直连 KVM、38118 应用映射帧通道）由 MSI 以 SYSTEM 权限执行
+  FirewallException，卸载自动回滚——这解决了 G3 不能静默 netsh（普通权限会失败）的问题。
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
@@ -33,6 +33,19 @@
           Name="Longrel KVM Direct (21118)"
           Description="Longrel 直连 KVM 入站端口；安装包提权添加，卸载时自动移除"
           Port="21118" Protocol="tcp" Profile="all" Scope="localSubnet" />
+    </Component>
+
+    <!-- 防火墙入站 38118（应用映射帧通道）：端口与 appstream::FRAME_PORT 保持一致。
+         只有 bridge 以 frame-lan / frame-bind 参数启动时该端口才会被监听；
+         帧通道当前无鉴权，规则限定 localSubnet，不做全网开放。 -->
+    <Component Id="FirewallRule38118" Directory="INSTALLFOLDER" Guid="D4A6F2B5-3C77-4E8D-9B61-8F5A2C1D7E30">
+      <RegistryKey Root="HKLM" Key="SOFTWARE\Longrel\Firewall">
+        <RegistryValue Name="Rule38118" Type="integer" Value="1" KeyPath="yes" />
+      </RegistryKey>
+      <firewall:FirewallException Id="LongrelAppStream"
+          Name="Longrel App Stream (38118)"
+          Description="Longrel 应用映射帧通道入站端口（无鉴权，仅限受信局域网）；安装包提权添加，卸载时自动移除"
+          Port="38118" Protocol="tcp" Profile="all" Scope="localSubnet" />
     </Component>
 
     <!-- 快捷方式 -->
@@ -74,6 +87,7 @@
     <Feature Id="Main" Title="Longrel" Level="1">
       <ComponentGroupRef Id="LongrelFiles" />
       <ComponentRef Id="FirewallRule21118" />
+      <ComponentRef Id="FirewallRule38118" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>

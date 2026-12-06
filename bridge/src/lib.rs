@@ -1,13 +1,18 @@
+use kvm_appstream::{
+    FrameEndpoint, FrameHeader, ProtocolEffect, WindowId, serve_frames_gated,
+};
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use app_router::AppRouter;
+use frame_session::{FrameAdmission, FrameSession};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 pub mod app_router;
+pub mod frame_session;
 pub mod injector;
 pub mod seats;
 pub mod window_provider;
@@ -22,6 +27,52 @@ pub use kvm_handoff::Key;
 use seats::SeatBootstrap;
 
 pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
+
+/// 帧通道状态：只有 `Ready` 才允许挂载（没有帧通道却回 ack 等于假装能用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameChannelStatus {
+    /// 未启用帧通道（旧入口默认）。
+    Disabled,
+    /// 已监听，端口为实际绑定值（端口 0 时由系统分配）。
+    Ready { port: u16 },
+    /// 显式要求启用但绑定失败——挂载 fail-closed。
+    BindFailed(String),
+}
+
+impl FrameChannelStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Ready { .. } => "ready",
+            Self::BindFailed(_) => "bind_failed",
+        }
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        match self {
+            Self::Ready { port } => Some(*port),
+            _ => None,
+        }
+    }
+
+    /// 挂载前置条件：必须有可用帧通道，否则给出明确拒绝原因。
+    pub fn ensure_ready(&self) -> Result<u16, String> {
+        match self {
+            Self::Ready { port } => Ok(*port),
+            Self::Disabled => Err("frame_channel_disabled".to_string()),
+            Self::BindFailed(e) => Err(format!("frame_channel_bind_failed: {}", e)),
+        }
+    }
+}
+
+/// 启动选项。默认不启用帧通道，保持既有入口（含全部旧测试）行为不变。
+#[derive(Debug, Clone, Default)]
+pub struct ServeOptions {
+    /// 帧通道端点；`None` = 不启动（仅控制通道）。
+    pub frame_endpoint: Option<FrameEndpoint>,
+    /// 绑定成功后回传实际端口（端点端口为 0 时由系统分配，供测试/诊断使用）。
+    pub frame_port_tx: Option<std::sync::mpsc::Sender<u16>>,
+}
 
 #[derive(Debug, Deserialize)]
 struct Message {
@@ -49,6 +100,11 @@ struct BridgeState {
     seat_table: Option<SeatTable>,
     /// F3：应用映射路由。独立 seq 水位，不推进 KVM 的 last_seq（G1 零回归）。
     app_router: AppRouter,
+    /// F6：帧会话注册表。帧通道线程与本状态共享同一个实例（独立锁，
+    /// 避免 60fps 的帧准入和按键消息抢同一把锁）。
+    frame: Arc<Mutex<FrameSession>>,
+    /// F6：帧通道状态。挂载前先看这里，没有可用通道就拒绝挂载。
+    frame_status: FrameChannelStatus,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -69,7 +125,13 @@ pub fn serve_with_injector<I: KeyInjector + 'static>(
     listener: TcpListener,
     injector: I,
 ) -> std::io::Result<()> {
-    serve_inner(listener, None, Arc::new(injector), None)
+    serve_inner(
+        listener,
+        None,
+        Arc::new(injector),
+        None,
+        ServeOptions::default(),
+    )
 }
 
 /// F3：带窗口清单提供者启动（A 机采集端）。app_list 消息将返回真实窗口清单。
@@ -79,7 +141,13 @@ pub fn serve_with_app_provider<I: KeyInjector + 'static>(
     injector: I,
     provider: Arc<dyn app_router::WindowListProvider>,
 ) -> std::io::Result<()> {
-    serve_inner(listener, None, Arc::new(injector), Some(provider))
+    serve_inner(
+        listener,
+        None,
+        Arc::new(injector),
+        Some(provider),
+        ServeOptions::default(),
+    )
 }
 
 /// G7 + D10：带座位表和自定义注入器启动。
@@ -88,11 +156,7 @@ pub fn serve_with_seats_and_injector<I: KeyInjector + 'static>(
     bootstrap: &SeatBootstrap,
     injector: I,
 ) -> std::io::Result<()> {
-    let limit = bootstrap.seat_limit.max(2);
-    let mut table = SeatTable::with_limit(limit);
-    let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
-    table.restore(&snapshots);
-    serve_inner(listener, Some(table), Arc::new(injector), None)
+    serve_configured(listener, Some(bootstrap), injector, None, ServeOptions::default())
 }
 
 /// 阶段 F 生产入口：座位表 + 窗口清单提供者同时注入。
@@ -105,11 +169,40 @@ pub fn serve_with_seats_and_app_provider<I: KeyInjector + 'static>(
     injector: I,
     provider: Arc<dyn app_router::WindowListProvider>,
 ) -> std::io::Result<()> {
-    let limit = bootstrap.seat_limit.max(2);
-    let mut table = SeatTable::with_limit(limit);
-    let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
-    table.restore(&snapshots);
-    serve_inner(listener, Some(table), Arc::new(injector), Some(provider))
+    serve_configured(
+        listener,
+        Some(bootstrap),
+        injector,
+        Some(provider),
+        ServeOptions::default(),
+    )
+}
+
+/// 全参数入口（生产 `main` 走这条）：座位表可选、provider 可选、帧通道可选。
+///
+/// 帧通道绑定失败**不影响控制通道**（KVM 与 app_list 照常工作），但会让
+/// `app_attach` 回 `app_error`——挂载不能"看起来成功但没有画面"。
+pub fn serve_configured<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    bootstrap: Option<&SeatBootstrap>,
+    injector: I,
+    window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
+    options: ServeOptions,
+) -> std::io::Result<()> {
+    let seat_table = bootstrap.map(|b| {
+        let limit = b.seat_limit.max(2);
+        let mut table = SeatTable::with_limit(limit);
+        let snapshots: Vec<_> = b.seats.iter().cloned().map(Into::into).collect();
+        table.restore(&snapshots);
+        table
+    });
+    serve_inner(
+        listener,
+        seat_table,
+        Arc::new(injector),
+        window_provider,
+        options,
+    )
 }
 
 fn serve_inner(
@@ -117,11 +210,17 @@ fn serve_inner(
     seat_table: Option<SeatTable>,
     injector: Arc<dyn KeyInjector>,
     window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
+    options: ServeOptions,
 ) -> std::io::Result<()> {
     let limit = seat_table
         .as_ref()
         .map(|t| t.limit())
         .unwrap_or(kvm_handoff::DEFAULT_SEAT_LIMIT);
+    let frame = Arc::new(Mutex::new(FrameSession::new()));
+    let frame_status = start_frame_channel(&options, &frame);
+    if let (Some(tx), FrameChannelStatus::Ready { port }) = (options.frame_port_tx, &frame_status) {
+        let _ = tx.send(*port);
+    }
     let state = Arc::new(Mutex::new(BridgeState {
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
@@ -130,6 +229,8 @@ fn serve_inner(
             Some(p) => AppRouter::new().with_window_provider(p),
             None => AppRouter::new(),
         },
+        frame,
+        frame_status,
     }));
     for stream in listener.incoming() {
         match stream {
@@ -144,6 +245,71 @@ fn serve_inner(
     Ok(())
 }
 
+/// 启动帧通道（可选），返回状态。
+///
+/// 只在这里绑定端口：绑定失败明确记录并降级为 `BindFailed`，由挂载前置检查拒绝，
+/// 不静默"假装帧通道可用"。
+fn start_frame_channel(
+    options: &ServeOptions,
+    frame: &Arc<Mutex<FrameSession>>,
+) -> FrameChannelStatus {
+    let endpoint = match options.frame_endpoint {
+        Some(ep) => ep,
+        None => return FrameChannelStatus::Disabled,
+    };
+    let bound = match TcpListener::bind(endpoint.socket_addr()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "bridge: 帧通道绑定 {} 失败：{}（挂载将 fail-closed）",
+                endpoint, e
+            );
+            return FrameChannelStatus::BindFailed(e.to_string());
+        }
+    };
+    let port = bound.local_addr().map(|a| a.port()).unwrap_or(endpoint.port);
+    if endpoint.binds_lan() {
+        eprintln!(
+            "bridge: 警告：帧通道绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
+            endpoint
+        );
+    }
+    println!("bridge: 帧通道监听 {}（端口 {}）", endpoint, port);
+
+    // 帧通道线程独立：大帧读阻塞不得影响控制通道的按键消息。
+    let session = Arc::clone(frame);
+    std::thread::spawn(move || {
+        let handler = |h: FrameHeader, payload: Vec<u8>| {
+            match session.lock().unwrap().admit(h.window_id) {
+                FrameAdmission::Accept => {
+                    // 帧汇（F5 编码 / F7 渲染）尚未接入：只确认准入并限流打日志，
+                    // 不假装已经渲染到 B 端。
+                    if h.seq <= 1 || h.seq % 120 == 0 {
+                        eprintln!(
+                            "bridge: 帧通道 window={:?} seq={} {}B（帧汇未接入，仅计数）",
+                            h.window_id,
+                            h.seq,
+                            payload.len()
+                        );
+                    }
+                }
+                FrameAdmission::Drop(reason) => {
+                    if h.seq <= 1 || h.seq % 60 == 0 {
+                        eprintln!(
+                            "bridge: 丢弃帧（{}）window={:?} seq={}",
+                            reason, h.window_id, h.seq
+                        );
+                    }
+                }
+            }
+        };
+        if let Err(e) = serve_frames_gated(bound, move |ip| endpoint.allows_peer(ip), handler) {
+            eprintln!("bridge: 帧通道退出: {}", e);
+        }
+    });
+    FrameChannelStatus::Ready { port }
+}
+
 fn handle_client(
     stream: TcpStream,
     state: Arc<Mutex<BridgeState>>,
@@ -153,6 +319,8 @@ fn handle_client(
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
+    // F6：帧会话注册表独立取一份 Arc，effect 落地时不必再抢 BridgeState 的锁。
+    let frame = Arc::clone(&state.lock().unwrap().frame);
 
     loop {
         let mut line = String::new();
@@ -166,7 +334,49 @@ fn handle_client(
         // 先探测 type 前缀，非法 JSON 仍按原逻辑忽略（兼容 KVM 消息处理）。
         if let Ok(probe) = serde_json::from_str::<Value>(line.trim()) {
             if let Some(kind) = probe.get("type").and_then(Value::as_str) {
+                if kind == "app_stats" {
+                    // bridge 级诊断（F15 验收/排障）：只读，不推进协议 seq 水位。
+                    let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    let stats = {
+                        let st = state.lock().unwrap();
+                        let (accepted, dropped) = st.frame.lock().unwrap().stats();
+                        let mounted = st.frame.lock().unwrap().mounted();
+                        json!({
+                            "type": "app_stats",
+                            "seq": seq,
+                            "frame": {
+                                "status": st.frame_status.label(),
+                                "port": st.frame_status.port(),
+                                "mounted": mounted.map(|WindowId(id)| id),
+                                "accepted": accepted,
+                                "dropped": dropped,
+                            },
+                        })
+                    };
+                    let _ = writeln!(writer, "{}", stats);
+                    let _ = writer.flush();
+                    continue;
+                }
                 if AppRouter::is_app_message(kind) {
+                    // F6 前置：没有可用帧通道就拒绝挂载。
+                    // "挂上却看不到画面"却回 ack 是最坏的假成功，必须 fail-closed。
+                    if kind == "app_attach" {
+                        let refusal = {
+                            let st = state.lock().unwrap();
+                            st.frame_status.ensure_ready().err()
+                        };
+                        if let Some(reason) = refusal {
+                            let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            let _ = writeln!(
+                                writer,
+                                "{}",
+                                json!({"type": "app_error", "reason": reason, "seq": seq})
+                            );
+                            let _ = writeln!(writer, "{}", json!({"type": "ack", "seq": seq}));
+                            let _ = writer.flush();
+                            continue;
+                        }
+                    }
                     let app_out = {
                         let mut st = state.lock().unwrap();
                         st.app_router.route(&probe)
@@ -178,9 +388,30 @@ fn handle_client(
                     if !write_ok {
                         eprintln!("bridge: app_* 回包写入失败，继续处理后续消息");
                     }
-                    // effect 当前只记录日志：采集端（WGC）尚未接入，真机前不得假装已执行。
+                    // F6：attach/detach 的 effect 落到帧会话注册表，帧通道据此准入。
+                    // 采集端（WGC）仍未接入，其余 effect 只记录，不假装已执行。
                     for effect in &app_out.effects {
-                        eprintln!("bridge: app effect (未接入采集端): {:?}", effect);
+                        match effect {
+                            ProtocolEffect::Attach(window) => {
+                                if let Err(e) = frame.lock().unwrap().attach(*window) {
+                                    eprintln!(
+                                        "bridge: 登记挂载失败（{}）window={:?}",
+                                        e, window
+                                    );
+                                }
+                            }
+                            ProtocolEffect::Detach(window) => {
+                                if let Err(e) = frame.lock().unwrap().detach(*window) {
+                                    eprintln!(
+                                        "bridge: 注销挂载失败（{}）window={:?}",
+                                        e, window
+                                    );
+                                }
+                            }
+                            other => {
+                                eprintln!("bridge: app effect (未接入采集端): {:?}", other)
+                            }
+                        }
                     }
                     continue;
                 }

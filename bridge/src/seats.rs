@@ -4,6 +4,7 @@
 //! `seats.json`，`kvm-bridge --seats <path>` 启动时恢复 SeatTable，
 //! 此后 `switch_to` 只能切到已绑定的座位；`state` 响应回显座位表。
 
+use kvm_appstream::FrameEndpoint;
 use kvm_handoff::SeatSnapshot;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -39,9 +40,15 @@ pub struct SeatBootstrap {
 pub struct CliArgs {
     pub seats_path: Option<String>,
     pub seat_limit: Option<usize>,
+    /// 帧通道端点（F6）。None = 未显式指定，由 `main` 落到默认回环。
+    pub frame_endpoint: Option<FrameEndpoint>,
+    /// `--no-frame`：显式关闭帧通道（此时 app_attach 会 fail-closed）。
+    pub frame_disabled: bool,
 }
 
-/// 解析 bridge 命令行。只接受 `--seats <path>` / `--seat-limit <n>`。
+/// 解析 bridge 命令行。
+/// 座位表：`--seats <path>` / `--seat-limit <n>`；
+/// 帧通道：`--frame-lan`（绑 0.0.0.0）/ `--frame-bind <ip:port>` / `--no-frame`。
 pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
     let mut i = 0;
@@ -64,9 +71,31 @@ pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
                         .map_err(|_| format!("--seat-limit 非法数值：{}", value))?,
                 );
             }
+            "--frame-lan" => {
+                if parsed.frame_endpoint.is_some() {
+                    return Err("--frame-lan 与 --frame-bind 不能同时使用".to_string());
+                }
+                parsed.frame_endpoint = Some(FrameEndpoint::lan());
+            }
+            "--frame-bind" => {
+                i += 1;
+                let value = args.get(i).ok_or("--frame-bind 缺少地址")?;
+                if value.starts_with("--") {
+                    return Err("--frame-bind 缺少地址".to_string());
+                }
+                if parsed.frame_endpoint.is_some() {
+                    return Err("--frame-bind 与 --frame-lan 不能同时使用".to_string());
+                }
+                parsed.frame_endpoint =
+                    Some(FrameEndpoint::parse(value).map_err(|e| format!("--frame-bind {}", e))?);
+            }
+            "--no-frame" => parsed.frame_disabled = true,
             other => return Err(format!("未知参数：{}", other)),
         }
         i += 1;
+    }
+    if parsed.frame_disabled && parsed.frame_endpoint.is_some() {
+        return Err("--no-frame 与 --frame-lan/--frame-bind 不能同时使用".to_string());
     }
     Ok(parsed)
 }
@@ -76,4 +105,47 @@ pub fn load_seats(path: &Path) -> Result<SeatBootstrap, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("读取座位表 {} 失败：{}", path.display(), e))?;
     serde_json::from_str(&text).map_err(|e| format!("座位表 {} 格式错误：{}", path.display(), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_seat_args_unchanged() {
+        let parsed = parse_argv(&["--seats", "s.json", "--seat-limit", "3"]).unwrap();
+        assert_eq!(parsed.seats_path.as_deref(), Some("s.json"));
+        assert_eq!(parsed.seat_limit, Some(3));
+        assert_eq!(parsed.frame_endpoint, None, "未指定时由 main 落到默认回环");
+        assert!(!parsed.frame_disabled);
+    }
+
+    #[test]
+    fn parses_frame_flags() {
+        let lan = parse_argv(&["--frame-lan"]).unwrap();
+        assert_eq!(lan.frame_endpoint, Some(FrameEndpoint::lan()));
+
+        let custom = parse_argv(&["--frame-bind", "192.168.1.9:39000"]).unwrap();
+        let ep = custom.frame_endpoint.unwrap();
+        assert_eq!(ep.port, 39000);
+        assert!(ep.binds_lan());
+
+        let off = parse_argv(&["--no-frame"]).unwrap();
+        assert!(off.frame_disabled);
+        assert_eq!(off.frame_endpoint, None);
+    }
+
+    #[test]
+    fn frame_flag_conflicts_are_rejected() {
+        assert!(parse_argv(&["--frame-lan", "--frame-bind", "127.0.0.1:38118"]).is_err());
+        assert!(parse_argv(&["--no-frame", "--frame-lan"]).is_err());
+        assert!(parse_argv(&["--frame-bind"]).is_err());
+        assert!(parse_argv(&["--frame-bind", "127.0.0.1:0"]).is_err(), "端口 0 必须拒绝");
+        assert!(parse_argv(&["--frame-bind", "example.com:38118"]).is_err());
+    }
+
+    #[test]
+    fn unknown_flag_still_fails_closed() {
+        assert!(parse_argv(&["--frame"]).is_err());
+    }
 }

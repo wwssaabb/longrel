@@ -1,3 +1,4 @@
+use kvm_appstream::FrameEndpoint;
 use kvm_bridge::seats::{load_seats, parse_argv};
 use std::net::TcpListener;
 use std::path::Path;
@@ -40,39 +41,44 @@ fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(kvm_bridge::LISTEN_ADDR)?;
     println!("bridge listening on {}", kvm_bridge::LISTEN_ADDR);
 
-    match parsed.seats_path {
+    // F6：帧通道端口 38118，默认只绑回环；跨机需显式 --frame-lan 或 --frame-bind。
+    let frame_endpoint = if parsed.frame_disabled {
+        println!("bridge: 帧通道已关闭（--no-frame），app_attach 将 fail-closed");
+        None
+    } else {
+        let ep = parsed.frame_endpoint.unwrap_or_else(FrameEndpoint::loopback);
+        println!("bridge: 帧通道端点 {}（{}）", ep, ep.port);
+        Some(ep)
+    };
+
+    let bootstrap = match parsed.seats_path {
         Some(path) => {
             // 座位表是切换约束：文件损坏时拒绝启动，不静默降级成"谁都能切"。
-            let mut bootstrap = load_seats(Path::new(&path)).unwrap_or_else(|e| {
+            let mut seed = load_seats(Path::new(&path)).unwrap_or_else(|e| {
                 eprintln!("bridge: {}", e);
                 std::process::exit(2);
             });
             if let Some(limit) = parsed.seat_limit {
-                bootstrap.seat_limit = limit;
+                seed.seat_limit = limit;
             }
             println!(
                 "bridge: 座位表已加载（limit={}, 绑定 {} 台）",
-                bootstrap.seat_limit,
-                bootstrap.seats.len()
+                seed.seat_limit,
+                seed.seats.len()
             );
-            let provider = production_window_provider();
-            match provider {
-                Some(p) => kvm_bridge::serve_with_seats_and_app_provider(
-                    listener,
-                    &bootstrap,
-                    production_injector(),
-                    p,
-                ),
-                None => kvm_bridge::serve_with_seats_and_injector(
-                    listener,
-                    &bootstrap,
-                    production_injector(),
-                ),
-            }
+            Some(seed)
         }
-        None => match production_window_provider() {
-            Some(p) => kvm_bridge::serve_with_app_provider(listener, production_injector(), p),
-            None => kvm_bridge::serve_with_injector(listener, production_injector()),
+        None => None,
+    };
+
+    kvm_bridge::serve_configured(
+        listener,
+        bootstrap.as_ref(),
+        production_injector(),
+        production_window_provider(),
+        kvm_bridge::ServeOptions {
+            frame_endpoint,
+            frame_port_tx: None,
         },
-    }
+    )
 }

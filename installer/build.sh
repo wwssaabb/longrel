@@ -6,6 +6,9 @@
 #      （app-windows 透传 kvm-appstream/wgc-real，注入 Win32 真窗口枚举；
 #        该 feature 需 stable 1.85+。不带此 feature 构建则应用映射刷新会回 no_window_provider。
 #        见 generate_wxs.py 选 debug/release）
+#      F6 帧通道端口 38118（appstream::FRAME_PORT，与控制通道 38117 分离），
+#      MSI 里已有 localSubnet 入站规则。bridge 默认只绑回环；跨机需以
+#      frame-lan 参数启动（帧通道无鉴权，仅限受信局域网）。
 #   3) deskflow 已编译到 vendor/deskflow/build/bin
 #   4) WiX 工具已下载到 build-deps/wix/tools（见 docs/G4-INSTALLER-IMPLEMENTATION.md）
 set -euo pipefail

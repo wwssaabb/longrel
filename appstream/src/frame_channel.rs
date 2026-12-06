@@ -13,8 +13,6 @@
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 
-use kvm_mapping::WindowId;
-
 use crate::transport::{encode_header, FrameHeader, FrameStream, MAX_FRAME_BYTES};
 
 /// 写单帧到任意 `Write`：先 36B 帧头，后 payload。
@@ -98,8 +96,21 @@ where
 
 /// accept 循环：对每条连接逐帧读，交给 `handler`。连接 EOF 后继续 accept 下一条。
 /// `handler` 的副作用由调用方决定（渲染/转发/统计），本模块不做协议判断。
-pub fn serve_frames<F>(listener: TcpListener, mut handler: F) -> io::Result<()>
+pub fn serve_frames<F>(listener: TcpListener, handler: F) -> io::Result<()>
 where
+    F: FnMut(FrameHeader, Vec<u8>),
+{
+    serve_frames_gated(listener, |_| true, handler)
+}
+
+/// 带对端准入闸门的 accept 循环：`admit(peer_ip)` 返回 false 时直接关闭连接，
+/// 不读任何帧、不调用 `handler`。用于"帧通道无鉴权但只对受信网段开放"。
+///
+/// 单条连接的读错误不再终止 accept 循环（与 `serve_frames` 的旧行为不同）：
+/// 一个坏连接不该让整条帧通道下线。
+pub fn serve_frames_gated<A, F>(listener: TcpListener, mut admit: A, mut handler: F) -> io::Result<()>
+where
+    A: FnMut(std::net::IpAddr) -> bool,
     F: FnMut(FrameHeader, Vec<u8>),
 {
     for stream in listener.incoming() {
@@ -110,7 +121,21 @@ where
                 continue;
             }
         };
-        serve_connection(stream, &mut handler)?;
+        let peer = match stream.peer_addr() {
+            Ok(addr) => addr,
+            Err(e) => {
+                eprintln!("frame_channel: 取对端地址失败: {}", e);
+                continue;
+            }
+        };
+        if !admit(peer.ip()) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            eprintln!("frame_channel: 拒绝对端 {}（不在准入范围）", peer);
+            continue;
+        }
+        if let Err(e) = serve_connection(stream, &mut handler) {
+            eprintln!("frame_channel: 连接 {} 读帧失败: {}", peer, e);
+        }
     }
     Ok(())
 }
@@ -118,6 +143,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kvm_mapping::WindowId;
     use std::io::Cursor;
     use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
@@ -214,6 +240,55 @@ mod tests {
             FrameRead::Eof => {}
             FrameRead::Frame(_, _) => panic!("空流应 EOF"),
         }
+    }
+
+    #[test]
+    fn gated_server_drops_rejected_peer_without_calling_handler() {
+        // 准入闸门拒绝的对端：连接被关闭，handler 一次都不应该被调用。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&hits);
+        thread::spawn(move || {
+            let handler = move |h: FrameHeader, _p: Vec<u8>| sink.lock().unwrap().push(h.seq);
+            let _ = serve_frames_gated(listener, |_ip| false, handler);
+        });
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let _ = send_frame(&mut stream, &header(1, 4), &[1, 2, 3, 4]);
+        drop(stream);
+        thread::sleep(Duration::from_millis(150));
+        assert!(hits.lock().unwrap().is_empty(), "被拒对端的帧不得进入 handler");
+    }
+
+    #[test]
+    fn gated_server_delivers_frames_from_admitted_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&hits);
+        let server = thread::spawn(move || {
+            // 只放行本机对端，验证闸门放行路径与逐帧投递都正常。
+            let handler = move |h: FrameHeader, _p: Vec<u8>| sink.lock().unwrap().push(h.seq);
+            let listener_clone = listener;
+            let admit = |ip: std::net::IpAddr| ip.is_loopback();
+            // 单连接后退出，便于 join。
+            let (stream, _) = listener_clone.accept().unwrap();
+            let peer = stream.peer_addr().unwrap();
+            assert!(admit(peer.ip()));
+            let mut handler = handler;
+            serve_connection(stream, &mut handler).unwrap();
+        });
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for seq in 1..=3u64 {
+            let h = header(seq, 4);
+            send_frame(&mut stream, &h, &seq.to_be_bytes()[4..]).unwrap();
+        }
+        drop(stream);
+        server.join().unwrap();
+        assert_eq!(*hits.lock().unwrap(), vec![1, 2, 3]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**、**F6 帧传输通道运行时（独立 TCP，1000 帧回环无乱序无丢帧实测）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**、**F6 帧传输通道运行时（独立 TCP，1000 帧回环无乱序无丢帧实测）**、**F6 帧通道端口 38118 + MSI 防火墙规则 + attach/detach 驱动帧准入（真机冒烟实测）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -190,11 +190,22 @@
 - **诚实边界**：只是传输层，帧源（WGC 抓帧 → F5 编码）与帧汇（F7 B 端渲染）尚未接入 bridge/launcher，独立端口也未在 MSI 防火墙规则中开放；暂不能在真机上"看到画面"。
 - 验证：默认 1.84 appstream 112→118 项 / 四 crate 202 项全绿；stable wgc-real appstream 116→122 项 / bridge 41 项全绿。
 
+### F6 帧通道端口、防火墙与 attach 接线（✅ 真机冒烟通过）
+- **端口**：`appstream::FRAME_PORT = 38118`（TCP），与控制通道 38117 分离——大帧不得阻塞按键消息。`frame_endpoint.rs` 有 6 项单测锁住：默认端口 38118、与控制通道不同、`host:port` 解析 fail-closed（拒端口 0 / DNS 名 / 越界端口）。
+- **绑定策略**：`FrameBindMode::Loopback`（默认，`127.0.0.1:38118`）/ `Lan`（`0.0.0.0:38118`，需显式 `--frame-lan`）。CLI 另有 `--frame-bind <ip:port>`、`--no-frame`；互斥组合与非法地址在 `parse_argv` 直接报错，不静默降级。
+- **对端准入**（通道当前**无鉴权**，这是硬事实）：回环绑定只认同机；LAN 绑定只认同机 + 私网/链路本地（10/8、172.16/12、192.168/16、169.254/16、IPv6 ULA/link-local），公网来源直接关连接、不读帧。`serve_frames_gated` 承担闸门，单连接读错误不再终止整条通道。
+- **防火墙**：`installer/Longrel.wxs` 新增 `FirewallRule38118`（`Scope="localSubnet"`，MSI 提权写入、卸载自动回滚），规则文本与 `FRAME_PORT` 对齐；XML 已校验，两条规则（21118 / 38118）节点齐全。**未实跑 MSI 安装**。
+- **attach 接线**：`bridge/src/frame_session.rs`（7 项单测）持有唯一挂载窗口；`ProtocolEffect::Attach/Detach` 落到注册表；帧通道只接受当前挂载窗口的帧，异窗/未挂载/`WindowId(0)` 一律丢弃计数。`app_attach` 前置检查帧通道状态——未启用或绑定失败回 `app_error: frame_channel_disabled` / `frame_channel_bind_failed`，**不出现"挂上却回 ack 但没画面"的假成功**。
+- **诊断**：`{"type":"app_stats"}`（bridge 级只读消息，不推进协议 seq 水位）回 `frame.status/port/mounted/accepted/dropped`，F15 验收与排障都用它。
+- **真机冒烟**（本批唯一真机验证，真实 `kvm-bridge.exe` + 两条真实 TCP）：启动日志 `帧通道端点 127.0.0.1:38118` → `attach(42)` 回 `app_ack`、`mounted=42` → 推 window 42 帧 `accepted=1` → 推 window 7 帧 `dropped=1` → `detach(42)` 后推帧 `dropped=2`、`mounted=null`。临时进程已停，38117/38118 均已释放。
+- 验证：默认 1.84 appstream 126 / bridge lib 25 + 集成 26 项；stable wgc-real appstream 130 / bridge 26 项，全绿。
+- **诚实边界**：帧源（WGC→F5 编码）与帧汇（F7 渲染）仍未接入，所以 `accepted` 只代表"准入通过并计数"，不代表 B 端看到画面。跨机真机（两台物理机 + `--frame-lan`）未跑。
+
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
 2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。~~给 `kvm-bridge.exe` 注入 `WindowListProvider`~~ ✅ 已完成（见上，本机 GUI 会话实测枚举真实窗口）。下一步：F5/F7 跨机数据通道，让控制面板能拿到对端窗口。
 3. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
-4. ~~F6 帧传输通道运行时~~ ✅ 已完成（见上，1000 帧回环实测）。下一步：F5/F7——硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染；帧头/流组装/独立 TCP 通道均已备，但帧源与帧汇尚未接入 bridge/launcher。
+4. ~~F6 帧传输通道运行时~~ ✅ 已完成（见上，1000 帧回环实测）。~~F6 帧通道端口/防火墙/attach 接线~~ ✅ 已完成（见上，真机冒烟通过）。下一步：F5/F7——硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染；端口、准入、attach 驱动均已备，帧源与帧汇仍未接入。
 5. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 6. ~~F16 UI 面板窗口~~ ✅ 已接线（launcher 独立窗口 + 主窗口入口）；剩余：Windows 托盘入口。
 7. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。
