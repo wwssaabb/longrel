@@ -8,18 +8,18 @@ kvm-mapping = { path = "../mapping" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# F4/F10：WGC 采集（Windows only）。版本与 workspace lock 已有的 0.62.2 对齐，
-# 避免为 D10 并发会话制造额外 lock 解析。features 按 0.62.2 源码核实：
-# Graphics_Capture（Direct3D11CaptureFramePool）+ Win32_System_WinRT_Graphics_Capture
-# （IGraphicsCaptureItemInterop::CreateForWindow）+ D3D11 + Foundation。
+# F4/F10：WGC 采集（Windows only）。升级到 windows 0.101.0（2026-11-30，rust-version 1.85），
+# 解决上一版两个 interop 缺口的认知误区——0.62.2 其实也已公开 RoGetActivationFactory /
+# CreateDirect3D11DeviceFromDXGIDevice，但旧版只查了 Win32::System::Com 而漏判。
+# 新版 feature 名按 0.101.0 Cargo.toml 逐项核实，API 路径按源码核实。
 [features]
 default = []
 # wgc-real：真实 WinRT interop 薄壳。默认关闭——纯逻辑测试不依赖 windows crate，
-# 避免 syn 宏展开依赖在不同 registry 缓存下失败。真机接入时用 --features wgc-real。
+# 保持自研 crate 默认 1.84 工具链兼容；wgc-real 需 stable 1.85+。
 wgc-real = ["dep:windows"]
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, features = [
+windows = { version = "0.101", optional = true, features = [
     "Foundation",
     "Graphics_Capture",
     "Graphics_DirectX",
@@ -28,5 +28,7 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
 ] }

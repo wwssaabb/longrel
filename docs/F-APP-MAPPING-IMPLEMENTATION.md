@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、**F3 bridge 路由接入、WGC WinRT 薄壳骨架**完成；F12 决策纠偏完成。WGC interop 两个缺口/帧编码/渲染/托盘 UI 待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入、**WGC WinRT interop 接通（windows 0.101 升级）**完成；F12 决策纠偏完成。FrameArrived 抓帧/帧编码/渲染/托盘 UI 待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -135,18 +135,21 @@
 - **effect 当前只记日志**：采集端（WGC）未接入，不冒充已执行。
 - 6 单测 + 4 集成测试全过；bridge 全套 33 项全绿。
 
-### WGC WinRT 薄壳（✅ 骨架可编译，真采集仍有缺口，B 阶段）
+### WGC WinRT interop 薄壳（✅ 两个缺口已接通并编译验证，真机抓帧未验收）
 - `appstream/src/capture.rs`（纯逻辑，7 测试）：`CaptureSession` 三态机（Idle/Capturing/HeldMinimized/Stopped）、`CaptureConfig`（fps/帧池容量由策略层推导）、`CaptureError` 分类。独占全屏 → Stopped + 提示；最小化保持/恢复；非法配置零副作用。
-- `appstream/src/wgc_native.rs`（`#[cfg(all(windows, feature="wgc-real"))]`，1 测试）：按 windows 0.62.2 源码逐条核实并编译验证的部分——`D3D11CreateDevice` + BGRA support、`Direct3D11CaptureFramePool::CreateFreeThreaded`、`GraphicsCaptureSession::StartCapture`。
-- **两个未解决 interop 缺口（fail-closed，不冒充可用）**：
-  1. `capture_item_for_window` 返回 E_NOTIMPL：windows 0.62.2 公开 API 未重导出 `RoGetActivationFactory`，C++/WinRT 的 `get_activation_factory<IGraphicsCaptureItemInterop>()` 无等价公开入口。
-  2. `to_winrt_device` 返回 E_NOTIMPL：Win32 `ID3D11Device` → WinRT `IDirect3DDevice` 需 `CreateDirect3D11DeviceFromDXGIDevice` 链式 interop，且跨适配器黑屏（§4.5）需真机选对 LUID。
-- **工具链分段**：`wgc-real` feature 必须 stable（1.100+，windows 0.62 传递依赖含 edition2024）；默认 1.84 路径不碰 windows 依赖（optional feature），两条路径均验证全绿。Cargo.lock 仅增 1 行 appstream→windows 依赖边。
-- 真机接入前须解决两个 interop 缺口，不得拿骨架冒充真抓帧。
+- `appstream/src/wgc_native.rs`（`#[cfg(all(windows, feature="wgc-real"))]`，3 测试）：按 windows 0.101.0 源码逐条核实并 stable 编译验证。
+- **windows-rs 升级 0.62.2 → 0.101.0**（2026-11-30，rust-version 1.85）：Cargo.lock 现存两个 windows 版本（0.62.2 属其他依赖，0.101.0 归 appstream），互不影响。
+- **上一轮"两个缺口"判定的纠正**：0.62.2 其实已公开 `RoGetActivationFactory`（在 `Win32::System::WinRT`，上一轮只查了 `Win32::System::Com` 而漏判）与 `CreateDirect3D11DeviceFromDXGIDevice`（在 `Win32::System::WinRT::Direct3D11`）。升级不是解决缺口的必要条件，但按用户要求执行升级，并用新版 API 接通。
+- **已接通的 interop 链**：
+  1. `capture_item_for_window`：activation factory（class id `"Windows.Graphics.Capture.GraphicsCaptureItem"`，依据 windows 源码 `RuntimeName` + C++/WinRT 官方 sample + MS discussion #4193）→ `IGraphicsCaptureItemInterop::CreateForWindow`。空 HWND 在调 WinRT 前拒绝。
+  2. `to_winrt_device`：`ID3D11Device` → `IDXGIDevice`（COM cast）→ `CreateDirect3D11DeviceFromDXGIDevice` → `IDirect3DDevice`（WinRT cast）。跨适配器黑屏（§4.5）仍需真机选对 LUID。
+- **breaking change 已修**：0.101 的 `HWND` 内部从 `isize` 改为 `*mut c_void`，构造处已按新版改写。
+- **工具链分段**：`wgc-real` feature 需 stable 1.85+；默认 1.84 路径靠 optional feature 完全不碰 windows 依赖，两条路径均验证全绿（stable 97 项 / 默认 1.84 全套 171 项）。
+- **未做**：FrameArrived 回调、纹理→像素读取、编码/渲染。本模块只保证调用链编译正确，不拿编译通过冒充真抓帧。
 
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
-2. F4 真采集剩余两个 interop 缺口：`capture_item_for_window`（activation factory）+ `to_winrt_device`（DXGI device 转换）。可考虑升级 windows-rs 到有 interop factory 入口的版本，或用 `windows-bindgen` 生成私有绑定；解决后接通 `build_frame_pool_and_session` 与 FrameArrived 回调，真抓帧需 GUI 会话验收。
+2. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级，见上）。下一步：接 `FrameArrived` 回调 + 纹理→像素读取，真抓帧需 GUI 会话验收。
 3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
 4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。
