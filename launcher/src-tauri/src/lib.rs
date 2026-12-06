@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use serde::Serialize;
 
+pub mod component_download;
 pub mod component_updater;
 pub mod config;
 pub mod crypto;

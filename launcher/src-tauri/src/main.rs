@@ -426,6 +426,111 @@ struct ComponentApplyResult {
     restarted: bool,
 }
 
+/// G8 下载：单个资产的下载结果。
+#[derive(Debug, Serialize)]
+struct DownloadedAsset {
+    component: String,
+    asset: String,
+    sha256: String,
+    bytes: usize,
+}
+
+/// G8 下载：整体结果。
+#[derive(Debug, Serialize)]
+struct ComponentDownloadResult {
+    downloaded: Vec<DownloadedAsset>,
+    skipped: Vec<String>,
+    staging_dir: String,
+}
+
+/// G8 下载：从 manifest.release 推导 release 资产 base URL。
+/// 与 publish_release.py 的 tag 命名保持一致（v<version>）。
+fn release_asset_base_url(release: &str) -> Result<String, String> {
+    if release.trim().is_empty() {
+        return Err("组件清单缺少 release，无法推导下载地址".to_string());
+    }
+    Ok(format!(
+        "https://github.com/wwssaabb/longrel/releases/download/v{}",
+        release.trim_start_matches('v')
+    ))
+}
+
+/// G8 下载：从 GitHub Releases 拉取组件资产到 staging，逐个 SHA-256 校验后落盘。
+/// fail-closed：清单缺失、URL 不合法、哈希不符、网络失败都返回 Err，不污染 staging。
+#[tauri::command(async)]
+async fn kvm_component_download(
+    base_url: Option<String>,
+) -> Result<ComponentDownloadResult, String> {
+    use kvm_launcher::component_download::{build_download_plan, save_downloaded_asset, sha256_bytes};
+
+    let manifest = load_component_manifest().ok_or_else(|| {
+        "未找到组件版本清单 component-manifest.json，拒绝下载（fail-closed）".to_string()
+    })?;
+    let base = base_url
+        .unwrap_or_else(|| release_asset_base_url(&manifest.release).unwrap_or_default());
+    let staging = kvm_launcher::component_staging_dir();
+    let tasks = build_download_plan(&manifest, &base, &staging)?;
+
+    let skipped = manifest
+        .components
+        .keys()
+        .filter(|name| !tasks.iter().any(|t| &t.component == *name))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let client = reqwest::Client::builder()
+        .user_agent("longrel-updater")
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{}", e))?;
+
+    let mut downloaded = Vec::new();
+    for task in &tasks {
+        // 国内网络访问 GitHub 偶发 SSL 握手失败，重试 4 次（与 publish_release.py 一致）。
+        let mut last_err = String::new();
+        let mut data = None;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                let delay = [0u64, 2, 5, 10][attempt];
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            match client.get(&task.url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(bytes) => {
+                        data = Some(bytes);
+                        break;
+                    }
+                    Err(e) => last_err = format!("读取响应体失败：{}", e),
+                },
+                Ok(resp) => {
+                    return Err(format!(
+                        "下载 {} 返回 HTTP {}，拒绝更新",
+                        task.url,
+                        resp.status().as_u16()
+                    ))
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let data = data.ok_or_else(|| {
+            format!("下载 {} 失败（已重试 3 次）：{}", task.url, last_err)
+        })?;
+        save_downloaded_asset(task, &data)?;
+        downloaded.push(DownloadedAsset {
+            component: task.component.clone(),
+            asset: task.asset.clone(),
+            sha256: sha256_bytes(&data),
+            bytes: data.len(),
+        });
+    }
+
+    Ok(ComponentDownloadResult {
+        downloaded,
+        skipped,
+        staging_dir: staging.to_string_lossy().to_string(),
+    })
+}
+
 /// G8：执行协同更新。流程：校验 → 停进程 → 备份配置 → 校验哈希并替换 →
 /// 迁移配置 → 按 G3 顺序重启。任一步失败即回滚（配置 + 已替换二进制 + 重启）。
 #[tauri::command]
@@ -656,6 +761,7 @@ fn main() {
             kvm_update_check,
             kvm_update_install,
             kvm_component_plan,
+            kvm_component_download,
             kvm_component_apply,
             kvm_component_rollback,
             kvm_gpl_check

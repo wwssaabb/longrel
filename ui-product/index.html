@@ -91,6 +91,7 @@
       <p>RustDesk 锁定 1.5.3 不跟随官方升级；Deskflow/bridge/handoff 按清单校验哈希后替换，升级前自动备份配置，失败可回滚。</p>
       <div class="btnrow">
         <button class="btn btn--ghost" id="checkComponents">检查组件更新</button>
+        <button class="btn btn--ghost" id="downloadComponents">下载组件资产</button>
         <button class="btn btn--ghost" id="applyComponents">协同更新</button>
         <button class="btn btn--ghost" id="rollbackComponents">回滚配置</button>
         <button class="btn btn--ghost" id="gplCheck">合规自检</button>
@@ -269,6 +270,20 @@
         $('componentStatus').className = v.plan.ready && !v.compliance_problems.length ? 'status ok' : 'status';
       } catch (e) {
         $('componentStatus').textContent = '检查失败：' + e;
+        $('componentStatus').className = 'status';
+      }
+    });
+
+    $('downloadComponents').addEventListener('click', async () => {
+      if (!invoke) { $('componentStatus').textContent = '预览模式：无法下载组件'; return; }
+      $('componentStatus').textContent = '正在下载并校验组件资产（大文件可能需要几分钟）…';
+      try {
+        const r = await invoke('kvm_component_download');
+        const names = r.downloaded.map(d => `${d.component}(${(d.bytes / 1024).toFixed(0)}KB)`).join('、') || '无';
+        $('componentStatus').textContent = `已下载 ${r.downloaded.length} 个资产：${names}；跳过 ${r.skipped.length} 个。暂存目录：${r.staging_dir}`;
+        $('componentStatus').className = 'status ok';
+      } catch (e) {
+        $('componentStatus').textContent = '下载失败：' + e;
         $('componentStatus').className = 'status';
       }
     });

@@ -1,8 +1,8 @@
 # G8 多组件协同更新实现记录
 
-日期：2026-12-06。范围：版本清单、升级/回滚计划、RustDesk 锁定与 C15 门、
-配置备份迁移回滚、二进制哈希校验与原子替换、官方版冲突检测、GPL 合规自检、
-Tauri 命令与前端界面。依赖 G7（启动器自更新）与 G3（进程编排）。
+日期：2026-12-06（2026-12-07 补组件资产 HTTP 下载）。范围：版本清单、升级/回滚计划、
+RustDesk 锁定与 C15 门、配置备份迁移回滚、二进制哈希校验与原子替换、官方版冲突检测、
+GPL 合规自检、Tauri 命令与前端界面、发布资产下载。依赖 G7（启动器自更新）与 G3（进程编排）。
 
 ## 1. 纯逻辑层 `launcher/src-tauri/src/component_updater.rs`
 
@@ -146,7 +146,12 @@ Tauri 命令与前端界面。依赖 G7（启动器自更新）与 G3（进程�
   第一版需人工把 `component-manifest.json` 放到 `%APPDATA%\Longrel\`、资产放到 `updates\` 暂存目录。
 - **精确 commit 待填**：README/manifest 里 RustDesk 与 Deskflow 的 commit 是占位符，
   发版前必须按 CHECKLIST 补齐，否则合规自检会拒绝。
-- **组件资产下载未实现**：G8 只做「已暂存资产 → 校验 → 替换」，HTTP 下载交给后续发布工具链
-  （或 G7 updater 扩展），避免为 Windows TLS 引入新依赖。
+- **组件资产下载已实现（2026-12-07 补）**：`component_download.rs` 纯逻辑负责下载计划、
+  文件名校验（拒绝路径穿越）、字节哈希与原子落盘；`kvm_component_download` Tauri 命令用
+  reqwest 0.12（native-tls / Windows Schannel，与 tauri 自带的 0.13 共存）从
+  `https://github.com/wwssaabb/longrel/releases/download/v<release>/` 拉取 `<asset>`，
+  SHA-256 校验通过才落 `%APPDATA%\Longrel\updates\`，哈希不符/HTTP 非 2xx/网络失败一律 fail-closed。
+  前端「下载组件资产」按钮触发，下载后再点「协同更新」。真机端到端下载仍需验证；
+  v0.1.1 的 Release 已含 deskflow-core.exe / kvm-bridge.exe，可作为下载源。
 - **启动器自身更新仍归 G7**：G8 不会热替换正在运行的 `kvm-launcher.exe`。
 - G4 的 MSI 管理员安装、G7 的真机更新安装仍未执行，保持原状。
