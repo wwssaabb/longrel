@@ -14,6 +14,7 @@ pub mod panel;
 pub mod protocol;
 pub mod publish;
 pub mod transport;
+pub mod window_tree;
 
 pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
 pub use capture_policy::{
@@ -29,6 +30,10 @@ pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
 pub use protocol::AppMessage;
 pub use publish::{publish, replace, to_json, unpublish};
 pub use transport::{FrameHeader, FrameStream, decode_header, encode_header};
+pub use window_tree::{
+    ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
+    canvas_to_client, compose_tree, diff_tree, hit_test, owner_reaches_root, union_bounds,
+};
 pub use kvm_mapping::{AppInput, FrameMeta, WindowId, WindowInfo, window_to_host};
 
 /// 会话三态：Local（本机）/ RemoteFull（整屏 KVM）/ RemoteApp（单窗口映射）。

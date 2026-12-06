@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、**F10 窗口树合成**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -93,10 +93,22 @@
 ### 验证
 - appstream 36→49 测试全过；全套 `cargo test -p kvm-mapping -p kvm-appstream -p kvm-handoff --offline` **93 项全绿**。
 
+### F10 · 子窗口跟随窗口树合成（✅ 纯逻辑）
+- `appstream/src/window_tree.rs`：`TreeWindow`（含 owner / z-order / popup 元数据）、`TreePolicy`、`ComposedTree`、`LogicalCanvas`、`TreeDiff`、`TreeError`。
+- **owner 链传递闭包**：`owner_reaches_root` 逐级追溯，遇环 / 悬空 owner 判定不可达并单独排除，不牵连整棵树。支持二级以上弹窗（另存为 → 确认框）。
+- **跨进程排除**：默认拒绝异进程 popup（设计 §4.1 明确第一版不做）；`include_cross_process` 可开启但需真机另行验收。
+- **逻辑画布**：`union_bounds` 求屏幕物理坐标 union 包围盒，支持负坐标（副屏在左/上）；尺寸超 u32 上限 fail-closed（`CanvasOverflow`），空集返回 None。
+- **命中测试**：`hit_test` 按 z 升序（EnumWindows 顺序，越小越靠前）；i64 比较避免 `w as i32` 溢出。
+- **输入链路衔接**：`canvas_to_client(nx, ny)` 画布归一化 → 屏幕物理 → 命中窗口客户区归一化 → `window_to_host`；端到端测试验证输出可直接喂给 F8 `input_to_sendinput`。
+- **树 diff**：`diff_tree` 输出 added/removed/moved，供采集端增删 WGC item、重建 frame pool。
+- 12 项单测全过（含 popup 纳入、环保护、负坐标、溢出、z-order、跨端衔接）。
+- **设计取舍记录**：设计稿 §4.1 写"无 owner 或 owner 为目标"即纳入，`TreePolicy::default().include_unowned = true` 遵循此口径；新增严格模式（仅 root 子树）供后续收敛暴露面。
+
 ## 下一步（剩余硬骨头）
 1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。
 2. F4 真采集：`#[cfg(windows)]` WGC（IGraphicsCaptureItemInterop + D3D11 frame pool）+ DPI V2 声明（策略已备）。本机无 dotnet，C# 原型路线排除。真抓帧需 GUI 会话验收。
 3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
 4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。
-6. F10/F11/F13：子窗口跟随、边界、权限提示（策略已备部分）。
+6. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。
+7. F11/F13：最小化/独占全屏边界、权限提示（策略已备部分）。
