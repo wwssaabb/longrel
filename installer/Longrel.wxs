@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Longrel 安装包（WiX v6，perMachine 安装自动 UAC 提权）。
+  文件清单 LongrelFiles.wxs 由 installer/generate_wxs.py 生成。
+  防火墙 21118 入站规则由 MSI 以 SYSTEM 权限执行 FirewallException，卸载自动回滚——
+  这解决了 G3 不能静默 netsh（普通权限会失败）的问题。
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="Longrel" Manufacturer="Longrel"
+           Version="$(var.Version)" Codepage="936" UpgradeCode="6816EA48-6102-41B6-8715-247B111ADAE5"
+           Scope="perMachine" Compressed="yes">
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Longrel" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Longrel" />
+    </StandardDirectory>
+
+    <!-- 防火墙入站 21118：MSI 提权执行，卸载自动回滚 -->
+    <Component Id="FirewallRule21118" Directory="INSTALLFOLDER" Guid="A1F3C9E2-7D44-4B8A-9E31-5C0B2D6F8A77">
+      <RegistryKey Root="HKLM" Key="SOFTWARE\Longrel\Firewall">
+        <RegistryValue Name="Rule21118" Type="integer" Value="1" KeyPath="yes" />
+      </RegistryKey>
+      <firewall:FirewallException Id="LongrelDirectAccess"
+          Name="Longrel KVM Direct (21118)"
+          Description="Longrel 直连 KVM 入站端口；安装包提权添加，卸载时自动移除"
+          Port="21118" Protocol="tcp" Profile="all" Scope="localSubnet" />
+    </Component>
+
+    <!-- 快捷方式 -->
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="B2E4D0F3-8E55-4C9B-AF42-6D1C3E7F9B88">
+      <Shortcut Id="DesktopShortcutLink" Name="Longrel"
+                Target="[INSTALLFOLDER]kvm-launcher.exe"
+                WorkingDirectory="INSTALLFOLDER" Icon="LongrelIcon" />
+      <RegistryValue Root="HKCU" Key="Software\Longrel\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="C3F5E1A4-9F66-4DAC-B053-7E2D4F8A0C99">
+      <Shortcut Id="StartMenuShortcutLink" Name="Longrel"
+                Target="[INSTALLFOLDER]kvm-launcher.exe"
+                WorkingDirectory="INSTALLFOLDER" Icon="LongrelIcon" />
+      <Shortcut Id="UninstallShortcutLink" Name="卸载 Longrel"
+                Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Longrel\Shortcuts" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Icon Id="LongrelIcon" SourceFile="$(var.IconPath)" />
+
+    <!-- 静默安装 RustDesk 官方包（WiX Burn bundle，/quiet /norestart）。
+         用 util:QuietExec 在提权的 execute 序列执行；已安装则跳过。
+         ContinueOnError=yes：RustDesk 装失败不回滚整个 MSI（用户仍可手动装）。 -->
+    <Property Id="RUSTDESK_PRESENT">
+      <RegistrySearch Id="FindRustDesk64" Root="HKLM" Bitness="always64"
+          Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk" Name="DisplayName" Type="raw" />
+    </Property>
+    <CustomAction Id="InstallRustDesk"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="cmd.exe /c &quot;if not defined RUSTDESK_PRESENT start /wait &quot;&quot;[INSTALLFOLDER]vendor\rustdesk-1.5.3-x86_64.exe&quot;&quot; /quiet /norestart&quot;" />
+    <InstallExecuteSequence>
+      <Custom Action="InstallRustDesk" After="InstallFiles" Condition="NOT Installed AND NOT RUSTDESK_PRESENT" />
+    </InstallExecuteSequence>
+
+    <Feature Id="Main" Title="Longrel" Level="1">
+      <ComponentGroupRef Id="LongrelFiles" />
+      <ComponentRef Id="FirewallRule21118" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+  </Package>
+</Wix>

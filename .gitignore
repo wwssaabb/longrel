@@ -27,3 +27,7 @@ launcher/src-tauri/gen/
 *.log
 .DS_Store
 .env
+
+# G4 安装包产物（构建脚本生成，不入库）
+installer/out/
+installer/LongrelFiles.wxs

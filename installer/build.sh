@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# G4 构建脚本：收集组件产物 → 生成 WiX 清单 → 编译 Longrel.msi
+# 前置：
+#   1) launcher 已构建：cd launcher/src-tauri && cargo build -p kvm-launcher
+#   2) bridge 已构建：cd bridge && cargo build --release（或 debug，见 generate_wxs.py）
+#   3) deskflow 已编译到 vendor/deskflow/build/bin
+#   4) WiX 工具已下载到 build-deps/wix/tools（见 docs/G4-INSTALLER-IMPLEMENTATION.md）
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WIX="$ROOT/build-deps/wix/tools/wix-root/tools/net6.0/any/wix.dll"
+EXT="$ROOT/build-deps/wix/tools"
+OUT="$ROOT/installer/out/Longrel.msi"
+
+echo "[1/4] 检查 WiX 工具..."
+if [ ! -f "$WIX" ]; then
+  echo "错误：WiX 工具不存在，请先运行 installer/fetch-wix.sh" >&2
+  exit 1
+fi
+
+echo "[2/4] 生成文件清单..."
+python "$ROOT/installer/generate_wxs.py"
+
+echo "[3/4] 校验源文件..."
+python - "$ROOT" <<'PY'
+import sys, re, os
+root = sys.argv[1]
+p = os.path.join(root, "installer", "LongrelFiles.wxs")
+missing = []
+for m in re.finditer(r'Source="([^"]+)"', open(p, encoding='utf-8').read()):
+    src = m.group(1).replace("\\", "/")
+    if not os.path.isfile(src if os.path.isabs(src) else os.path.join(root, src)):
+        missing.append(src)
+if missing:
+    print("源文件缺失，先构建对应组件：", file=sys.stderr)
+    for s in missing:
+        print("  " + s, file=sys.stderr)
+    sys.exit(1)
+print("  所有源文件就位")
+PY
+
+echo "[4/4] 编译 MSI..."
+rm -f "$OUT"
+dotnet "$WIX" build \
+  "$ROOT/installer/Longrel.wxs" "$ROOT/installer/LongrelFiles.wxs" \
+  -d Version=0.1.0.0 \
+  -d IconPath="$ROOT/launcher/src-tauri/icons/app.ico" \
+  -d LicenseRtf="$ROOT/installer/license.rtf" \
+  -ext "$EXT/firewall-ext/wixext6/WixToolset.Firewall.wixext.dll" \
+  -ext "$EXT/ui-ext/wixext6/WixToolset.UI.wixext.dll" \
+  -ext "$EXT/util-ext/wixext6/WixToolset.Util.wixext.dll" \
+  -out "$OUT"
+
+echo "完成: $OUT ($(du -h "$OUT" | cut -f1))"
