@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、**F11 边界状态机、F13 权限判定（含设计纠偏）**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、**协议-状态映射表 + F15 验收脚本骨架**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -119,6 +119,13 @@
 - **优先级**：安全桌面 > 跨进程弹窗 > IL 不足。跨进程弹窗 `Deny(WindowOutOfScope)`（设计 §4.1 第一版不支持）。
 - **UI 文案唯一来源**：4 个 key（`SwitchToFullDesktop` / `AdminNeedsHostLaunch` / `WindowOutOfScope` / `DetachSuggestFull`）落档 `ui/STATES.md` §7，代码只返回 key 不硬编码中文。
 - 8 项单测全过。真机验收（对 UAC 窗口 attach 返回明确错误）未做。
+
+### 协议-状态映射表（✅ 纯逻辑，A 阶段收尾）
+- `appstream/src/session.rs`：`ProtocolSession` 把 12 种 `AppMessage` 映射到 `ProtocolEffect`（Attach/Detach/ForwardInput/FocusEnter/FocusLeave/SwitchFull/Launch/Publish/...）+ `SessionArbiter` 三态迁移。bridge 接入时只按本表分发，避免各处置出不一致状态。
+- **非法迁移 fail-closed**：未挂载就 focus/input、挂载其他窗口时 attach、重复 detach、RemoteFull 下 focus_enter 一律 `Reject` 且**零副作用**（快照不变）。
+- **双 seq 水位**：协议层统一 `last_seq`（attach/detach 不经过 arbiter），focus 调 arbiter 后用其返回值判定真实迁移；RemoteFull 下 `focus_enter` 被 arbiter 拒绝时如实 `Reject`，不返回假 `FocusEnter`。
+- 12 项单测全过（含拒绝零副作用、RemoteFull 丢输入、stale seq）。
+- `tests/f-acceptance.ps1`：F15 验收脚本骨架，12 项断言点 + 前置检查（bridge 30 分钟内改动则 SKIP、无 launcher/appstream 运行时则 SKIP）。**ASCII-only**（Windows PowerShell 5.1 + UTF-8 无 BOM 会乱码破坏字符串）；中文文案在 `docs/F-ACCEPTANCE-CHECKLIST.md`。实测退出码 2 = SKIP，符合预期，不冒充真机通过。
 
 ## 下一步（剩余硬骨头）
 1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。

@@ -15,6 +15,7 @@ pub mod panel;
 pub mod permission;
 pub mod protocol;
 pub mod publish;
+pub mod session;
 pub mod transport;
 pub mod window_tree;
 

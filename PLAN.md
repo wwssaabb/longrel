@@ -883,7 +883,9 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
   - 真机冒烟探查（2026-12-07）：agent 在交互会话 1、SendInput/GetAsyncKeyState 可用，VM 可经 vmrun 启动（探查后已关机复原）。当时记三处阻塞，现已全部解除/纠正，见下。
   - 阻塞 2 已修复（2026-12-07）：bridge 加 `KeyInjector` + `Win32Injector`，生成 `InjectKeyUp` 时就地 `SendInput(VK_* up)` 释放本机残留修饰键；新增 7 条测试（4 集成 + 3 单测）+ SendInput 运行时自检均绿，49 条 bridge/handoff 测试无回归。详见更新 13。
   - 阻塞 1 系误判、阻塞 3 已恢复（2026-12-07 夜）：① 查清 `kvmNotifySwitch()` 在 `SwitchToNextComputerAction::perform()` 中无条件调用，hook 发 IPC 不依赖"≥2 台 computer"判定，单机 server（最小配置 + `Control+ScrollLock`）即可触发，无需搭双机；③ GUI 自动化通道报 `Unknown MCP connectionId` 是会话级 MCP 句柄失效，用户重开 WorkBuddy 后 computer-use + 预览均恢复。详见更新 14。
-  - 分段真机验证通过、端到端未通过（2026-12-07 夜）：触发端（真按热键 → hook 发 IPC）、消费端（bridge 物理释放 Ctrl，含负面对照）、精确重放、deskflow 运行时手动 IPC 均真机通过；唯 `真按热键 → hook → bridge → 宿主 Ctrl 变 FREE` 端到端失败（Ctrl 全程 HELD，3 秒采样无释放），换 F12 末键同样失败。已排除 seq=0 幂等、ScrollLock toggle 语义、三连接乱序、stderr 管道堵塞；根因未完全定位。产品源码已回滚至干净状态（bridge/vendor 无改动，49 测试全绿）。待办 #59 跟踪，详见 `docs/baseline.md` 更新 14 + `tests/d10-README.md`，验收不勾选、不虚报。
+  - 分段真机验证通过、端到端一度失败（2026-12-07 夜）：触发端、消费端、精确重放、deskflow 运行时手动 IPC 均真机通过；唯 `真按热键 → hook → bridge → 宿主 Ctrl 变 FREE` 失败，换 F12 末键同样失败。详见更新 14。
+  - **D59 根因修复 + 端到端通过（2026-12-07 深夜）**：在 bridge 加临时文件 trace 抓到真相——hook 只送达 `hello seq=0`，keyup/switch 同连接后续消息全丢。根因：`handle_client` 写回 ack 用 `?`，而真实 hook 发完即 close、从不读响应，对端关闭后写 ack 返回 `WSAECONNABORTED(10053)`，`?` 提前 return 吞掉了缓冲里未读的 keyup/switch。此前怀疑的 seq=0 幂等、三连接乱序、ScrollLock toggle、stderr 管道堵塞均非根因（逐一排除）。修复：回包写入改 best-effort（失败只记录、不中断读取循环），物理注入不依赖 socket 照常执行。TDD 新增 `hook_fire_and_forget_without_reading_ack_still_injects_ctrl`（RED→GREEN），全套 50 测试全绿；`tests/d10-e2e.ps1` 端到端连续 5 次 PASS（Ctrl HELD→FREE，含负面对照）。**D10 完成，验收"热键切换"勾选 ✅**。详见 `docs/baseline.md` 更新 15。
+  - 遗留（非 D10 阻塞）：双机交替切换 10 轮、焦点丢失/剪贴板方向的真机集成验收，归入阶段 F 验收 G4，不在 D10 单机冒烟范围。
 
 ### 任务 D11：Owner 二值 → N 值 seat 泛化 ✅ 已完成（2026-12-06）
 - 文件路径：`handoff/src/lib.rs`、`handoff/tests/seat.rs`
@@ -943,7 +945,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 > **索引章节**。完整任务定义、代码骨架、依赖图与验收标准见 `docs/APP-MAPPING-DESIGN.md`，此处只列锚点。
 > 前提：KVM 整屏能力（A–E）保留不删，F 是叠加不是替换。
-> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host）；F3 纯逻辑与协议类型、F6 帧传输、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）均完成（appstream 75 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"；F13 三处设计错误已纠偏（UIPI 方向写反 / C17-04 实测推翻管理员窗口不可注入假设 / 安全桌面与 IL 无关）；F15 验收清单骨架见 `docs/F-ACCEPTANCE-CHECKLIST.md`。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。F3 bridge 路由与 F4 真采集因并发 D10 工作 + Cargo.lock 竞争暂缓。全套回归 119 项全绿。
+> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host）；F3 纯逻辑与协议类型、F6 帧传输、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架均完成（appstream 87 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"；F13 三处设计错误已纠偏（UIPI 方向写反 / C17-04 实测推翻管理员窗口不可注入假设 / 安全桌面与 IL 无关）；F15 验收清单骨架见 `docs/F-ACCEPTANCE-CHECKLIST.md`。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。F3 bridge 路由与 F4 真采集因并发 D10 工作 + Cargo.lock 竞争暂缓。全套回归 131 项全绿。
 
 **核心架构**：`appstream` 独立模块，不碰 RustDesk 采集链路。A 端 WGC 抓单窗口 → D3D11 纹理 → NVENC/QSV 编码 → 独立通道 → B 端无边框窗口渲染。焦点决定输入去向，KVM 热键优先级最高（`RemoteFull` 下硬丢弃 appstream 输入）。
 
