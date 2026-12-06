@@ -945,7 +945,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 > **索引章节**。完整任务定义、代码骨架、依赖图与验收标准见 `docs/APP-MAPPING-DESIGN.md`，此处只列锚点。
 > 前提：KVM 整屏能力（A–E）保留不删，F 是叠加不是替换。
-> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host）；F3 纯逻辑与协议类型、F6 帧传输、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入、WGC WinRT interop 接通（windows 0.101 升级，两个缺口已解决并编译验证）均完成（appstream 94 测试默认 / 97 测试 wgc-real、bridge 33 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"；F13 三处设计错误已纠偏（UIPI 方向写反 / C17-04 实测推翻管理员窗口不可注入假设 / 安全桌面与 IL 无关）；F15 验收清单骨架见 `docs/F-ACCEPTANCE-CHECKLIST.md`。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。D10 会话已收尾（D59 根因修复 + D10 端到端真机通过）；F4 两个 interop 缺口已接通（activation factory / DXGI device 转换），真机抓帧仍待 FrameArrived + GUI 会话验收。全套回归 171 项全绿。
+> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host）；F3 纯逻辑与协议类型、F6 帧传输、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入、WGC WinRT interop 接通（windows 0.101 升级，两个缺口已解决并编译验证）、FrameArrived 回调 + staging 纹理读取均完成（appstream 105 测试默认 / 109 测试 wgc-real、bridge 33 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"；F13 三处设计错误已纠偏（UIPI 方向写反 / C17-04 实测推翻管理员窗口不可注入假设 / 安全桌面与 IL 无关）；F15 验收清单骨架见 `docs/F-ACCEPTANCE-CHECKLIST.md`。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。D10 会话已收尾（D59 根因修复 + D10 端到端真机通过）；F4 全链已接通（interop + FrameArrived + staging 纹理读取），真机抓帧仍待 GUI 会话验收。全套回归 182 项全绿。
 
 **核心架构**：`appstream` 独立模块，不碰 RustDesk 采集链路。A 端 WGC 抓单窗口 → D3D11 纹理 → NVENC/QSV 编码 → 独立通道 → B 端无边框窗口渲染。焦点决定输入去向，KVM 热键优先级最高（`RemoteFull` 下硬丢弃 appstream 输入）。
 

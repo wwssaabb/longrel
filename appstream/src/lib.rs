@@ -11,6 +11,7 @@ pub mod boundary;
 pub mod capture;
 pub mod capture_policy;
 pub mod filter;
+pub mod frame;
 pub mod launcher;
 pub mod panel;
 pub mod permission;
@@ -35,6 +36,9 @@ pub use capture_policy::{
     fullscreen_decision, minimize_action,
 };
 pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
+pub use frame::{
+    FrameDropPolicy, FramePixels, FrameQueue, FrameReadError, extract_bgra_rows,
+};
 pub use launcher::{
     KvmApp, LaunchFailure, LaunchOutcome, LaunchTracker, ManifestError, classify_create_error,
     parse_kvmapp, pick_main_window,

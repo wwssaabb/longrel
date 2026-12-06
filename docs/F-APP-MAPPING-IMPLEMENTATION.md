@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入、**WGC WinRT interop 接通（windows 0.101 升级）**完成；F12 决策纠偏完成。FrameArrived 抓帧/帧编码/渲染/托盘 UI 待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入、WGC WinRT interop 接通（windows 0.101 升级）、**FrameArrived 回调 + staging 纹理读取**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -145,11 +145,18 @@
   2. `to_winrt_device`：`ID3D11Device` → `IDXGIDevice`（COM cast）→ `CreateDirect3D11DeviceFromDXGIDevice` → `IDirect3DDevice`（WinRT cast）。跨适配器黑屏（§4.5）仍需真机选对 LUID。
 - **breaking change 已修**：0.101 的 `HWND` 内部从 `isize` 改为 `*mut c_void`，构造处已按新版改写。
 - **工具链分段**：`wgc-real` feature 需 stable 1.85+；默认 1.84 路径靠 optional feature 完全不碰 windows 依赖，两条路径均验证全绿（stable 97 项 / 默认 1.84 全套 171 项）。
-- **未做**：FrameArrived 回调、纹理→像素读取、编码/渲染。本模块只保证调用链编译正确，不拿编译通过冒充真抓帧。
+### FrameArrived 回调 + 纹理读取（✅ 调用链编译验证，真机抓帧未验收）
+- `appstream/src/frame.rs`（纯逻辑，11 测试）：`FramePixels`（紧凑 BGRA8）、`extract_bgra_rows`（从 D3D11 Map 的带 RowPitch 内存提取紧凑行，末行无需 padding）、`FrameReadError`（InvalidPitch/Truncated/Overflow/EmptyFrame fail-closed）、`FrameQueue<T>` + `FrameDropPolicy`（DropOldest 低延迟 / DropNewest 保序）。
+- `wgc_native.rs` 扩展（wgc-real 共 5 测试）：
+  - `register_frame_arrived`：TypedEventHandler 闭包内 `TryGetNextFrame` → `read_frame_pixels` → `mpsc::Sender<WinResult<FramePixels>>`。`FrameArrivedRegistration` 持 token，Drop 时 best-effort `RemoveFrameArrived`（遵 D59 纪律）。
+  - `read_frame_pixels`：`frame.Surface()` → `IDirect3DSurface.cast::<ID3D11Texture2D>()` → staging texture（单采样/CPU_READ）→ `CopyResource` → `Map(READ)` → `extract_bgra_rows` → `Unmap`（即使出错也 Unmap）。
+  - 三处 fail-closed：① 像素格式只接受 8bit/4 字节（BGRA8/RGBA8/BGRX8 含 sRGB）；② MSAA 源（Count>1）拒绝（需 ResolveSubresource，本版不做）；③ `from_raw_parts` 长度取最小需求 `pitch*(h-1)+width*4`，不越过 Map 实际分配。
+- **breaking change 已修**：0.101 的 `CPUAccessFlags` 是 `D3D11_CPU_ACCESS_FLAG` 新类型，需 `.0 as u32`。
+- **未做**：编码/渲染、真机抓帧（需 GUI 会话 + 目标窗口）。本模块只保证调用链编译正确，不拿编译通过冒充真抓帧。
 
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
-2. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级，见上）。下一步：接 `FrameArrived` 回调 + 纹理→像素读取，真抓帧需 GUI 会话验收。
+2. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
 3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
 4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。

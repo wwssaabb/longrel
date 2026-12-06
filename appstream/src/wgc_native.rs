@@ -18,17 +18,27 @@
 
 #![cfg(all(windows, feature = "wgc-real"))]
 
+use std::sync::mpsc::Sender;
+
 use windows::core::{HRESULT, HSTRING, Interface, Result as WinResult};
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
-use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::Direct3D11::{IDirect3DDevice, IDirect3DSurface};
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -36,6 +46,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 
 use crate::capture::CaptureConfig;
+use crate::frame::{FramePixels, extract_bgra_rows};
 
 /// WGC capture item 的 WinRT runtime class 全名（RoGetActivationFactory 的 activatableclassid）。
 pub const CAPTURE_ITEM_ACTIVATION_CLASS: &str = "Windows.Graphics.Capture.GraphicsCaptureItem";
@@ -105,6 +116,141 @@ pub fn start_capture(session: &GraphicsCaptureSession) -> WinResult<()> {
     session.StartCapture()
 }
 
+/// 帧事件回调句柄：持有注册 token，Drop 时自动去注册（防 session 关闭后回调野指针）。
+pub struct FrameArrivedRegistration {
+    pool: Direct3D11CaptureFramePool,
+    token: i64,
+}
+
+impl Drop for FrameArrivedRegistration {
+    fn drop(&mut self) {
+        // best-effort：去注册失败不 panic（遵 D59 回包纪律）。
+        if let Err(e) = self.pool.RemoveFrameArrived(self.token) {
+            eprintln!("wgc: RemoveFrameArrived failed: {:?}", e);
+        }
+    }
+}
+
+/// 注册 FrameArrived 回调。回调内 TryGetNextFrame → staging texture 读取 → 紧凑 BGRA 像素
+/// 通过 mpsc::Sender 送出。队列满时由接收侧 FrameQueue 决定丢弃策略。
+///
+/// 注意：`CreateFreeThreaded` 的回调在帧池内部线程触发，闭包必须 Send + Sync + 'static；
+/// 这里捕获的 device/context/texture 都是 windows-rs 的 COM 包装（Send + Sync）。
+pub fn register_frame_arrived(
+    pool: &Direct3D11CaptureFramePool,
+    device: &ID3D11Device,
+    sink: Sender<WinResult<FramePixels>>,
+) -> WinResult<FrameArrivedRegistration> {
+    let device_clone = device.clone();
+    let pool_clone = pool.clone();
+    let handler = TypedEventHandler::<
+        Direct3D11CaptureFramePool,
+        windows::core::IInspectable,
+    >::new(move |_sender, _args| {
+        // 每帧必须在回调内 TryGetNextFrame（WGC 帧池队列语义）。
+        let frame = match pool_clone.TryGetNextFrame() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = sink.send(Err(e));
+                return Ok(());
+            }
+        };
+        match read_frame_pixels(&frame, &device_clone) {
+            Ok(pixels) => {
+                let _ = sink.send(Ok(pixels));
+            }
+            Err(e) => {
+                let _ = sink.send(Err(e));
+            }
+        }
+        Ok(())
+    });
+    let token = pool.FrameArrived(&handler)?;
+    Ok(FrameArrivedRegistration { pool: pool.clone(), token })
+}
+
+/// 只接受 8bit/4 字节像素格式（BGRA8 / RGBA8 / BGRX8，含 sRGB）。
+/// 其余格式（如 10bit、float）需另行转换，本版 fail-closed。
+pub fn is_supported_pixel_format(format: DXGI_FORMAT) -> bool {
+    matches!(
+        format,
+        DXGI_FORMAT_B8G8R8A8_UNORM
+            | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            | DXGI_FORMAT_B8G8R8X8_UNORM
+            | DXGI_FORMAT_B8G8R8X8_UNORM_SRGB
+            | DXGI_FORMAT_R8G8B8A8_UNORM
+            | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+    )
+}
+
+/// 把一帧的 IDirect3DSurface 读成紧凑 BGRA8 像素。
+///
+/// 链路：frame.Surface() → IDirect3DSurface → cast ID3D11Texture2D → staging copy
+///       → Map(READ) → extract_bgra_rows（去 RowPitch padding）→ Unmap。
+pub fn read_frame_pixels(
+    frame: &Direct3D11CaptureFrame,
+    device: &ID3D11Device,
+) -> WinResult<FramePixels> {
+    let surface: IDirect3DSurface = frame.Surface()?;
+    let texture: ID3D11Texture2D = surface.cast()?;
+
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { texture.GetDesc(&mut desc) };
+
+    // fail-closed①：空纹理 / 只接受 8bit/4 字节像素格式，否则 extract_bgra_rows 的 4 字节假设不成立。
+    if desc.Width == 0 || desc.Height == 0 || !is_supported_pixel_format(desc.Format) {
+        return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
+    }
+    // fail-closed②：MSAA 源无法 CopyResource 到单采样 staging（需 ResolveSubresource，本版不做）。
+    if desc.SampleDesc.Count > 1 {
+        return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
+    }
+
+    // staging texture：单采样、CPU 可读、无 bind flag。
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: desc.Width,
+        Height: desc.Height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: desc.Format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging = None;
+    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
+    let staging = staging.ok_or_else(|| windows::core::Error::from(HRESULT(-2147467259)))?;
+
+    let context: ID3D11DeviceContext = unsafe { device.GetImmediateContext() }?;
+    unsafe { context.CopyResource(&staging, &texture) };
+
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+    let result = (|| {
+        if mapped.pData.is_null() {
+            return Err(windows::core::Error::from(HRESULT(-2147467259)));
+        }
+        let row_pitch = mapped.RowPitch as usize;
+        // 取 extract_bgra_rows 所需最小长度，不用 row_pitch*height（最后一行的 padding 未必分配）。
+        let row_bytes = (desc.Width as usize).checked_mul(4).ok_or_else(|| {
+            windows::core::Error::from(HRESULT(-2147467288))
+        })?;
+        let len = row_pitch
+            .checked_mul(desc.Height as usize - 1)
+            .and_then(|v| v.checked_add(row_bytes))
+            .ok_or_else(|| windows::core::Error::from(HRESULT(-2147467288)))?; // E_OUTOFMEMORY
+        let src = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, len) };
+        let bgra = extract_bgra_rows(src, row_pitch, desc.Width, desc.Height)
+            .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))?;
+        FramePixels::new(desc.Width, desc.Height, bgra)
+            .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))
+    })();
+    unsafe { context.Unmap(&staging, 0) }; // Map 后必须 Unmap，即使上面出错
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +277,33 @@ mod tests {
             as fn(&GraphicsCaptureItem, &IDirect3DDevice, &CaptureConfig)
                 -> WinResult<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>;
         let _ = start_capture as fn(&GraphicsCaptureSession) -> WinResult<()>;
+        let _ = register_frame_arrived
+            as fn(&Direct3D11CaptureFramePool, &ID3D11Device, Sender<WinResult<FramePixels>>)
+                -> WinResult<FrameArrivedRegistration>;
+        let _ = read_frame_pixels
+            as fn(&Direct3D11CaptureFrame, &ID3D11Device) -> WinResult<FramePixels>;
+    }
+
+    #[test]
+    fn pixel_format_gate_accepts_8bit_bgra_rgba_bgrx() {
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,
+            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        };
+        for f in [
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            DXGI_FORMAT_B8G8R8X8_UNORM,
+            DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        ] {
+            assert!(is_supported_pixel_format(f), "{:?} 应被接受", f);
+        }
+        // 非 8bit/4 字节格式必须 fail-closed。
+        assert!(!is_supported_pixel_format(DXGI_FORMAT_R16G16B16A16_FLOAT));
+        assert!(!is_supported_pixel_format(DXGI_FORMAT(0))); // DXGI_FORMAT_UNKNOWN
     }
 }
