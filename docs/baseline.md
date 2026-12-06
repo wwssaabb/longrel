@@ -60,6 +60,7 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-ag
 2. **WinHTTP 代理已配置**：`netsh winhttp set proxy 127.0.0.1:7897`（需管理员），VS Installer 与 vcpkg 下载走此通道。注意终端环境变量代理是 56483（连微软返回 502），系统 IE 代理 7897 才可用。
 3. **LLVM 23.1.7 已装**（winget `LLVM.LLVM`）：提供 `C:\Program Files\LLVM\bin\libclang.dll`，解决 bindgen 的 `LIBCLANG_PATH` 缺失。
 4. **sccache 已禁用**：sccache 0.20.1 作为 rustc-wrapper 时对 rustc 1.84 返回 exit code 5（大量 crate 编译失败）。已在 `.cargo/config.toml` 注释掉 `rustc-wrapper`，改用原生 MSVC 编译。**待办**：升级 sccache 或确认兼容版本后恢复。
+   - 复测（2026-12-07）：零依赖最小 crate 以 `RUSTC_WRAPPER=sccache cargo build` 编译成功（8 请求 / 0 失败），说明 exit code 5 非普遍不兼容，是 RustDesk 全量编译的特定场景触发。属弱证据，**暂不恢复**全局 wrapper——需先在 RustDesk 全量编译上跑通再改，避免下次重编再赌 20–40min。
 5. **opus 1.6.1 已手动编译安装**：vcpkg 工具因 VS 实例检测问题无法使用（它检查 Community 路径而非 BuildTools），改为直接用 CMake + MSVC 编译 opus 源码（禁用 intrinsics 以避开 `intsafe.h` 问题），产物置于 `C:\vcpkg\installed\x64-windows-static\lib\opus.lib`（1.1MB）+ include 头文件。RustDesk 的 `magnum-opus` 已能找到它。
 
 **编译进展**：RustDesk 从最初的链接器错误，已推进到 `scrap` crate 阶段（大量依赖 crate 编译通过）。
