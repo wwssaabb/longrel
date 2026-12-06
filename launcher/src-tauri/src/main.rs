@@ -3,27 +3,79 @@
 use kvm_launcher::config::{
     get_password, load_config, save_config, set_password, AppConfig,
 };
+use kvm_launcher::diagnostics::{
+    build_report, export_report, DiagnosticReport, FileLogger, Level,
+};
 use kvm_launcher::orchestrator::{build_launch_plan, LaunchPlan};
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
-use kvm_launcher::{app_meta as core_app_meta, config_path, AppMeta};
-use std::sync::Mutex;
+use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
+use kvm_launcher::{app_meta as core_app_meta, config_dir, config_path, AppMeta};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// Tauri 托管状态：进程监督器 + 当前配置快照。
+/// 被后台看门狗线程与 Tauri 命令共享的运行时。
+/// 单一 Mutex 包 supervisor/watchdog/plan/logger，避免多锁嵌套死锁。
+struct Runtime {
+    supervisor: Supervisor<SystemSpawner>,
+    watchdog: Watchdog,
+    plan: Option<LaunchPlan>,
+    logger: FileLogger,
+}
+
+/// Tauri 托管状态。Arc 克隆给后台定时器线程，命令侧仍用 `tauri::State<LauncherState>`。
+#[derive(Clone)]
 struct LauncherState {
-    supervisor: Mutex<Supervisor<SystemSpawner>>,
-    config: Mutex<AppConfig>,
+    runtime: Arc<Mutex<Runtime>>,
+    config: Arc<Mutex<AppConfig>>,
 }
 
 impl Default for LauncherState {
     fn default() -> Self {
         Self {
-            supervisor: Mutex::new(Supervisor::new(SystemSpawner)),
-            config: Mutex::new(load_config(&config_path())),
+            runtime: Arc::new(Mutex::new(Runtime {
+                supervisor: Supervisor::new(SystemSpawner),
+                watchdog: Watchdog::new(Default::default()),
+                plan: None,
+                logger: FileLogger::new(config_dir().join("logs")),
+            })),
+            config: Arc::new(Mutex::new(load_config(&config_path()))),
         }
     }
 }
 
-/// Tauri 命令：前端读取产品名与版本。业务逻辑在 lib.rs，此处只做薄封装。
+/// 看门狗后台线程：每 2 秒一次 tick；崩溃自动重启带指数退避与次数上限。
+/// 只在 plan 存在（用户点过启动）时工作，主动停止后不会复活进程。
+fn spawn_watchdog_thread(state: LauncherState) {
+    std::thread::Builder::new()
+        .name("longrel-watchdog".into())
+        .spawn(move || {
+            if let Ok(rt) = state.runtime.lock() {
+                let _ = rt
+                    .logger
+                    .log(Level::Info, "watchdog", "自动恢复就绪：每 2 秒检查一次进程");
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let mut rt = match state.runtime.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => continue, // 锁中毒：下一轮再试，不让线程 panic
+                };
+                let plan = match rt.plan.clone() {
+                    Some(p) => p,
+                    None => continue,
+                };
+                // 显式解构，避免方法调用时对 rt 整体的重复可变借用
+                let Runtime { supervisor, watchdog, logger, .. } = &mut *rt;
+                let outcome = watchdog.tick(supervisor, &plan);
+                if outcome != kvm_launcher::watchdog::TickOutcome::Noop {
+                    let _ = logger.log(Level::Info, "watchdog", &format!("{:?}", outcome));
+                }
+            }
+        })
+        .expect("看门狗线程启动失败");
+}
+
+/// Tauri 命令：前端读取产品名与版本。
 #[tauri::command]
 fn app_meta() -> AppMeta {
     core_app_meta()
@@ -58,48 +110,96 @@ fn config_get_password(config: AppConfig) -> Result<Option<String>, String> {
     get_password(&config)
 }
 
-/// G3：dry-run 预览启动计划——不改进程、不写文件，前端可展示"将启动什么"。
-/// 从磁盘重读配置，确保看到的就是下一次启动会用的配置。
+/// G3：dry-run 预览启动计划——不改进程、不写文件。
 #[tauri::command]
 fn kvm_plan() -> LaunchPlan {
     let config = load_config(&config_path());
-    let install_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    build_launch_plan(&config, install_dir)
+    kvm_plan_from(&config)
 }
 
-/// G3：一键启动。按配置生成计划 → 依赖顺序起三进程；失败自动回滚。
+/// G3：一键启动。重置看门狗计数，记住计划供崩溃重启使用。
 #[tauri::command]
 fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    let config = load_config(&config_path());
-    let plan = kvm_plan_from(&config);
-    let mut sup = state.supervisor.lock().map_err(|e| e.to_string())?;
-    sup.start(&plan)?;
-    Ok(sup.status())
+    let plan = kvm_plan_from(&load_config(&config_path()));
+    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    rt.watchdog.reset();
+    rt.supervisor.start(&plan)?;
+    rt.plan = Some(plan);
+    let _ = rt.logger.log(Level::Info, "kvm", "启动 KVM：三进程已按依赖顺序拉起");
+    Ok(rt.supervisor.status())
 }
 
-/// G3：一键停止，反序退出，无残留。
+/// G3：一键停止，反序退出；清空计划，看门狗不会再拉起进程。
 #[tauri::command]
 fn kvm_stop(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    let mut sup = state.supervisor.lock().map_err(|e| e.to_string())?;
-    sup.stop()?;
-    Ok(sup.status())
+    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    rt.supervisor.stop()?;
+    rt.watchdog.reset();
+    rt.plan = None;
+    let _ = rt.logger.log(Level::Info, "kvm", "停止 KVM：进程已反序退出");
+    Ok(rt.supervisor.status())
 }
 
-/// G3：查询运行状态（进程存活 + 崩溃检测）。
+/// G3：查询运行状态。只读——健康检查交给看门狗，避免把 Running 提前改成 Failed。
 #[tauri::command]
 fn kvm_state(state: tauri::State<'_, LauncherState>) -> RuntimeStatus {
-    let mut sup = match state.supervisor.lock() {
-        Ok(s) => s,
-        Err(_) => return RuntimeStatus {
+    match state.runtime.lock() {
+        Ok(rt) => rt.supervisor.status(),
+        Err(_) => RuntimeStatus {
             state: kvm_launcher::supervisor::RunState::Failed("状态锁不可用".into()),
             running: vec![],
         },
-    };
-    let _ = sup.check_health();
-    sup.status()
+    }
+}
+
+/// G6：看门狗状态（连续重启次数、退避、是否已放弃）。
+#[tauri::command]
+fn kvm_watchdog_status(state: tauri::State<'_, LauncherState>) -> WatchdogStatus {
+    match state.runtime.lock() {
+        Ok(rt) => rt.watchdog.status(),
+        Err(_) => WatchdogStatus {
+            attempts: 0,
+            max_attempts: 0,
+            disabled: true,
+            since_last_restart_secs: None,
+            next_backoff_secs: 0,
+        },
+    }
+}
+
+/// 生成脱敏诊断报告的内部实现（命令与导出共用，避免 State 所有权转移）。
+fn build_diagnostic_report(state: &LauncherState) -> Result<DiagnosticReport, String> {
+    let config = load_config(&config_path());
+    let rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    let watchdog = serde_json::to_value(rt.watchdog.status()).map_err(|e| e.to_string())?;
+    Ok(build_report(
+        &config,
+        rt.supervisor.status(),
+        watchdog,
+        rt.logger.tail(50),
+    ))
+}
+
+/// G6：生成脱敏诊断报告（不写文件，前端可先看）。
+#[tauri::command]
+fn kvm_diagnostic_report(state: tauri::State<'_, LauncherState>) -> Result<DiagnosticReport, String> {
+    build_diagnostic_report(&state)
+}
+
+/// G6：导出诊断包到 `%APPDATA%\Longrel\diagnostics`，返回文件绝对路径。
+#[tauri::command]
+fn kvm_diagnostic_export(state: tauri::State<'_, LauncherState>) -> Result<String, String> {
+    let report = build_diagnostic_report(&state)?;
+    let dir = config_dir().join("diagnostics");
+    let path = export_report(&report, &dir).map_err(|e| e.to_string())?;
+    if let Ok(rt) = state.runtime.lock() {
+        let _ = rt.logger.log(
+            Level::Info,
+            "diagnostics",
+            &format!("诊断包已导出：{}", path.display()),
+        );
+    }
+    Ok(path.to_string_lossy().to_string())
 }
 
 fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
@@ -111,8 +211,11 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
 }
 
 fn main() {
+    let state = LauncherState::default();
+    spawn_watchdog_thread(state.clone());
+
     tauri::Builder::default()
-        .manage(LauncherState::default())
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
             app_meta,
             config_load,
@@ -122,7 +225,10 @@ fn main() {
             kvm_plan,
             kvm_start,
             kvm_stop,
-            kvm_state
+            kvm_state,
+            kvm_watchdog_status,
+            kvm_diagnostic_report,
+            kvm_diagnostic_export
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");

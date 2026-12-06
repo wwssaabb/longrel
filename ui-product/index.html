@@ -26,6 +26,9 @@
     .warn { font-size: 12px; color: #b45309; line-height: 1.6; margin: 8px 0; }
     .btnrow { display: flex; gap: 10px; }
     .btn--ghost { background: transparent; border: 1px solid var(--color-border); color: var(--color-text); }
+    .diag { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--color-border); }
+    .diag h2 { font-size: 14px; font-weight: 500; margin: 0 0 6px; }
+    .diag p { font-size: 12px; color: var(--color-text-secondary); line-height: 1.6; margin: 0 0 10px; }
   </style>
 </head>
 <body>
@@ -63,6 +66,14 @@
         <button class="btn btn--ghost" id="stop">停止</button>
       </div>
       <div class="status" id="kvmStatus"></div>
+      <div class="status" id="watchdog"></div>
+    </section>
+
+    <section class="diag">
+      <h2>遇到问题？</h2>
+      <p>导出诊断包发给支持人员，里面会自动移除密码。</p>
+      <button class="btn btn--ghost" id="exportDiag">导出诊断包</button>
+      <div class="status" id="diagStatus"></div>
     </section>
   </div>
   <script>
@@ -131,6 +142,7 @@
         const r = await invoke('kvm_start');
         $('kvmStatus').textContent = '已启动：' + (r.running || []).join(' → ') + '（' + r.state + '）';
         $('kvmStatus').className = 'status ok';
+        refreshWatchdog();
       } catch (e) {
         $('kvmStatus').textContent = '启动失败：' + e;
         $('kvmStatus').className = 'status';
@@ -142,10 +154,41 @@
       try {
         const r = await invoke('kvm_stop');
         $('kvmStatus').textContent = '已停止，剩余进程：' + (r.running || []).length;
+        refreshWatchdog();
       } catch (e) { $('kvmStatus').textContent = '停止失败：' + e; }
     });
 
+    async function refreshWatchdog() {
+      if (!invoke) { return; }
+      try {
+        const w = await invoke('kvm_watchdog_status');
+        if (w.disabled) {
+          $('watchdog').textContent = '已暂停自动恢复：连续重启 ' + w.attempts + ' 次仍失败，请检查连接后重新点「启动 KVM」。';
+        } else if (w.attempts > 0) {
+          $('watchdog').textContent = '自动恢复：已重启 ' + w.attempts + '/' + w.max_attempts + ' 次' +
+            (w.next_backoff_secs ? '，下次等待 ' + w.next_backoff_secs + ' 秒' : '');
+        } else {
+          $('watchdog').textContent = '自动恢复：待命（进程意外退出时会自动重启）';
+        }
+      } catch (e) { $('watchdog').textContent = '恢复状态读取失败：' + e; }
+    }
+
+    $('exportDiag').addEventListener('click', async () => {
+      if (!invoke) { $('diagStatus').textContent = '预览模式：无法导出'; return; }
+      $('diagStatus').textContent = '正在生成…';
+      try {
+        const path = await invoke('kvm_diagnostic_export');
+        $('diagStatus').textContent = '已导出：' + path + '（密码已移除）';
+        $('diagStatus').className = 'status ok';
+      } catch (e) {
+        $('diagStatus').textContent = '导出失败：' + e;
+        $('diagStatus').className = 'status';
+      }
+    });
+
     load();
+    refreshWatchdog();
+    setInterval(refreshWatchdog, 5000);
   </script>
 </body>
 </html>
