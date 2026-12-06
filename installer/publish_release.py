@@ -109,7 +109,8 @@ def check_manifest(manifest: dict) -> list[str]:
 
 
 def api_request(method: str, url: str, token: str, payload=None, binary: bytes | None = None,
-                content_type: str = "application/json", allow_404: bool = False):
+                content_type: str = "application/json", allow_404: bool = False,
+                timeout: int = 60):
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
@@ -120,7 +121,7 @@ def api_request(method: str, url: str, token: str, payload=None, binary: bytes |
     data = binary if binary is not None else (json.dumps(payload).encode() if payload is not None else None)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
             return resp.status, json.loads(body) if body else {}
     except urllib.error.HTTPError as e:
@@ -128,6 +129,12 @@ def api_request(method: str, url: str, token: str, payload=None, binary: bytes |
             return 404, {}
         body = e.read().decode("utf-8", errors="replace")
         raise SystemExit(f"GitHub API 失败 {method} {url}: HTTP {e.code}\n{body[:500]}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise SystemExit(
+            f"网络错误 {method} {url}: {e}\n"
+            "  若是上传大文件超时，可设 LONGREL_UPLOAD_TIMEOUT 增大超时（秒）后重跑；\n"
+            "  脚本幂等：复用已有 release，同名资产先删再传，不会重复创建 release。"
+        )
 
 
 def ensure_release(repo: str, tag: str, version: str, token: str) -> dict:
@@ -165,10 +172,13 @@ def upload_assets(repo: str, release: dict, files: list[Path], token: str):
             for asset in assets:
                 if asset["name"] == name:
                     api_request("DELETE", f"{API}/repos/{repo}/releases/assets/{asset['id']}", token)
-        print(f"  上传：{name}（{path.stat().st_size} 字节）")
+        size = path.stat().st_size
+        upload_timeout = int(os.environ.get("LONGREL_UPLOAD_TIMEOUT", "600"))
+        print(f"  上传：{name}（{size} 字节，超时 {upload_timeout}s）", flush=True)
         api_request(
             "POST", f"{upload_url}?name={name}", token,
             binary=path.read_bytes(), content_type="application/octet-stream",
+            timeout=upload_timeout,
         )
 
 
