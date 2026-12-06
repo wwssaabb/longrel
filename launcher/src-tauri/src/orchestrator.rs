@@ -11,7 +11,7 @@
 use crate::config::AppConfig;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 三个被编排组件。顺序即启动顺序：bridge 先监听，deskflow 再起热键，最后 RustDesk 连画面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -89,8 +89,114 @@ pub struct LaunchPlan {
     pub warnings: Vec<String>,
 }
 
+/// 解析 `reg query ... /v Name` 的输出，取 InstallLocation / DisplayIcon 的路径值。
+/// 纯函数，测试用模拟输出；只认这两个键名，避免把 DisplayName 当成路径。
+pub fn parse_reg_value(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let upper = line.to_ascii_uppercase();
+        if !upper.contains("INSTALLLOCATION") && !upper.contains("DISPLAYICON") {
+            continue;
+        }
+        for (token, len) in [("REG_EXPAND_SZ", 13usize), ("REG_SZ", 6usize)] {
+            if let Some(pos) = upper.find(token) {
+                let value = line[pos + len..].trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 收集 RustDesk 可能的安装目录。环境变量 + 注册表卸载项；无新依赖，
+/// 注册表用系统自带 reg.exe 查询。非 Windows 只返回环境变量候选。
+pub fn collect_rustdesk_locations() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(value) = std::env::var_os(var) {
+            let base = PathBuf::from(value);
+            dirs.push(base.join("RustDesk"));
+            if var == "LOCALAPPDATA" {
+                dirs.push(base.join("Programs").join("RustDesk"));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for hive in ["HKLM", "HKCU"] {
+            for value in ["InstallLocation", "DisplayIcon"] {
+                if let Some(raw) = reg_query_rustdesk(hive, value) {
+                    let path = PathBuf::from(raw);
+                    // DisplayIcon 可能直接指向 exe，取其父目录
+                    let dir = if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("exe"))
+                        .unwrap_or(false)
+                    {
+                        path.parent().unwrap_or(&path).to_path_buf()
+                    } else {
+                        path
+                    };
+                    if !dirs.contains(&dir) {
+                        dirs.push(dir);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn reg_query_rustdesk(hive: &str, value: &str) -> Option<String> {
+    let key = format!(
+        r"{}\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk",
+        hive
+    );
+    let output = std::process::Command::new("reg")
+        .args(["query", &key, "/v", value])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_reg_value(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 解析 rustdesk.exe 的真实路径：安装根目录优先（开发/绿色部署），
+/// 再依次尝试 MSI 场景下 RustDesk 的系统安装位置。全找不到时回退根目录，
+/// 由计划加 warning 提示，而不是等 spawn 才报"系统找不到指定的文件"。
+pub fn resolve_rustdesk_path(install_dir: &Path, extra_dirs: &[PathBuf]) -> PathBuf {
+    let exe_name = Component::Rustdesk.exe_name();
+    let fallback = install_dir.join(exe_name);
+    if fallback.is_file() {
+        return fallback;
+    }
+    for dir in extra_dirs {
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    fallback
+}
+
 /// 从配置构建启动计划。安装目录决定三个 exe 的绝对路径。
+/// RustDesk 仍按根目录处理——生产环境请用 `build_launch_plan_with_rustdesk`
+/// 传入 `resolve_rustdesk_path` 的结果，以兼容 MSI 静默安装布局。
 pub fn build_launch_plan(config: &AppConfig, install_dir: PathBuf) -> LaunchPlan {
+    let rustdesk_path = install_dir.join(Component::Rustdesk.exe_name());
+    build_launch_plan_with_rustdesk(config, install_dir, rustdesk_path)
+}
+
+/// 可指定 RustDesk 真实路径的计划构建（G9：MSI 安装后从系统位置解析）。
+pub fn build_launch_plan_with_rustdesk(
+    config: &AppConfig,
+    install_dir: PathBuf,
+    rustdesk_path: PathBuf,
+) -> LaunchPlan {
     let controlled = config.role == "controlled";
     let peer = config.peer_address.trim();
 
@@ -116,7 +222,7 @@ pub fn build_launch_plan(config: &AppConfig, install_dir: PathBuf) -> LaunchPlan
     };
     let rustdesk = ProcessSpec {
         component: Component::Rustdesk,
-        program: install_dir.join(Component::Rustdesk.exe_name()),
+        program: rustdesk_path,
         // 被控端不主动 connect；控制端带 --connect 直连地址:端口
         args: if controlled {
             vec![]
@@ -125,6 +231,17 @@ pub fn build_launch_plan(config: &AppConfig, install_dir: PathBuf) -> LaunchPlan
         },
     };
 
+    let mut warnings = vec![
+        "C17 实测：RustDesk 直连监听在部分机器写配置无效，若连接失败请在 RustDesk GUI「设置→安全→启用直接 IP 访问」手动打开（端口 21118）。"
+            .to_string(),
+    ];
+    if !rustdesk.program.is_file() {
+        warnings.push(
+            "未找到 RustDesk：请重新安装 Longrel（会静默安装 RustDesk），或手动安装 RustDesk 1.5.3。"
+                .to_string(),
+        );
+    }
+
     LaunchPlan {
         processes: vec![bridge, deskflow, rustdesk],
         role: config.role.clone(),
@@ -132,10 +249,7 @@ pub fn build_launch_plan(config: &AppConfig, install_dir: PathBuf) -> LaunchPlan
         seat_limit: config.seat_limit,
         ready: blockers.is_empty(),
         blockers,
-        warnings: vec![
-            "C17 实测：RustDesk 直连监听在部分机器写配置无效，若连接失败请在 RustDesk GUI「设置→安全→启用直接 IP 访问」手动打开（端口 21118）。"
-                .to_string(),
-        ],
+        warnings,
     }
 }
 

@@ -75,10 +75,10 @@ Action start: Wix5ExecFirewallExceptionsInstall_X86
 - **RustDesk 静默安装开关**：官方包是 WiX Burn bundle，用 `/quiet /norestart`（Burn 标准），但反编译无法确认该版本是否完全支持。真机安装后需确认 RustDesk 是否装上；若失败，CustomAction 设了 `Return="ignore"` 不回滚 MSI，用户可手动装。
 - **ICE validate**：`wix msi validate` 在本机报"Windows Installer Service could not be accessed"（沙箱限制），非 MSI 本身错误。
 
-## 6. 与 G3 的跨阶段不一致（如实记录，G9 联调项）
+## 6. 与 G3 的跨阶段不一致（已由 G9 修复，见 `docs/G9-PATH-RESOLUTION.md`）
 
 - G3 的 `orchestrator.rs` 期望 `rustdesk.exe` 在安装根目录（`install_dir\rustdesk.exe`），但 MSI 把官方包放在 `vendor\` 子目录并由 Burn 静默装到系统位置（通常 `C:\Program Files\RustDesk\`）。**两者路径不一致**——G3 的 `kvm_start` 在 MSI 安装环境下会找不到 rustdesk.exe。
-- 修法（G9）：让 orchestrator 从注册表卸载项读 RustDesk 实际安装路径，或 MSI 把 rustdesk.exe 直接放根目录（放弃官方包静默安装）。本版不强行抹平，避免引入未验证的猜测。
+- 修法已落地（G9）：orchestrator 从环境变量候选 + 注册表卸载项解析真实路径；MSI 侧修掉 CustomAction 里 MSI Property 与 cmd 环境变量混淆的判断。详见 `docs/G9-PATH-RESOLUTION.md`。以下原始记录保留作为背景。
 - 防火墙规则已由安装包放行（21118），但 C17 发现的"RustDesk GUI 手动开直连开关"限制仍存在——MSI 无法替用户点 GUI 开关，此限制已在前端 warnings 与合规 README 中提示。
 
 ## 7. 构建复现步骤

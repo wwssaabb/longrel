@@ -6,7 +6,9 @@ use kvm_launcher::config::{
 use kvm_launcher::diagnostics::{
     build_report, export_report, DiagnosticReport, FileLogger, Level,
 };
-use kvm_launcher::orchestrator::{build_launch_plan, LaunchPlan};
+use kvm_launcher::orchestrator::{
+    build_launch_plan_with_rustdesk, collect_rustdesk_locations, resolve_rustdesk_path, LaunchPlan,
+};
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
 use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
 use kvm_launcher::{app_meta as core_app_meta, config_dir, config_path, AppMeta};
@@ -207,7 +209,11 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    build_launch_plan(config, install_dir)
+    // G9：MSI 把 RustDesk 静默装到系统位置，安装根目录没有 rustdesk.exe。
+    // 先看环境变量与注册表卸载项指向的目录，再决定计划里的真实路径。
+    let locations = collect_rustdesk_locations();
+    let rustdesk_path = resolve_rustdesk_path(&install_dir, &locations);
+    build_launch_plan_with_rustdesk(config, install_dir, rustdesk_path)
 }
 
 fn main() {

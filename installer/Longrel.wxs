@@ -55,8 +55,10 @@
     <Icon Id="LongrelIcon" SourceFile="$(var.IconPath)" />
 
     <!-- 静默安装 RustDesk 官方包（WiX Burn bundle，/quiet /norestart）。
-         用 util:QuietExec 在提权的 execute 序列执行；已安装则跳过。
-         ContinueOnError=yes：RustDesk 装失败不回滚整个 MSI（用户仍可手动装）。 -->
+         用 util:QuietExec 在提权的 execute 序列执行；已安装则由下方 InstallExecuteSequence
+         的 Condition="NOT Installed AND NOT RUSTDESK_PRESENT" 跳过。
+         注意：MSI Property 不会导出为 cmd 环境变量，ExeCommand 里不能用 `if not defined`。
+         Return=ignore：RustDesk 装失败不回滚整个 MSI（用户仍可手动装）。 -->
     <Property Id="RUSTDESK_PRESENT">
       <RegistrySearch Id="FindRustDesk64" Root="HKLM" Bitness="always64"
           Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk" Name="DisplayName" Type="raw" />
@@ -64,7 +66,7 @@
     <CustomAction Id="InstallRustDesk"
                   Directory="INSTALLFOLDER"
                   Execute="deferred" Impersonate="no" Return="ignore"
-                  ExeCommand="cmd.exe /c &quot;if not defined RUSTDESK_PRESENT start /wait &quot;&quot;[INSTALLFOLDER]vendor\rustdesk-1.5.3-x86_64.exe&quot;&quot; /quiet /norestart&quot;" />
+                  ExeCommand="cmd.exe /c &quot;start /wait &quot;&quot;[INSTALLFOLDER]vendor\rustdesk-1.5.3-x86_64.exe&quot;&quot; /quiet /norestart&quot;" />
     <InstallExecuteSequence>
       <Custom Action="InstallRustDesk" After="InstallFiles" Condition="NOT Installed AND NOT RUSTDESK_PRESENT" />
     </InstallExecuteSequence>

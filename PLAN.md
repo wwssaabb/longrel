@@ -975,6 +975,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 | G6 | 日志与诊断 + 崩溃自动重启定时器（诊断包脱敏验收通过；定时器带指数退避/次数上限）✅ 已完成（2026-12-06） | 2–3h |
 | G7 | 启动器自更新（Ed25519 验签 + 私钥离线备份） | 3–4h |
 | G8 | 多组件协同更新（版本清单 + 配置迁移 + GPL 合规） | 4–6h |
+| G9（路径联调） | MSI 安装后 RustDesk 路径解析 + CustomAction 修正 ✅ 已完成（2026-12-06，见 `docs/G9-PATH-RESOLUTION.md`；G9 其余配置扩展待办仍在） | 1–2h |
 
 **技术定案**：Tauri 2.x（排除 Electron，包体 3–15MB vs 85–200MB，逐帧延迟与启动器框架无关）；WebView2 bootstrapper 必备。
 
