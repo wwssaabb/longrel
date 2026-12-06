@@ -1,7 +1,30 @@
+/// 座位编号。0 = 本机，1..N = 按连接顺序的被控端。
+///
+/// D11 把 Owner 二值泛化为 N 值：Owner 保留为粗粒度（本地/远端）兼容视图，
+/// seat 才是切换的真实目标。第一版上限由 `DEFAULT_SEAT_LIMIT` 给出（3 台 = 本机 + 2 被控）。
+pub type Seat = u8;
+
+pub const LOCAL_SEAT: Seat = 0;
+pub const DEFAULT_SEAT_LIMIT: usize = 3;
+
+pub mod seat_table;
+
+pub use seat_table::{new_device_id, SeatTable};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
     Local,
     Remote,
+}
+
+impl From<Seat> for Owner {
+    fn from(seat: Seat) -> Self {
+        if seat == LOCAL_SEAT {
+            Owner::Local
+        } else {
+            Owner::Remote
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +44,12 @@ pub struct Modifiers {
 }
 
 pub struct Handoff {
+    /// 粗粒度兼容视图：Local = seat 0，Remote = seat > 0。
     pub owner: Owner,
+    /// 当前焦点座位。
+    seat: Seat,
+    /// 座位上限（含本机），最小 2。
+    seat_limit: usize,
     pub modifiers: Modifiers,
     pub clipboard_owner: Owner,
     last_seq: u64,
@@ -29,28 +57,63 @@ pub struct Handoff {
 
 impl Handoff {
     pub fn new() -> Self {
+        Self::with_seat_limit(DEFAULT_SEAT_LIMIT)
+    }
+
+    /// limit 含本机；小于 2 时夹到 2（至少本机 + 1 被控）。
+    pub fn with_seat_limit(limit: usize) -> Self {
         Self {
             owner: Owner::Local,
+            seat: LOCAL_SEAT,
+            seat_limit: limit.max(2),
             modifiers: Modifiers::default(),
             clipboard_owner: Owner::Local,
             last_seq: 0,
         }
     }
 
-    /// 返回 Some(new_owner) 表示已切换；None 表示重复 seq，已忽略。
+    pub fn seat(&self) -> Seat {
+        self.seat
+    }
+
+    pub fn seat_limit(&self) -> usize {
+        self.seat_limit
+    }
+
+    /// 切到指定座位。返回 Some(new_seat) 表示已切换；None 表示重复 seq 或座位越界。
+    pub fn switch_to(&mut self, seq: u64, target: Seat) -> Option<Seat> {
+        if seq == self.last_seq {
+            return None;
+        }
+        if usize::from(target) >= self.seat_limit {
+            return None;
+        }
+        self.last_seq = seq;
+        self.seat = target;
+        self.owner = Owner::from(target);
+        Some(self.seat)
+    }
+
+    /// 旧接口：二值翻转（本机 ↔ 座位 1）。新代码应优先用 `switch_to`。
     pub fn switch(&mut self, seq: u64) -> Option<Owner> {
         if seq == self.last_seq {
             return None;
         }
-        self.last_seq = seq;
-        self.owner = match self.owner {
-            Owner::Local => Owner::Remote,
-            Owner::Remote => Owner::Local,
-        };
+        let target = if self.seat == LOCAL_SEAT { 1 } else { LOCAL_SEAT };
+        self.switch_to(seq, target)?;
         Some(self.owner)
     }
 
     pub fn on_switch_with_modifiers(&mut self, seq: u64) -> Vec<HandoffEvent> {
+        let target = if self.seat == LOCAL_SEAT { 1 } else { LOCAL_SEAT };
+        self.on_switch_to_with_modifiers(seq, target)
+    }
+
+    /// 带修饰键释放的定向切换。重复 seq / 越界座位不释放修饰键。
+    pub fn on_switch_to_with_modifiers(&mut self, seq: u64, target: Seat) -> Vec<HandoffEvent> {
+        if seq == self.last_seq || usize::from(target) >= self.seat_limit {
+            return Vec::new();
+        }
         let mut events = Vec::with_capacity(6);
         if self.modifiers.ctrl {
             events.push(HandoffEvent::InjectKeyUp(Key::Ctrl));
@@ -68,7 +131,7 @@ impl Handoff {
             events.push(HandoffEvent::ReleaseMouseButtons);
         }
         self.modifiers = Modifiers::default();
-        self.switch(seq);
+        self.switch_to(seq, target);
         events.push(HandoffEvent::RestoreFocus);
         events
     }

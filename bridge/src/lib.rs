@@ -1,4 +1,4 @@
-use kvm_handoff::{Handoff, HandoffEvent, Key, Owner};
+use kvm_handoff::{Handoff, HandoffEvent, Key, Owner, Seat};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
@@ -16,6 +16,8 @@ struct Message {
     owner: Option<String>,
     #[serde(default)]
     key: Option<String>,
+    #[serde(default)]
+    seat: Option<Seat>,
 }
 
 /// 跨连接共享的桥接状态。
@@ -96,11 +98,20 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
                         for event in st.handoff.on_switch_with_modifiers(message.seq) {
                             responses.push(event_to_json(event, message.seq));
                         }
-                        responses.push(json!({
-                            "type": "state",
-                            "owner": owner_name(st.handoff.owner),
-                            "seq": message.seq,
-                        }));
+                        responses.push(state_json(&st.handoff, message.seq));
+                    }
+                }
+                "switch_to" => {
+                    // D12：定向切换。缺 seat 视为非法，仅回 ack，不改变状态。
+                    if !duplicate {
+                        if let Some(seat) = message.seat {
+                            for event in st.handoff.on_switch_to_with_modifiers(message.seq, seat) {
+                                responses.push(event_to_json(event, message.seq));
+                            }
+                            if st.handoff.seat() == seat {
+                                responses.push(state_json(&st.handoff, message.seq));
+                            }
+                        }
                     }
                 }
                 "clipboard" => {
@@ -154,6 +165,16 @@ fn event_to_json(event: HandoffEvent, seq: u64) -> serde_json::Value {
             "type": "focus", "seq": seq,
         }),
     }
+}
+
+/// state 响应同时带 owner（旧客户端兼容）与 seat（多机直达）。
+fn state_json(handoff: &Handoff, seq: u64) -> serde_json::Value {
+    json!({
+        "type": "state",
+        "owner": owner_name(handoff.owner),
+        "seat": handoff.seat(),
+        "seq": seq,
+    })
 }
 
 fn owner_name(owner: Owner) -> &'static str {

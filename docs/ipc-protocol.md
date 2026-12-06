@@ -6,7 +6,9 @@
 ## 消息类型
 
 - 控制端 → 被控端：`{"type":"switch","to":"remote","seq":1}`、`{"type":"keyup","key":"ctrl","seq":2}`
-- 被控端 → 控制端：`{"type":"state","owner":"local|remote","seq":1}`、`{"type":"clipboard","owner":"local|remote","seq":2}`
+- **定向切换（D12）**：`{"type":"switch_to","seat":2,"seq":3}`，`seat` 为 `u8`；`0` = 本机，`1..N` = 按连接顺序的被控端
+- 被控端 → 控制端：`{"type":"state","owner":"local|remote","seat":2,"seq":1}`、`{"type":"clipboard","owner":"local|remote","seq":2}`
+  - `seat` 字段自 D12 起新增；`owner` 保留兼容（seat 0 → local，>0 → remote），旧客户端可忽略 `seat`
 - 所有消息带 `"seq": <u64>`，接收方回 `{"type":"ack","seq":<u64>}`，超时 200ms 重发一次
 - **接收方必须按 seq 去重**：重复 seq 直接回 ack，不重复执行（见 `handoff::switch` 的幂等保护）
 - 连接建立后先发 `{"type":"hello","role":"controller|controlled"}`，用于识别对端角色
@@ -34,7 +36,8 @@
 
 ## 实现映射
 
-- `switch` 消息 → `Handoff::on_switch_with_modifiers(seq)`，返回的 `HandoffEvent` 逐条发回对端
+- `switch` 消息 → `Handoff::on_switch_with_modifiers(seq)`（二值翻转，旧客户端兼容），返回的 `HandoffEvent` 逐条发回对端
+- `switch_to` 消息 → `Handoff::on_switch_to_with_modifiers(seq, seat)`（定向到座位）；缺 `seat` 或座位越界只回 ack、不改状态
 - `keyup` 消息 → 先标记对应修饰键到 `Handoff::modifiers`；后续 `switch` 时由
   `on_switch_with_modifiers` 统一回送 `{"type":"keyup","key":"ctrl","seq":<switch seq>}`，
   供被控端经 `Key::to_vk()`（Windows VK 码）+ SendInput 释放残留修饰键。

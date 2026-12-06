@@ -877,6 +877,24 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
   `git apply --directory=vendor/deskflow`。
 - 验证：编译退出码 0；按住 Ctrl 切到远端再切回，远端无残留 Ctrl 按下
 
+### 任务 D11：Owner 二值 → N 值 seat 泛化 ✅ 已完成（2026-12-06）
+- 文件路径：`handoff/src/lib.rs`、`handoff/tests/seat.rs`
+- 要做的：引入 `Seat`/`LOCAL_SEAT`/`DEFAULT_SEAT_LIMIT`；`Handoff` 加 `seat` 与可配 `seat_limit`；新增 `switch_to(seq, seat)`，保留旧 `switch(seq)` 二值兼容
+- 验证：`cargo test -p kvm-handoff --test seat`（10 测试）+ 旧 lib 测试（5）全过；`switch_to` 越界/重复 seq 均返回 None
+- 说明：对应需求缺口 B2。seat 0 = 本机，上限默认 3 台（本机 + 2 被控），`with_seat_limit()` 可配
+
+### 任务 D12：bridge 协议支持带座位的切换 ✅ 已完成（2026-12-06）
+- 文件路径：`bridge/src/lib.rs`、`bridge/tests/protocol.rs`、`docs/ipc-protocol.md`
+- 要做的：新增 `{"type":"switch_to","seat":N,"seq":N}`；`state` 响应增加 `seat` 字段（保留 `owner` 兼容）；旧 `switch` 照常翻转
+- 验证：`cargo test -p kvm-bridge --test protocol`（6 测试，含跨连接 seq 幂等、越界拒绝、keyup 联动）全过
+- 说明：对应需求缺口 B3。缺 seat 或越界座位只回 ack、不改状态
+
+### 任务 D13：座位表与自生成设备身份 ✅ 已完成（2026-12-06）
+- 文件路径：`handoff/src/seat_table.rs`、`handoff/tests/seat_table.rs`
+- 要做的：`SeatTable` 实现设备 GUID ↔ seat 绑定、掉线保号、同 GUID 重连恢复原号、上限可配；`new_device_id()` 生成进程内唯一 ID
+- 验证：`cargo test -p kvm-handoff --test seat_table`（10 测试）全过；全 workspace 47 测试无回归
+- 说明：对应需求缺口 B1。掉线座位**保留不复用**（否则原设备重连丢号）；GUID 当前为时间+计数器，G9 配置层可换 UUID v4
+
 ---
 
 ## 阶段 E：公网与验收（后置）
