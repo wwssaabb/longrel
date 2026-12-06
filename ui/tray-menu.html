@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KVM Deck · 托盘菜单原型 v0.2</title>
+<title>Longrel · 托盘菜单原型 v0.2</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <style>
@@ -206,7 +206,7 @@
 <!-- ====================== 评审工具条 ====================== -->
 <header class="bar">
   <div class="bar__id">
-    <span class="bar__title">KVM Deck · 托盘菜单</span>
+    <span class="bar__title">Longrel · 托盘菜单</span>
     <span class="bar__meta">v0.3 · 第 3 轮</span>
   </div>
   <div class="seg" role="group" aria-label="切换连接状态">
@@ -226,11 +226,11 @@
 
     <!-- ====================== 桌面 + 任务栏 + 菜单 ====================== -->
     <div class="desk" id="desk" data-tone="success" role="region" aria-label="托盘菜单模拟">
-      <div class="menu" id="menu" data-tone="success" role="menu" aria-label="KVM Deck 菜单">
+      <div class="menu" id="menu" data-tone="success" role="menu" aria-label="Longrel 菜单">
         <div class="menu__head">
           <svg class="menu__glyph" width="20" height="20" aria-hidden="true"><use href="#i-brand"></use></svg>
           <div>
-            <div class="menu__name">KVM Deck</div>
+            <div class="menu__name">Longrel</div>
             <div class="menu__status">
               <span class="menu__dot" aria-hidden="true"></span>
               <span id="menuStatus">已连接 192.168.1.20</span>
@@ -269,7 +269,7 @@
 
         <button class="mi" type="button" role="menuitem" data-act="quit">
           <svg width="16" height="16" aria-hidden="true"><use href="#i-exit"></use></svg>
-          退出 KVM Deck
+          退出 Longrel
         </button>
       </div>
 
@@ -282,7 +282,7 @@
         </span>
         <button class="traybtn" type="button" id="trayBtn"
                 aria-haspopup="menu" aria-controls="menu" aria-expanded="true"
-                aria-label="KVM Deck 托盘图标">
+                aria-label="Longrel 托盘图标">
           <svg width="16" height="16" aria-hidden="true"><use href="#i-brand"></use></svg>
           <span class="traybtn__dot" aria-hidden="true"></span>
         </button>
@@ -344,7 +344,7 @@
   </div>
 
   <footer class="pagefoot pagefoot--tray">
-    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
     <span>tray-menu · 桌面示意 560 × 480 · 菜单 288 宽</span>
   </footer>
 </main>
@@ -375,7 +375,7 @@
   /* 与快捷键设置页读同一份配置；读不到就显示默认 */
   function panelHint() {
     try {
-      var s = JSON.parse(localStorage.getItem('kvmdeck.hotkeys') || 'null');
+      var s = JSON.parse(localStorage.getItem('longrel.hotkeys') || 'null');
       if (s && Array.isArray(s.panel) && s.panel.length >= 2) { return s.panel.join('+'); }
     } catch (e) { /* 忽略 */ }
     return 'Ctrl+Alt+M';
@@ -537,7 +537,7 @@
       toast('原型：会在资源管理器里打开日志文件夹。');
     } else if (act === 'quit') {
       closeMenu(true);
-      toast('已退出 KVM Deck（原型）。');
+      toast('已退出 Longrel（原型）。');
     }
   });
 

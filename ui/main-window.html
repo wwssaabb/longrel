@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KVM Deck · 主窗口原型 v0.2</title>
+<title>Longrel · 主窗口原型 v0.2</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
 /* ==========================================================================
@@ -629,7 +629,7 @@ body {
 <!-- ====================== 顶部评审工具条 ====================== -->
 <header class="bar">
   <div class="bar__id">
-    <span class="bar__title">KVM Deck · 主窗口原型</span>
+    <span class="bar__title">Longrel · 主窗口原型</span>
     <span class="bar__meta">v0.3 · 第 3 轮（热键入口）</span>
   </div>
   <div class="seg" role="group" aria-label="切换界面状态">
@@ -650,14 +650,14 @@ body {
   <div class="grid">
 
     <!-- ====================== 主窗口 ====================== -->
-    <div class="win" id="win" data-state="idle" role="region" aria-label="KVM Deck 主窗口">
+    <div class="win" id="win" data-state="idle" role="region" aria-label="Longrel 主窗口">
 
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
           <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
         </svg>
-        <span class="win__name">KVM Deck</span>
+        <span class="win__name">Longrel</span>
         <div class="win__caps">
           <button class="capbtn" type="button" aria-label="最小化">
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -770,7 +770,7 @@ body {
             <summary>怎么排查？</summary>
             <ul>
               <li>地址是不是另一台电脑的？两台电脑的地址不要填反。</li>
-              <li>另一台电脑开着吗？KVM Deck 打开了吗？</li>
+              <li>另一台电脑开着吗？Longrel 打开了吗？</li>
               <li>第一次连接时，系统弹窗要点「允许」。</li>
             </ul>
           </details>
@@ -831,7 +831,7 @@ body {
           <li>已连接主按钮保留<strong>「停止连接」</strong>。</li>
           <li>热键文案保留<strong>「滚轮」</strong>，不用 Scroll。</li>
           <li>连接失败态<strong>「应用映射」保持禁用</strong>（连不上拉不到窗口列表）。</li>
-          <li>产品名仍为占位 <strong>KVM Deck</strong>，定名后全局替换。</li>
+          <li>产品名已定为 <strong>Longrel</strong>。</li>
         </ul>
       </section>
 
@@ -892,7 +892,7 @@ body {
   </section>
 
   <footer class="pagefoot">
-    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
     <span>tokens.css v0.1 · 主窗口 480px 宽 · 第 2 轮修复 P1/P2</span>
   </footer>
 </main>
@@ -945,7 +945,7 @@ body {
     },
     failed: {
       label: '连接失败', tone: 'danger', icon: 'st-failed',
-      text: '连不上 {ip}。多半是地址不对，或另一台没开 KVM Deck。',
+      text: '连不上 {ip}。多半是地址不对，或另一台没开 Longrel。',
       primary: { label: '重新连接', kind: 'primary' },
       secondary: { label: '应用映射', enabled: false },
       locked: false, steps: false, disclose: true
@@ -963,7 +963,7 @@ body {
   var hotkey = ['Ctrl', 'Alt', '滚轮'];
   /* 初始值：设置页保存的 > 向导带过来的 > 默认。原型里没有后端配置，用 localStorage 兜底 */
   try {
-    var storedHk = JSON.parse(localStorage.getItem('kvmdeck.hotkeys') || 'null');
+    var storedHk = JSON.parse(localStorage.getItem('longrel.hotkeys') || 'null');
     if (storedHk && Array.isArray(storedHk.toggle) && storedHk.toggle.length >= 2) {
       hotkey = storedHk.toggle;
     }

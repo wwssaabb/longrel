@@ -938,9 +938,9 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 ## 阶段 G：产品化交付（CH-20，待拍板后实施）
 
 > **索引章节**。完整任务定义、更新设计、风险表与 UI 参与度见 `docs/PRODUCT-DELIVERY.md`，此处只列锚点。
-> 产品名暂用 `KVM Deck` 占位，定名后全局替换；UI 任务说明见 `docs/UI-AGENT-BRIEF.md`。
+> 产品名已定为 Longrel；UI 任务说明见 `docs/UI-AGENT-BRIEF.md`。
 
-**目标形态**：用户下载 `KVMDeck-Setup.exe` → 一路下一步 → 桌面图标 → 双击打开启动器 → 填对端 IP → 点「启动 KVM」。RustDesk / Deskflow / bridge 三个进程藏在启动器后面自动拉起，用户不需要知道它们存在。
+**目标形态**：用户下载 `Longrel-Setup.exe` → 一路下一步 → 桌面图标 → 双击打开启动器 → 填对端 IP → 点「启动 KVM」。RustDesk / Deskflow / bridge 三个进程藏在启动器后面自动拉起，用户不需要知道它们存在。
 
 | 任务 | 内容 | 估算 |
 |---|---|---|

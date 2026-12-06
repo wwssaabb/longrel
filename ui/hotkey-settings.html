@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KVM Deck · 快捷键设置 v0.3</title>
+<title>Longrel · 快捷键设置 v0.3</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <style>
@@ -60,7 +60,7 @@
 
 <div class="bar">
   <div class="bar__id">
-    <span class="bar__title">KVM Deck · 快捷键设置</span>
+    <span class="bar__title">Longrel · 快捷键设置</span>
     <span class="bar__meta">v0.3 · 480 px 窗口</span>
   </div>
   <span class="bar__hint" id="seatHint">当前 2 台被控</span>
@@ -73,7 +73,7 @@
     <div class="win win--hk" id="win">
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" aria-hidden="true"><use href="#i-glyph"></use></svg>
-        <span class="win__name">KVM Deck · 快捷键</span>
+        <span class="win__name">Longrel · 快捷键</span>
         <div class="win__caps">
           <button class="capbtn" type="button" aria-label="最小化"><svg width="10" height="10" aria-hidden="true"><use href="#i-min"></use></svg></button>
           <button class="capbtn capbtn--close" type="button" id="capClose" aria-label="关闭"><svg width="10" height="10" aria-hidden="true"><use href="#i-close"></use></svg></button>
@@ -165,7 +165,7 @@
 
   <footer class="pagefoot">
     <span>hotkey-settings · 480 × 620 · tokens.css + components.css</span>
-    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
   </footer>
 </main>
 
@@ -177,7 +177,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var STORE = 'kvmdeck.hotkeys';
+  var STORE = 'longrel.hotkeys';
 
   var state = { seats: 2 };
   var keys = {};
