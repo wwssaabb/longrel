@@ -39,6 +39,18 @@
   .hknote svg { flex: none; margin-top: 1px; color: var(--color-text-tertiary); }
   .hkmsg { margin: var(--space-8) 0 0; }
 
+  /* 未保存改动时拦导航：出现在 setnav 下方，用警告底色，不靠颜色单独表达 */
+  .navguard {
+    margin: 0 0 var(--space-12); padding: var(--space-12);
+    background: var(--color-warning-tint); color: var(--color-text);
+    border-left: 3px solid var(--color-warning); border-radius: var(--radius-6);
+    font-size: var(--text-13); line-height: var(--leading-13);
+  }
+  .navguard[hidden] { display: none; }
+  .navguard p { margin: 0 0 var(--space-8); }
+  .navguard__acts { display: flex; gap: var(--space-8); }
+  .navguard .btn { font-size: var(--text-12); }
+
   .hkrow__keys .kbd { font-size: var(--text-12); }
   .pending { color: var(--color-primary); font-size: var(--text-12); }
   .seatsline { display: flex; align-items: center; gap: var(--space-8); flex-wrap: wrap; }
@@ -95,6 +107,14 @@
         <ul class="hklist" id="hklist" aria-label="快捷键列表"></ul>
 
         <p class="hkmsg fmsg" id="hkMsg" role="alert" hidden></p>
+
+        <div class="navguard" id="navGuard" role="alertdialog" aria-labelledby="navGuardMsg" hidden>
+          <p id="navGuardMsg">有改动还没保存。要丢掉改动去「常规」吗？</p>
+          <div class="navguard__acts">
+            <button class="btn btn--secondary" type="button" id="navStay">留在这里</button>
+            <button class="btn btn--primary" type="button" id="navLeave">丢掉改动并离开</button>
+          </div>
+        </div>
 
         <div class="hkfoot">
           <button class="linkbtn" type="button" id="resetAll">恢复默认</button>
@@ -590,6 +610,53 @@
   saveBtn.addEventListener('click', save);
   $('cancel').addEventListener('click', cancel);
   $('resetAll').addEventListener('click', resetAll);
+
+  /* ---------------- 未保存改动时拦导航 ---------------- */
+  var navGuard = $('navGuard');
+  var navLeaveTarget = null;
+  /* 供无头断言读取：blocked / stayed / left 与当前 dirty */
+  window.__navGuard = {
+    get dirty() { return dirty; },
+    get blocked() { return !navGuard.hidden; },
+    outcome: 'none',
+    lastTarget: ''
+  };
+  function hideNavGuard() { navGuard.hidden = true; navLeaveTarget = null; }
+  function showNavGuard(target) {
+    navLeaveTarget = target;
+    navGuard.hidden = false;
+    window.__navGuard.outcome = 'blocked';
+    window.__navGuard.lastTarget = target;
+    $('navStay').focus();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.setnav a[href="settings.html"]'), function (a) {
+    a.addEventListener('click', function (e) {
+      if (!dirty) { return; }               // 无改动：放行真链接
+      e.preventDefault();                   // 有改动：拦下来，等确认
+      showNavGuard('settings.html');
+    });
+  });
+  $('navStay').addEventListener('click', function () {
+    hideNavGuard();
+    toast('留在这一页，先保存或取消。');
+    announce('留在这一页，先保存或取消');
+    window.__navGuard.outcome = 'stayed';
+  });
+  $('navLeave').addEventListener('click', function () {
+    var target = navLeaveTarget || 'settings.html';
+    window.__navGuard.outcome = 'left';
+    /* 原型里不真的跳走，记录目标并提示，避免双击原型时丢失当前页 */
+    hideNavGuard();
+    toast('原型：已确认放弃改动，去「常规」。');
+    announce('放弃改动，去常规');
+    window.__navGuard.lastTarget = target;
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!navGuard.hidden && e.key === 'Escape') {
+      hideNavGuard();
+      window.__navGuard.outcome = 'stayed';
+    }
+  });
   $('capClose').addEventListener('click', function () {
     toast('原型：关闭窗口会退出设置。');
     announce('关闭设置窗口');

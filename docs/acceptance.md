@@ -11,8 +11,8 @@
   - 当前核验：**✅ 通过**。证据：`docs/baseline.md` 更新 8；宿主混合 DPI 为 96 / 144，bounds `Rect(0,-64,5120,1664)`；跨 DPI 扫描 382px 纵向跳变消除，四角锚点精确、边界取整误差 ≤1px（`docs/c17-field-checklist.md` C17-01/02/06/07）。
 
 - [ ] 热键切换：无粘键、无焦点丢失、剪贴板方向正确
-  - 当前核验：**❌ 未通过**。已有证据：`handoff` / `bridge` 单测与 `docs/ipc-protocol.md` 定义 seq 幂等、修饰键释放、座位号；`docs/G7-SELF-UPDATE-IMPLEMENTATION.md` 生成热键 INI。
-  - 未通过原因：D10 `deskflow` patch 真机编译与热键切换冒烟未做；D9 仅有 patch 静态验证。
+  - 当前核验：**❌ 未通过**。已有证据：`handoff` / `bridge` 单测 42 项全过（`--locked --offline`）、`docs/ipc-protocol.md` 定义 seq 幂等/修饰键释放/座位号；D10 无 GUI 部分已完成——patch 应用核对通过、hook 编译进 `deskflow-core.exe`（22:23 > patch 20:41）、`nmake deskflow` 退出码 0（见 `PLAN.md` D10 进度）。
+  - 未通过原因：**真机 Ctrl 切换冒烟未做**——需 GUI 会话按住 Ctrl 切到远端再切回，验证无残留 Ctrl。这一步不改变勾选状态。
 
 - [ ] 拓扑变化（插拔屏）：自动重协商，无需重启
   - 当前核验：**❌ 未通过**。已有证据：C17-08/09 按 C15 验收口径判为场景外，静态双屏映射已通过。
