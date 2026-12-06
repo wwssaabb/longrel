@@ -20,6 +20,9 @@ vendor/deskflow/*
 # 本地依赖编译缓存（opus/vpx 等第三方源码，不入库）
 build-deps/
 
+# Tauri 自动生成 schema（构建时重建）
+launcher/src-tauri/gen/
+
 # 本地状态
 *.log
 .DS_Store

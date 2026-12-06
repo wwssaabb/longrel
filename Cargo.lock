@@ -1706,8 +1706,6 @@ version = "0.1.0"
 name = "kvm-launcher"
 version = "0.1.0"
 dependencies = [
- "kvm-handoff",
- "kvm-mapping",
  "serde",
  "serde_json",
  "tauri",
