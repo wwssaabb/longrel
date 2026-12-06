@@ -906,10 +906,12 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 - ✅ 已完成（2026-12-06）：自建中继、两端同 Key、防火墙 Any profile、`ALWAYS_USE_RELAY=N` 已核实并写入 `docs/baseline.md`「公网配置」。RustDesk 1.5.3 源码无 `only-lan` / `lan-only` 配置键，`enable-lan-discovery` 只控发现不控连接范围，故无“仅局域网”开关可关。
 - 验证：配置层已验证；**异地/不同网络连通性待办**——现场 VM 关机且只有单一局域网，未构造异地环境，不把配置就绪写成异地验证通过。
 
-### 任务 E2：公网延迟复测（未采样）
+### 任务 E2：公网延迟复测（链路 RTT 已采样，端到端未采样）
 - 文件路径：`docs/baseline.md`
 - 要做的：按 A8 方法在公网环境测 20 次，写入「公网基线」小节
-- 验证：文件已含「公网基线」并如实记录“公网延迟未采样”；无第二异地网络与公网出口，不填数字。
+- ✅ 已完成（2026-12-06 夜）：公网出口可达（`14.23.213.44`）；对官方中继 `rs-ny.rustdesk.com` 注册链路做了 20 次 TCP 握手采样，剔除 RTO 离群后 21116 中位数 264.79ms、21118 中位数 264.91ms，ICMP 261ms 交叉印证。脚本 `build-deps/flutter/c15/e2_public_rtt.py`、数据 `e2_public_rtt.json`。
+- 边界：该数字是公网链路 RTT（网络层），非 A8 端到端 KVM 点击→画面延迟。端到端受限于两端物理同址、自建中继未暴露公网、官方中继 21117/21119 被拒，未采样，如实标注。
+- 验证：`docs/baseline.md`「公网基线」含数字与采样边界说明。
 
 ### 任务 E3：自适应码率开关（判定完成，不写 patch）
 - 文件路径：`vendor/rustdesk/patches/adaptive_bitrate.patch`
