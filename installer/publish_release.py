@@ -136,7 +136,7 @@ def api_request(method: str, url: str, token: str, payload=None, binary: bytes |
                 return 404, {}
             body = e.read().decode("utf-8", errors="replace")
             raise SystemExit(f"GitHub API 失败 {method} {url}: HTTP {e.code}\n{body[:500]}")
-        except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
             last_err = e
     raise SystemExit(
         f"网络错误（已重试 {len(retry_delays) - 1} 次）{method} {url}: {last_err}\n"
