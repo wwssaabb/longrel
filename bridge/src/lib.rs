@@ -1,11 +1,17 @@
-use kvm_handoff::{Handoff, HandoffEvent, Key, Owner, Seat, SeatTable};
+use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
+pub mod injector;
 pub mod seats;
+
+pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
+#[cfg(windows)]
+pub use injector::Win32Injector;
+pub use kvm_handoff::Key;
 
 use seats::SeatBootstrap;
 
@@ -38,20 +44,44 @@ struct BridgeState {
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
+/// 注入器为 Noop：旧调用方（含既有测试）不触发物理按键释放。
 pub fn serve(listener: TcpListener) -> std::io::Result<()> {
-    serve_inner(listener, None)
+    serve_with_injector(listener, NoopInjector)
 }
 
 /// G7：带座位表启动。`seat_limit` 同时约束 Handoff 与 SeatTable。
+/// 注入器为 Noop，保持既有行为。
 pub fn serve_with_seats(listener: TcpListener, bootstrap: &SeatBootstrap) -> std::io::Result<()> {
+    serve_with_seats_and_injector(listener, bootstrap, NoopInjector)
+}
+
+/// D10 阻塞 2：带自定义注入器启动。生产路径传 `Win32Injector`，
+/// 测试传 `RecordingInjector`，让 keyup 事件真正有消费方执行物理释放。
+pub fn serve_with_injector<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    injector: I,
+) -> std::io::Result<()> {
+    serve_inner(listener, None, Arc::new(injector))
+}
+
+/// G7 + D10：带座位表和自定义注入器启动。
+pub fn serve_with_seats_and_injector<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    bootstrap: &SeatBootstrap,
+    injector: I,
+) -> std::io::Result<()> {
     let limit = bootstrap.seat_limit.max(2);
     let mut table = SeatTable::with_limit(limit);
     let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
     table.restore(&snapshots);
-    serve_inner(listener, Some(table))
+    serve_inner(listener, Some(table), Arc::new(injector))
 }
 
-fn serve_inner(listener: TcpListener, seat_table: Option<SeatTable>) -> std::io::Result<()> {
+fn serve_inner(
+    listener: TcpListener,
+    seat_table: Option<SeatTable>,
+    injector: Arc<dyn KeyInjector>,
+) -> std::io::Result<()> {
     let limit = seat_table
         .as_ref()
         .map(|t| t.limit())
@@ -64,7 +94,7 @@ fn serve_inner(listener: TcpListener, seat_table: Option<SeatTable>) -> std::io:
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(e) = handle_client(stream, Arc::clone(&state)) {
+                if let Err(e) = handle_client(stream, Arc::clone(&state), Arc::clone(&injector)) {
                     eprintln!("bridge: 连接处理失败: {}", e);
                 }
             }
@@ -74,7 +104,11 @@ fn serve_inner(listener: TcpListener, seat_table: Option<SeatTable>) -> std::io:
     Ok(())
 }
 
-fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::Result<()> {
+fn handle_client(
+    stream: TcpStream,
+    state: Arc<Mutex<BridgeState>>,
+    injector: Arc<dyn KeyInjector>,
+) -> std::io::Result<()> {
     // 键鼠事件是小包，Nagle 会引入约 40ms 延迟（见 docs/ipc-protocol.md）
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -96,8 +130,9 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
             }
         };
 
-        // 在锁内一次性完成状态变更与响应构造，锁外写 socket，避免持有锁阻塞其他连接。
-        let responses: Vec<serde_json::Value> = {
+        // 在锁内一次性完成状态变更与响应构造，锁外写 socket + 执行物理注入，
+        // 避免持有锁阻塞其他连接或做系统调用。
+        let (responses, injections): (Vec<serde_json::Value>, Vec<Key>) = {
             let mut st = state.lock().unwrap();
             let duplicate = message.seq == 0 || message.seq <= st.last_seq;
             if !duplicate {
@@ -105,6 +140,7 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
             }
 
             let mut responses = Vec::new();
+            let mut injections = Vec::new();
             match message.kind.as_str() {
                 "hello" => {
                     // 仅握手，回 ack
@@ -121,6 +157,7 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
                 "switch" => {
                     if !duplicate {
                         for event in st.handoff.on_switch_with_modifiers(message.seq) {
+                            record_injection(&event, &mut injections);
                             responses.push(event_to_json(event, message.seq));
                         }
                         responses.push(state_json(&st.handoff, message.seq, st.seat_table.as_ref()));
@@ -137,6 +174,7 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
                             };
                             if bound {
                                 for event in st.handoff.on_switch_to_with_modifiers(message.seq, seat) {
+                                    record_injection(&event, &mut injections);
                                     responses.push(event_to_json(event, message.seq));
                                 }
                                 if st.handoff.seat() == seat {
@@ -164,7 +202,7 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
                     eprintln!("bridge: 忽略未知消息类型: {}", other);
                 }
             }
-            responses
+            (responses, injections)
         };
 
         for value in responses {
@@ -172,8 +210,21 @@ fn handle_client(stream: TcpStream, state: Arc<Mutex<BridgeState>>) -> std::io::
         }
         writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq}))?;
         writer.flush()?;
+
+        // D10 阻塞 2：锁外执行物理修饰键释放。放在回包之后，避免 SendInput
+        // 阻塞 socket 响应；注入失败由 injector 内部吞掉，不影响状态机。
+        for key in injections {
+            injector.inject_key_up(key);
+        }
     }
     Ok(())
+}
+
+/// 从 handoff 事件中提取需要物理释放的修饰键（在 event 被 event_to_json 消费前调用）。
+fn record_injection(event: &HandoffEvent, injections: &mut Vec<Key>) {
+    if let HandoffEvent::InjectKeyUp(key) = event {
+        injections.push(*key);
+    }
 }
 
 /// 把 keyup 消息标记到 handoff 的修饰键状态，供 switch 时统一释放。

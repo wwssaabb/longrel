@@ -2,6 +2,17 @@ use kvm_bridge::seats::{load_seats, parse_argv};
 use std::net::TcpListener;
 use std::path::Path;
 
+/// 生产桥接进程用真实 SendInput 释放残留修饰键；非 Windows 无对应 API，
+/// 退化为 Noop（该平台不在本项目交付范围）。
+#[cfg(windows)]
+fn production_injector() -> kvm_bridge::Win32Injector {
+    kvm_bridge::Win32Injector
+}
+#[cfg(not(windows))]
+fn production_injector() -> kvm_bridge::NoopInjector {
+    kvm_bridge::NoopInjector
+}
+
 fn main() -> std::io::Result<()> {
     let owned: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -28,8 +39,8 @@ fn main() -> std::io::Result<()> {
                 bootstrap.seat_limit,
                 bootstrap.seats.len()
             );
-            kvm_bridge::serve_with_seats(listener, &bootstrap)
+            kvm_bridge::serve_with_seats_and_injector(listener, &bootstrap, production_injector())
         }
-        None => kvm_bridge::serve(listener),
+        None => kvm_bridge::serve_with_injector(listener, production_injector()),
     }
 }

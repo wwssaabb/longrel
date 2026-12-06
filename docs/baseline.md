@@ -265,3 +265,21 @@ hbbr.exe
 **阻塞 2（更根本）：bridge 回送的 keyup 事件无消费方执行物理释放。** 全仓搜 `38117` 仅两处连接方：`bridge` 自身监听、`InputFilter.cpp` 的 `kvmNotifySwitch` 发送。Deskflow hook 发完 `hello → keyup → switch` 即关闭 socket、不读响应；bridge 回送的 `{"type":"keyup","key":"ctrl"}` 只写回该临时连接，没有任何进程订阅并执行物理 `SendInput(VK_CONTROL up)`。`handoff::Key::to_vk()`（`0x11`）除单测外无调用点。也就是说 `docs/ipc-protocol.md:44`"仅回 ack 会粘键、必须回送 keyup"描述的是**协议层测试脚本的断言**（更新 6 的逐条新连接冒烟），不是真机上真有人消费该 keyup。真机"无残留 Ctrl"实际只能依赖 deskflow 自身切换时的修饰键同步（`switchComputer` → `enter(mask)` 把 toggle mask 传给被控端），D9 hook 对此效果是否真有贡献未经真机证明。
 
 **边界与去向**：本轮不虚报 D10 通过，验收项"热键切换"保持未勾选。真机冒烟的前置条件需补齐：① 搭 deskflow 双机配置（两端 server/client + screens + 24800 连通）；② 明确并补上 bridge keyup 的物理释放消费方（或证实 deskflow 自身足够、修文档措辞）；③ 恢复 GUI 自动化通道或人工在现场按热键。三者具备前，D10 真机冒烟无法完成。
+
+> **阻塞 2 已于同夜修复，见更新 13。** 阻塞 1、3 仍开放。
+
+## 更新 13：D10 阻塞 2 修复——bridge keyup 物理释放执行端（2026-12-07 夜）
+
+**修复内容**：给 bridge 补上 keyup 事件的消费方，使 `InjectKeyUp` 真正执行物理 `SendInput(VK_*, KEYEVENTF_KEYUP)`，不再只回送给发完即关的 hook 连接。
+
+- 新增 `bridge/src/injector.rs`：`KeyInjector` trait + `NoopInjector`（非 Windows/旧调用方）+ `RecordingInjector`（测试）+ `Win32Injector`（Windows `SendInput`，用 `Key::to_vk()` 的 VK 码）。依赖 `windows-sys 0.61`（lock 已存在，仅加一行依赖边）。
+- `bridge/src/lib.rs`：新增 `serve_with_injector` / `serve_with_seats_and_injector`；`serve` / `serve_with_seats` 保持 Noop 兼容旧调用与既有测试。锁内收集 `InjectKeyUp` 到 `injections`，**锁外**执行注入（不持锁做系统调用、不阻塞 socket 回包）。注入失败由 injector 吞掉，不影响状态机。
+- `bridge/src/main.rs`：生产进程用 `Win32Injector`（cfg(windows)，非 Windows 退化为 Noop）。
+- `docs/ipc-protocol.md`：纠正"被控端 SendInput"措辞——修饰键物理状态在执行热键的**本机**（bridge 所在机），并写明执行端机制。
+
+**验证（全绿）**：
+- TDD RED→GREEN：新增 `bridge/tests/injector.rs` 4 条集成测试（keyup→switch 触发 Ctrl 释放 / 无 keyup 不误注入 / 跨连接重复 seq 只注入一次 / switch_to 也注入已标记修饰键）+ injector.rs 3 条单测。首版 RED 因缺 `serve_with_injector`/`KeyInjector` 编译失败，实现后 GREEN。
+- `cargo test -p kvm-handoff -p kvm-bridge --locked --offline`：3+4+6+5+4+5+10+12 = **49 条全过，0 失败**，无回归。
+- 运行时自检：当前会话 `SendInput(VK_CONTROL, KEYEVENTF_KEYUP)` 返回 1（成功插入事件），Ctrl 状态保持 0，INPUT 结构 40 字节（Win32 x64 布局）——证明 `Win32Injector` 物理释放路径在真机可工作。
+
+**边界**：这修复的是"keyup 有没有人执行"的断链，**不等于 D10 真机冒烟通过**。阻塞 1（deskflow 双机环境未搭建）和阻塞 3（GUI 通道不可用）仍在，"无残留 Ctrl"的端到端效果仍需搭起双机后现场按热键确认。验收项"热键切换"保持未勾选，不虚报。

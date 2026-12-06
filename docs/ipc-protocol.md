@@ -40,6 +40,14 @@
 - `switch_to` 消息 → `Handoff::on_switch_to_with_modifiers(seq, seat)`（定向到座位）；缺 `seat` 或座位越界只回 ack、不改状态
 - `keyup` 消息 → 先标记对应修饰键到 `Handoff::modifiers`；后续 `switch` 时由
   `on_switch_with_modifiers` 统一回送 `{"type":"keyup","key":"ctrl","seq":<switch seq>}`，
-  供被控端经 `Key::to_vk()`（Windows VK 码）+ SendInput 释放残留修饰键。
-  仅回 `ack` 而不回送 keyup 事件会导致远端粘键（D10 冒烟实测确认）。
+  供执行端经 `Key::to_vk()`（Windows VK 码）+ SendInput 释放残留修饰键。
+  仅回 `ack` 而不回送 keyup 事件会导致粘键（D10 冒烟实测确认）。
+- **物理释放执行端（D10 阻塞 2 修复）**：keyup 事件不能只回送给发送方连接——
+  D9 Deskflow hook 发完即关、不读响应，无人消费。bridge 在生成 `InjectKeyUp`
+  事件时通过 `KeyInjector` 就地执行 `SendInput(VK_* , KEYEVENTF_KEYUP)`，释放
+  **bridge 所在机**（热键被按住的那台，即控制端）的残留修饰键——这正是粘键
+  发生的机器。生产进程用 `Win32Injector`，测试用 `RecordingInjector` 断言调用
+  时机与 seq 幂等；注入失败不中断 bridge 状态机（与 D9 hook 同纪律）。
+  注：术语"被控端"在旧文档里措辞不准——修饰键物理状态在执行热键的本机，
+  不在远控意义上的被控端。
 - `clipboard` 消息 → `Handoff::on_clipboard_changed(writer)`，更新归属
