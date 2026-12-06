@@ -7,16 +7,22 @@
 //! 避免 `mapping` 反向依赖 `appstream` 造成循环依赖。
 
 pub mod arbiter;
+pub mod boundary;
 pub mod capture_policy;
 pub mod filter;
 pub mod launcher;
 pub mod panel;
+pub mod permission;
 pub mod protocol;
 pub mod publish;
 pub mod transport;
 pub mod window_tree;
 
 pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
+pub use boundary::{BoundaryEffect, BoundaryEvent, BoundaryMachine, BoundaryState};
+pub use permission::{
+    IntegrityLevel, PermissionDecision, UiHint, WindowPermission, evaluate_attach, is_blocked,
+};
 pub use capture_policy::{
     DpiAwareness, FullscreenDecision, appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap,
     fullscreen_decision, minimize_action,

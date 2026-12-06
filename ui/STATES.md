@@ -353,7 +353,13 @@
 | 列表台数变化 | 按 3 台对端显示。 | toast |
 | 重新连上 | 重新连上了。 | toast |
 | 恢复询问 | 已经恢复：下次点「已挂载」会先问一句。 | toast |
+| **【key】SwitchToFullDesktop**（F13 安全桌面） | 系统不让映射这个窗口。按 {seat0} 切到整屏幕，就能操作它了。 | toast（拒绝挂载时） |
+| **【key】AdminNeedsHostLaunch**（F13 管理员窗口） | 这个窗口需要管理员权限。如果这边操作没反应，请在对方电脑上打开它，再从列表里选。 | toast（警告但允许挂载） |
+| **【key】WindowOutOfScope**（F13 跨进程弹窗） | 这个窗口不属于正在映射的应用，暂时不能单独显示。 | toast（拒绝挂载时） |
+| **【key】DetachSuggestFull**（F11 独占全屏） | 对方窗口切到全屏了，映射已暂停。按 {seat0} 切到整屏幕继续操作。 | toast（自动 detach 时） |
 | 通用 toast 规则 | 一句话、不超过 24 字、3s 内自动消失；动作类说「已经发生什么」，不写「成功」二字冗余 | 全局 |
+
+> **给实现**：上面 4 条带【key】的文案是 `appstream/src/permission.rs::UiHint` 与 `boundary.rs::BoundaryEffect::DetachAndSuggestFull` 的文案唯一来源。代码只返回 key，不硬编码中文；改文案先改本表。
 
 ---
 

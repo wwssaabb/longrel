@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、**F10 窗口树合成**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、**F11 边界状态机、F13 权限判定（含设计纠偏）**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -104,6 +104,22 @@
 - 12 项单测全过（含 popup 纳入、环保护、负坐标、溢出、z-order、跨端衔接）。
 - **设计取舍记录**：设计稿 §4.1 写"无 owner 或 owner 为目标"即纳入，`TreePolicy::default().include_unowned = true` 遵循此口径；新增严格模式（仅 root 子树）供后续收敛暴露面。
 
+### F11 · 边界状态机（✅ 纯逻辑）
+- `appstream/src/boundary.rs`：`BoundaryMachine`（Active / MinimizedHeld / DetachedForFullscreen）+ `BoundaryEvent` + `BoundaryEffect`。
+- 把 F4 已有的单次决策函数（`minimize_action` / `fullscreen_decision`）串成状态机：最小化 → `SW_SHOWNOACTIVATE + HWND_BOTTOM` 保持 DWM 渲染；恢复 → 撤销保持；独占全屏 → detach + 提示切 RemoteFull。
+- **重入幂等**：重发 minimize 事件不重复改 z 序；detach 是终态，其余事件一律忽略，只有 `Remounted` 能回 Active（防止重发消息反复启停采集，与 handoff seq 幂等纪律一致）。
+- **优先级**：独占全屏 > 最小化（从 MinimizedHeld 收到 fullscreen 直接 detach）。
+- 只输出 `BoundaryEffect` 纯数据，Win32 调用留给运行时。6 项单测全过。
+
+### F13 · 权限与 UAC 判定（✅ 纯逻辑，含设计纠偏）
+- `appstream/src/permission.rs`：`IntegrityLevel`（7 级，Ord 可比较）、`WindowPermission`、`PermissionDecision::{Allow, WarnButAllow, Deny}`、`UiHint`。
+- **纠偏①（方向写反）**：设计稿 F13 写「目标 IL 低于当前进程则拒绝」，但 Windows UIPI 规则是**低 IL 不能写入高 IL**，风险场景是「目标 IL **高于** 当前进程」。按 UIPI 正确方向实现。
+- **纠偏②（实测推翻假设）**：设计稿 §4.5 假设「管理员窗口无法注入」，但 `docs/platform-notes.md` C17-04 真实双机实测：普通权限进程可向 High IL 记事本注入成功（优于预期）。故 IL 不足**默认 `WarnButAllow` 不硬拒**；`strict_admin_gate=true` 才 `Deny`。
+- **纠偏③（安全桌面独立处理）**：UAC 弹窗 / 锁屏 WGC 抓不到（C17-05 已知限制），与 IL 无关，`secure_desktop=true` 一律 `Deny(SwitchToFullDesktop)`。
+- **优先级**：安全桌面 > 跨进程弹窗 > IL 不足。跨进程弹窗 `Deny(WindowOutOfScope)`（设计 §4.1 第一版不支持）。
+- **UI 文案唯一来源**：4 个 key（`SwitchToFullDesktop` / `AdminNeedsHostLaunch` / `WindowOutOfScope` / `DetachSuggestFull`）落档 `ui/STATES.md` §7，代码只返回 key 不硬编码中文。
+- 8 项单测全过。真机验收（对 UAC 窗口 attach 返回明确错误）未做。
+
 ## 下一步（剩余硬骨头）
 1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。
 2. F4 真采集：`#[cfg(windows)]` WGC（IGraphicsCaptureItemInterop + D3D11 frame pool）+ DPI V2 声明（策略已备）。本机无 dotnet，C# 原型路线排除。真抓帧需 GUI 会话验收。
@@ -111,4 +127,4 @@
 4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。
 6. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。
-7. F11/F13：最小化/独占全屏边界、权限提示（策略已备部分）。
+7. F11/F13 运行时：把 `BoundaryMachine` / `evaluate_attach` 接入 attach 流程；枚举端采集 IL / secure_desktop / cross_process 属性；按 `UiHint` key 从 STATES.md 取文案显示 toast。真机验证最小化保持、全屏降级、UAC 拒绝（状态机与判定单测已备）。
