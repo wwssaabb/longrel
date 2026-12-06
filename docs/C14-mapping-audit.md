@@ -108,7 +108,8 @@ PLAN 假设「RustDesk 只覆盖当前选中的单个显示器」，该假设**�
 | Dart 静态分析 | ✅ Flutter 3.24.5 `flutter analyze` 0 error（313 warning/info，补丁行无问题） |
 | Flutter 桌面编译 | ✅ 2026-12-06 `python build.py --flutter --skip-portable-pack` 退出码 0 |
 | patch 进入产物 | ✅ `data/app.so` 可检出 `_kvmPointOnMonitor` / `_kvmDisplays` 标识 |
-| 真实双屏行为 | ⚠️ 属 C15，需人工跨屏冒烟 |
+| 真实双屏行为 | ⚠️ C15 冒烟部分通过：18/20 次点击注入成功，单向延迟中位数 11.6ms（≤30ms 达标）；**跨屏移动在显示器边界出现 382px 纵向跳变，未达「无跳变」** |
 
-**未验证项不得当作已通过。** 本轮只完成 Flutter 工具链安装、桥接生成与编译层验证；
-跨屏空洞丢弃、延迟 ≤30ms 仍须在真实双屏环境下用该产物完成 C15 冒烟。
+**未验证项不得当作已通过。** 本轮完成了 Flutter 工具链安装、桥接生成、编译和真实双机/双屏冒烟；
+延迟与产物验证通过，但**跨屏无跳变未通过**——C14 空洞命中 patch 只解决 bounding-box 空洞点击，
+未覆盖混合 DPI 下 RustDesk 原生坐标换算在显示器边界的分段跳变（详见 `docs/baseline.md` 更新 7）。

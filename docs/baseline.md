@@ -154,3 +154,17 @@ switch next(3)   => focus | state(local) | ack(3)  ← owner 跨连接持久翻�
 ```
 
 **未覆盖（如实标注）**：真实双机热键切换 + "按住 Ctrl 切到远端再切回无粘键"需人工环境（与 C15 同类）。`to:"remote"` 字段被 bridge 忽略（handoff 为翻转语义）——切换动作本身是"切到另一台"，语义一致但字段冗余，后续若引入指定目标切换需重新设计。
+
+## 更新 7：C15 多屏冒烟（2026-12-06）
+
+**产物与替换**：Flutter 3.24.5 全量构建 `vendor/rustdesk/flutter/build/windows/x64/runner/Release/`，打包 `build-deps/flutter/rustdesk-c15-patched-1.5.3.zip`。宿主机原客户端与配置先备份到 `build-deps/flutter/host-backup-20261206-101726/`，停进程后覆盖同名文件，`rustdesk.exe` / `librustdesk.dll` / `data/app.so` 等哈希与构建产物一致；配置目录 6 个文件未变，`192.168.0.48:21118` 直连可连，永久密码仍可用。
+
+**探针**：`build-deps/flutter/c15/c15_host_probe_file.py`（宿主机）+ `c15_guest_probe_file.ps1`（VM）。TCP 只做握手，真实鼠标点一下作为窗口捕获握手；随后宿主机以 0.5s 间隔注入 20 次点击（按下保持 20ms，避免 VM 端 1ms 轮询漏采），VM 端把 `ticks_100ns,x,y,event` 写文件，宿主机再经 vmrun 回读并按最近宿主点击对齐计算单向延迟。
+
+**实测结果**：
+- 编译退出码 0，`data/app.so` 含 `_kvmPointOnMonitor` / `_kvmDisplays`，patch 已进最终产物。
+- 点击注入：18/20 次被 VM 捕获（首个注入点击与真实焦点点击重叠，被记为 `F` 而非 `C`）；对齐后的单向延迟中位数 **11.6ms**，最小 3.5ms，最大 20.1ms → **≤30ms 达标**。
+- 跨屏移动：光标从宿主 x=200 扫到 x=2800（y=700），VM 端坐标在宿主 x≈2560（主屏 96 DPI → 副屏 144 DPI 边界）出现一次 **382px 纵向跳变**（y 从 206 跳到 588）。
+- 在 `RustDesk2.toml` 打开 `use_all_my_displays_for_the_remote_session = 'Y'` 并重连后复测，延迟中位数 11.6ms（18 次），但跳变仍为 382px → 该选项不能消除跳变。
+
+**结论**：C15 冒烟**未完整通过**。延迟指标达标，跨屏无跳变指标不达标；C14 空洞命中 patch 解决了 bounding-box 空洞点击，但没有覆盖混合 DPI 下 RustDesk 原生坐标换算在显示器边界的分段跳变。后续需修 Dart/Rust 侧坐标换算或明确该场景限制，不能把 C15 标为全绿。
