@@ -51,3 +51,17 @@
   注：术语"被控端"在旧文档里措辞不准——修饰键物理状态在执行热键的本机，
   不在远控意义上的被控端。
 - `clipboard` 消息 → `Handoff::on_clipboard_changed(writer)`，更新归属
+
+## 应用映射消息（阶段 F，类型已定义、bridge 路由待接入）
+
+`appstream/src/protocol.rs` 定义 12 种 `AppMessage`，与本文件 KVM 消息共用 `127.0.0.1:38117` JSON-lines 通道与 seq/ack 纪律：
+
+| 方向 | 类型 | 载荷 |
+|---|---|---|
+| B→A | `app_list` / `app_attach` / `app_detach` / `app_input` / `app_focus` / `app_launch` / `app_published` | 见 `appstream/src/protocol.rs` |
+| A→B | `app_windows` / `app_attached` / `app_frame_meta` / `app_launched` / `app_launch_failed` | 同上 |
+
+- 全部带 `seq`，接收方回 ack、按 seq 去重（沿用 §seq 去重要点与跨连接全局状态纪律）。
+- `app_attach/detach/launch` 的幂等由 seq 去重保护，重发不得重复启停捕获或重复 CreateProcess。
+- `RemoteFull` 下 `app_input` 一律丢弃，避免双路注入（设计 §4.6）。
+- **状态**：类型与编解码已实现并有 12 项测试；bridge 路由因并发 D10 工作暂缓，未接入前这些消息会被 bridge 当作未知类型忽略。

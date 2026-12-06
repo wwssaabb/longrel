@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: u32, pub h: u32 }
 
 impl Rect {
@@ -9,6 +9,57 @@ impl Rect {
             && x < self.x + self.w as i32
             && y < self.y + self.h as i32
     }
+}
+
+// ---- F1：应用映射公共类型（下沉到 mapping 以避免 appstream ↔ mapping 循环依赖）----
+
+/// 窗口句柄的可传输表示。Windows 上取 HWND 的数值（usize → u64）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WindowId(pub u64);
+
+/// 可映射窗口的清单项。`rect` 为**客户区**的屏幕物理像素坐标（已含 DPI 影响）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub id: WindowId,
+    pub title: String,
+    pub pid: u32,
+    pub rect: Rect,
+    /// 仅作元数据携带，换算时不做 DPI 处理（rect 已是物理像素）。
+    pub dpi: u32,
+}
+
+/// 帧布局元数据，随每帧发送，通知 B 端窗口尺寸/DPI 变化。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameMeta {
+    pub window_id: WindowId,
+    pub cw: u32,
+    pub ch: u32,
+    pub dpi: u32,
+    pub seq: u64,
+}
+
+/// B → A 的输入事件。`nx/ny` 为窗口客户区归一化坐标 [0,1]；
+/// `buttons` 为鼠标键位掩码；`keys` 为按键码列表。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppInput {
+    pub window_id: WindowId,
+    pub nx: f64,
+    pub ny: f64,
+    pub buttons: u32,
+    pub keys: Vec<u32>,
+    pub seq: u64,
+}
+
+/// 窗口客户区归一化坐标 → A 机屏幕物理像素坐标。
+/// `rect` 已是物理像素，dpi 不参与换算（与 client_to_host 同纪律）。
+/// 输入钳制到 [0,1]，NaN 视为 0，避免非法输入把光标甩出窗口。
+pub fn window_to_host(info: &WindowInfo, nx: f64, ny: f64) -> (i32, i32) {
+    let clamp01 = |v: f64| -> f64 {
+        if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
+    };
+    let x = info.rect.x as f64 + clamp01(nx) * info.rect.w as f64;
+    let y = info.rect.y as f64 + clamp01(ny) * info.rect.h as f64;
+    (x.round() as i32, y.round() as i32)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -211,5 +262,79 @@ mod tests {
         let b = Rect { x: -1920, y: -200, w: 3840, h: 1280 };
         assert_eq!(to_sendinput(b, -1920, -200), Normalized { x: 0, y: 0 });
         assert_eq!(to_sendinput(b, 1919, 1079), Normalized { x: 65535, y: 65535 });
+    }
+
+    // ---- F1/F2：应用映射（RemoteApp）公共类型与窗口客户区换算 ----
+
+    #[test]
+    fn window_to_host_maps_normalized_to_client_pixels() {
+        // 客户区在屏幕物理坐标 (100,200)，尺寸 800x600。
+        // 归一化 (0.5, 0.5) → 客户区中心 (500, 500)。
+        let info = WindowInfo {
+            id: WindowId(7),
+            title: "notepad".into(),
+            pid: 1234,
+            rect: Rect { x: 100, y: 200, w: 800, h: 600 },
+            dpi: 96,
+        };
+        assert_eq!(window_to_host(&info, 0.5, 0.5), (500, 500));
+        assert_eq!(window_to_host(&info, 0.0, 0.0), (100, 200));
+        assert_eq!(window_to_host(&info, 1.0, 1.0), (900, 800));
+    }
+
+    #[test]
+    fn window_to_host_dpi_does_not_affect_result() {
+        // rect 已是物理像素，dpi 只作元数据携带，不参与换算（与 client_to_host 同纪律）。
+        let base = WindowInfo {
+            id: WindowId(1), title: "x".into(), pid: 1,
+            rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, dpi: 96,
+        };
+        let hidpi = WindowInfo { dpi: 144, ..base.clone() };
+        assert_eq!(window_to_host(&base, 0.25, 0.75), window_to_host(&hidpi, 0.25, 0.75));
+        assert_eq!(window_to_host(&hidpi, 0.25, 0.75), (480, 810));
+    }
+
+    #[test]
+    fn window_to_host_clamps_out_of_range_input() {
+        let info = WindowInfo {
+            id: WindowId(2), title: "x".into(), pid: 2,
+            rect: Rect { x: 10, y: 20, w: 100, h: 50 }, dpi: 96,
+        };
+        assert_eq!(window_to_host(&info, -0.5, 2.0), (10, 70));
+        assert_eq!(window_to_host(&info, f64::NAN, 0.0), (10, 20));
+    }
+
+    #[test]
+    fn app_input_and_frame_meta_serde_roundtrip() {
+        let input = AppInput {
+            window_id: WindowId(9), nx: 0.1, ny: 0.2,
+            buttons: 1, keys: vec![65], seq: 42,
+        };
+        let s = serde_json::to_string(&input).unwrap();
+        let back: AppInput = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.window_id, WindowId(9));
+        assert_eq!(back.seq, 42);
+        assert_eq!(back.keys, vec![65]);
+
+        let meta = FrameMeta {
+            window_id: WindowId(9), cw: 800, ch: 600, dpi: 144, seq: 43,
+        };
+        let s = serde_json::to_string(&meta).unwrap();
+        let back: FrameMeta = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.cw, 800);
+        assert_eq!(back.dpi, 144);
+    }
+
+    #[test]
+    fn window_info_serde_roundtrip() {
+        let info = WindowInfo {
+            id: WindowId(3), title: "计算器".into(), pid: 99,
+            rect: Rect { x: -100, y: 0, w: 640, h: 480 }, dpi: 144,
+        };
+        let s = serde_json::to_string(&info).unwrap();
+        let back: WindowInfo = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.id, WindowId(3));
+        assert_eq!(back.title, "计算器");
+        assert_eq!(back.rect.x, -100);
     }
 }

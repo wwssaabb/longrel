@@ -1,0 +1,45 @@
+//! 应用映射（RemoteApp 模式）独立模块。
+//!
+//! 设计原则（见 docs/APP-MAPPING-DESIGN.md）：只新增，不修改 RustDesk 采集/视频通道，
+//! 仅复用 `handoff`/`bridge` 做仲裁，因此现有 KVM 整屏链路零回归。
+//!
+//! 公共类型定义在 `kvm-mapping`（纯逻辑 crate，无 Win32 依赖），本 crate 重导出，
+//! 避免 `mapping` 反向依赖 `appstream` 造成循环依赖。
+
+pub mod filter;
+pub mod protocol;
+
+pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
+pub use protocol::AppMessage;
+pub use kvm_mapping::{AppInput, FrameMeta, WindowId, WindowInfo, window_to_host};
+
+/// 会话三态：Local（本机）/ RemoteFull（整屏 KVM）/ RemoteApp（单窗口映射）。
+/// RemoteApp 是 Local 的子态——B 桌面始终可见，只有一个窗口"通往 A"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    Local,
+    RemoteFull,
+    RemoteApp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reexports_mapping_types() {
+        let info = WindowInfo {
+            id: WindowId(1), title: "t".into(), pid: 1,
+            rect: kvm_mapping::Rect { x: 0, y: 0, w: 100, h: 100 }, dpi: 96,
+        };
+        assert_eq!(window_to_host(&info, 0.5, 0.5), (50, 50));
+    }
+
+    #[test]
+    fn remote_app_is_distinct_from_full_and_local() {
+        // 三态必须可区分：RemoteApp 语义 ≠ RemoteFull（设计 §1.1）
+        assert_ne!(SessionMode::RemoteApp, SessionMode::RemoteFull);
+        assert_ne!(SessionMode::RemoteApp, SessionMode::Local);
+        assert_eq!(SessionMode::Local, SessionMode::Local);
+    }
+}

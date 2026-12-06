@@ -937,10 +937,11 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 ---
 
-## 阶段 F：应用映射（CH-19，待拍板后实施）
+## 阶段 F：应用映射（CH-19，实施中）
 
 > **索引章节**。完整任务定义、代码骨架、依赖图与验收标准见 `docs/APP-MAPPING-DESIGN.md`，此处只列锚点。
 > 前提：KVM 整屏能力（A–E）保留不删，F 是叠加不是替换。
+> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host，mapping 17 测试全过）；F3 纯逻辑与协议类型完成（appstream 12 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。F3 的 bridge 路由因并发 D10 工作暂缓。
 
 **核心架构**：`appstream` 独立模块，不碰 RustDesk 采集链路。A 端 WGC 抓单窗口 → D3D11 纹理 → NVENC/QSV 编码 → 独立通道 → B 端无边框窗口渲染。焦点决定输入去向，KVM 热键优先级最高（`RemoteFull` 下硬丢弃 appstream 输入）。
 
@@ -952,8 +953,8 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 | F3 | F16–F18 | 启动入口：B 机应用面板（V1）、桌面快捷方式（V3）、A 机白名单（V2） |
 
 **硬前置**：
-1. F12（DPI V2 patch）必须早于 F8 混合 DPI 验收——否则 DPI 误差伪装成坐标 bug。
-2. F3（窗口清单）必须早于 F4 与 F16——WGC 与面板都需要 HWND 输入。
+1. ~~F12（DPI V2 patch）必须早于 F8 混合 DPI 验收~~ **已纠偏（2026-12-07）**：C15 已把 RustDesk DPI 锁定为 `system` 并实测消除 382px 跳变；设计稿要求改成 V2 会重新引入 bug。F12 不产 vendor patch，appstream 侧 DPI 声明在 F4/F7 建 Windows 入口时处理。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。
+2. F3（窗口清单）必须早于 F4 与 F16——WGC 与面板都需要 HWND 输入。（纯逻辑部分已完成；真枚举 + bridge 路由待续）
 3. **F16 必须早于 F15**——没有启动入口，F15 的人工验收无从下手。
 
 **最小可用集**：F1+F2+F3+F4+F6+F7+F8+F16（17–23h），先跳过快捷方式与子窗口跟随。

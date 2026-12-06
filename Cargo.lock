@@ -1915,6 +1915,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvm-appstream"
+version = "0.1.0"
+dependencies = [
+ "kvm-mapping",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kvm-bridge"
 version = "0.1.0"
 dependencies = [

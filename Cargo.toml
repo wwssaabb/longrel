@@ -4,6 +4,7 @@ members = [
     "mapping",
     "handoff",
     "bridge",
+    "appstream",
     "launcher/src-tauri",
 ]
 exclude = [
