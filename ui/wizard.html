@@ -10,7 +10,7 @@
 /* ==========================================================================
    配置向导 · 页面专属样式
    ========================================================================== */
-.win--wizard { height: 540px; display: flex; flex-direction: column; }
+.win--wizard { height: 556px; display: flex; flex-direction: column; }
 .win--wizard .win__body {
   flex: 1; min-height: 0;
   padding: var(--space-24) var(--space-24) var(--space-16);
@@ -175,7 +175,8 @@
 .wiz__foot {
   flex: none;
   display: flex; align-items: center; gap: var(--space-12);
-  padding: var(--space-16) var(--space-24);
+  /* 底部比左右多留 8：上一步/下一步不贴窗底 */
+  padding: var(--space-16) var(--space-24) calc(var(--space-24) + var(--space-8));
   background: var(--color-surface);
   border-top: 1px solid var(--color-border);
 }
@@ -228,7 +229,7 @@
 <header class="bar">
   <div class="bar__id">
     <span class="bar__title">Longrel · 首次设置</span>
-    <span class="bar__meta">v0.3 · 第 3 轮</span>
+    <span class="bar__meta">v0.6 · 556 高</span>
   </div>
   <div class="seg" role="group" aria-label="跳到某一步">
     <button type="button" data-set-step="1" aria-pressed="true">1 选择角色</button>
@@ -250,8 +251,8 @@
 
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
-          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+          <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+          <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
         </svg>
         <span class="win__name">Longrel · 设置</span>
         <div class="win__caps">
@@ -406,7 +407,7 @@
 
       <section class="sec">
         <h3 class="sec__title">本轮交付</h3>
-        <p class="sec__body">三步向导，窗口固定 <strong>480 × 540</strong>。第 2 步按角色分叉，只问需要的那个字段。</p>
+        <p class="sec__body">三步向导，窗口固定 <strong>480 × 556</strong>。第 2 步按角色分叉，只问需要的那个字段；底部操作栏比内容多留 8，按钮不贴窗底。</p>
       </section>
 
       <section class="sec">
@@ -455,7 +456,7 @@
 
   <footer class="pagefoot">
     <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
-    <span>wizard · 480 × 540 · tokens.css + components.css · v0.3</span>
+    <span>wizard · 480 × 556 · tokens.css + components.css · v0.6</span>
   </footer>
 </main>
 

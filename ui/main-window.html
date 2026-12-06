@@ -436,6 +436,99 @@ body {
 .disclose li + li { margin-top: var(--space-4); }
 
 /* ==========================================================================
+   5b. 连接列表（多台）
+   --------------------------------------------------------------------------
+   编号 0 = 这台电脑，1..N = 按连上的先后。列表只在已经连过东西时出现；
+   超过 4 台时列表自己滚，不把窗口撑长。
+   ========================================================================== */
+.conns { margin: 0 0 var(--space-24); }
+.conns__head {
+  display: flex; align-items: baseline; gap: var(--space-8);
+  margin: 0 0 var(--space-8);
+}
+.conns__title {
+  margin: 0;
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-semibold);
+}
+.conns__meta {
+  margin-left: auto;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+}
+.conns__list {
+  margin: 0; padding: 0; list-style: none;
+  max-height: 248px;   /* 4 行整 + 第 5 行露 1/3，暗示还能往下滚 */
+  overflow: hidden auto; overscroll-behavior: contain;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+}
+.conn {
+  display: flex; align-items: center; gap: var(--space-12);
+  min-height: 56px; padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.conn:first-child { border-top: 0; }
+.conn.is-focus { background: var(--color-primary-tint); }
+
+.conn__badge {
+  flex: none; width: 26px; height: 26px;
+  display: grid; place-items: center;
+  font-family: var(--font-mono); font-size: var(--text-12); line-height: 1;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+}
+.conn.is-focus .conn__badge {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.conn.is-offline .conn__badge {
+  color: var(--color-text-disabled);
+  background: var(--color-surface-sunken);
+  border-color: var(--color-border);
+}
+
+.conn__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.conn__line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.conn__name {
+  min-width: 0;
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-medium);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.conn__flag {
+  flex: none;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-warning);
+}
+.conn__meta {
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.conn__act { flex: none; display: flex; align-items: center; gap: var(--space-8); }
+.conn__now {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  font-weight: var(--weight-medium);
+  color: var(--color-primary);
+  white-space: nowrap;
+}
+.btn--sm {
+  height: var(--control-height-sm); padding: 0 var(--space-12);
+  font-size: var(--text-12); font-weight: var(--weight-medium);
+  gap: 4px;
+}
+.conns__foot {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin: var(--space-8) 0 0;
+}
+.conns__foot .fmsg { margin: 0; }
+.conns__foot .linkbtn { font-size: var(--text-12); }
+
+/* ==========================================================================
    6. 评审面板
    ========================================================================== */
 .panel {
@@ -610,6 +703,10 @@ body {
       <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
             fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
     </symbol>
+    <symbol id="i-check" viewBox="0 0 12 12">
+      <path d="M2.2 6.3 4.8 8.8 9.8 3.3" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
     <symbol id="i-controller" viewBox="0 0 20 20">
       <rect x="1.8" y="6.2" width="16.4" height="9.2" rx="1.6"
             fill="none" stroke="currentColor" stroke-width="1.3"></rect>
@@ -630,7 +727,7 @@ body {
 <header class="bar">
   <div class="bar__id">
     <span class="bar__title">Longrel · 主窗口原型</span>
-    <span class="bar__meta">v0.3 · 第 3 轮（热键入口）</span>
+    <span class="bar__meta">v0.4 · 第 4 轮（多台列表）</span>
   </div>
   <div class="seg" role="group" aria-label="切换界面状态">
     <button type="button" data-set-state="idle"      aria-pressed="true">未启动</button>
@@ -654,8 +751,8 @@ body {
 
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
-          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+          <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+          <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
         </svg>
         <span class="win__name">Longrel</span>
         <div class="win__caps">
@@ -678,10 +775,24 @@ body {
       </div>
 
       <div class="win__body">
-        <h1 class="win__head">连接另一台电脑</h1>
+        <h1 class="win__head" id="headTitle">连接另一台电脑</h1>
 
-        <!-- 角色 -->
-        <section class="roles" id="roles" aria-labelledby="roleLabel">
+        <!-- 连接列表（已连过至少一台时出现） -->
+        <section class="conns" id="conns" hidden aria-labelledby="connsTitle">
+          <div class="conns__head">
+            <h2 class="conns__title" id="connsTitle">所有电脑</h2>
+            <span class="conns__meta" id="connsMeta"></span>
+          </div>
+          <ul class="conns__list" id="connList"></ul>
+          <div class="conns__foot">
+            <button class="btn btn--secondary btn--sm" type="button" id="addMore">再连一台</button>
+            <p class="fmsg" id="addMoreMsg">最多 3 台（本机 + 2 台被控），编号按连上的顺序排。</p>
+          </div>
+        </section>
+
+        <div id="formArea">
+          <!-- 角色 -->
+          <section class="roles" id="roles" aria-labelledby="roleLabel">
           <span class="flabel" id="roleLabel">这台电脑的角色</span>
           <p class="hint">
             <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
@@ -720,7 +831,7 @@ body {
                  spellcheck="false" placeholder="例如 192.168.1.20" value="192.168.1.20"
                  aria-describedby="peerMsg">
           <p class="fmsg" id="peerMsg" aria-live="polite">
-            <span id="peerHelp">本机地址 <span class="mono" id="localIp">192.168.1.20</span> · 填到另一台上
+            <span id="peerHelp">本机地址 <span class="mono" id="localIp">192.168.1.10</span> · 填到另一台上
               <button class="linkbtn" type="button" id="copyIp">复制</button>
             </span>
             <span id="peerError" hidden></span>
@@ -739,7 +850,9 @@ body {
             <button class="linkbtn" type="button" id="editHotkey">修改</button>
           </div>
           <p class="fmsg fmsg--hotkey">同时按住这几键切换控制权。<a class="linkbtn" href="hotkey-settings.html">全部快捷键</a></p>
+          <p class="fmsg fmsg--hotkey">按 <span class="mono" id="seatHintText">Ctrl + Alt + 0</span> 回这台电脑，数字换成 1、2… 就是切到第几台。</p>
         </section>
+        </div>
 
         <!-- 操作 -->
         <div class="actions">
@@ -787,9 +900,8 @@ body {
 
       <section class="sec">
         <h3 class="sec__title">本轮交付</h3>
-        <p class="sec__body">只改两处：<strong>已连接文案跟随热键</strong>（P1）、<strong>对端离线可直接改地址</strong>（P2）；
-          另加评审用的深浅色切换。其余按 brief 未动。<br>
-          应用映射面板、向导、托盘菜单见 <span class="mono">app-panel.html / wizard.html / tray-menu.html</span>。</p>
+        <p class="sec__body"><strong>多台连接列表</strong>：连上之后，配置表单收起，改成「这台电脑 + 第 1..N 台」的列表，每行带编号、地址和直达热键，键鼠在列表里切换。</p>
+        <p class="sec__body">其余四页、三个图标与文案表见 <span class="mono">STATES.md</span>、<span class="mono">icons/</span>。</p>
       </section>
 
       <section class="sec">
@@ -815,32 +927,50 @@ body {
       </section>
 
       <section class="sec">
+        <h3 class="sec__title">列表里有几台（评审用）</h3>
+        <div class="chips" id="seatChips" role="group" aria-label="模拟已连台数">
+          <button class="chip" type="button" data-seats="1" aria-pressed="false">1 台</button>
+          <button class="chip" type="button" data-seats="2" aria-pressed="true">2 台</button>
+          <button class="chip" type="button" data-seats="3" aria-pressed="false">3 台</button>
+        </div>
+        <p class="sec__body">切台数会直接落到「已连接」态。0 号永远是这台电脑，1–N 按连上的先后；断开重连保持原编号。</p>
+      </section>
+
+      <section class="sec">
         <h3 class="sec__title">设计决定</h3>
         <ul class="notes">
-          <li><strong>角色不靠术语</strong>：把「控制端 / 被控端」翻译成「我来操作另一台 / 让对方操作这台」，并明说两台都要装一方一个，减少选错。</li>
-          <li><strong>地址不猜</strong>：地址栏下面直接给本机地址和「复制」，解决「到底填谁的 IP」。</li>
-          <li><strong>启动可见</strong>：四阶段 + 进度条；防火墙那步明说「点允许」，否则用户会以为卡死。</li>
-          <li><strong>状态三重区分</strong>：图标形状（圈 / 弧 / 勾 / 叉 / 叹号）+ 文字 + 底色，不只靠颜色。</li>
-          <li><strong>失败不甩锅输入框</strong>：连接失败不把地址标红（原因可能在对端或防火墙），改为可执行的排查清单。</li>
+          <li><strong>编号而不是名字做路标</strong>：行首一个是 0 一个是 1、2、3，和热键里的数字一一对应；名字只在列表里出现，用户靠数字记。</li>
+          <li><strong>0 号固定是这台电脑</strong>：不管连了几台，按 <span class="mono">Ctrl+Alt+0</span> 都回本机，不用数、不会轮空。</li>
+          <li><strong>连上就把表单收起</strong>：已连接时再摆一张「角色 / 地址 / 热键」的表单，会让人以为要重新配置；改成列表 + 「再连一台」。</li>
+          <li><strong>状态区只回答一件事</strong>：键鼠现在在哪台，以及怎么回去。台数、地址、编号都在列表里，不重复。</li>
+          <li><strong>掉线写在行上</strong>：哪台掉了标在哪一行（警示色 + 「对端离线」文字 + 变灰的编号），不是笼统来一句「连接异常」。</li>
+          <li><strong>切换立刻生效</strong>：点「切到这里」即时换行高亮并播报，不套 0.3s 的忙态——切换本身是本地动作，慢了反而像卡住。</li>
         </ul>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">已按第二轮简报拍板</h3>
+        <h3 class="sec__title">已按你的拍板</h3>
         <ul class="notes">
-          <li>已连接主按钮保留<strong>「停止连接」</strong>。</li>
-          <li>热键文案保留<strong>「滚轮」</strong>，不用 Scroll。</li>
+          <li>做<strong>多台连接列表</strong>；编号 0 = 本机，1..N 按连接先后。</li>
+          <li>上限 <strong>3 台</strong>（本机 + 2 台被控）；到上限「再连一台」置灰并说明「先停掉一台再加」。更多台数为后续扩展。</li>
+          <li>已连接主按钮保留<strong>「停止连接」</strong>，热键文案保留<strong>「滚轮」</strong>。</li>
           <li>连接失败态<strong>「应用映射」保持禁用</strong>（连不上拉不到窗口列表）。</li>
-          <li>产品名已定为 <strong>Longrel</strong>。</li>
         </ul>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">P1 / P2 怎么验</h3>
+        <h3 class="sec__title">怎么试</h3>
         <ul class="notes">
-          <li>把热键改成 <span class="mono">Ctrl + Shift + A</span>，再切「已连接」：状态文案跟着变。</li>
-          <li>切「对端离线」：地址框可直接改，点「重新连接」用新地址。</li>
+          <li>切「已连接」：列表是 本机 + 2 台；点第 1 台上的「切到这里」，状态区文案与行高亮一起变。</li>
+          <li>点列表下方<strong>「再连一台」</strong>：表单重新出现，主按钮变「连接」；连完多一行，编号自动排到 3。</li>
+          <li>切「对端离线」：最后那台标「对端离线」，行内按钮是「重新连接」，主按钮也指向它。</li>
+          <li>把热键改成别的（如 <span class="mono">Ctrl + Shift + A</span>），再看列表副行：直达热键跟着变。</li>
         </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">这页还差后端</h3>
+        <p class="sec__body">当前切换通道只有「切到对端 / 切回本机」两种目标，没有「第几台」字段。列表和编号是<strong>界面目标设计</strong>，真接多台要后端与切换层支持目标会话，本轮没有假装它能跑。</p>
       </section>
     </aside>
   </div>
@@ -892,12 +1022,13 @@ body {
   </section>
 
   <footer class="pagefoot">
-    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
-    <span>tokens.css v0.1 · 主窗口 480px 宽 · 第 2 轮修复 P1/P2</span>
+    <span>Longrel · UI 原型 v0.4 · 2026-12-06</span>
+    <span>tokens.css v0.2 · 主窗口 480px 宽 · 第 4 轮：多台连接列表</span>
   </footer>
 </main>
 
 <div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
 
 <style>
 /* 状态图标里的勾 / 叉 / 叹号：跟随主题（深色底要深色描边） */
@@ -959,15 +1090,26 @@ body {
     }
   };
 
-  var state = { name: 'idle', stage: 1, role: 'controller' };
+  var MAX_DEVICES = 2; /* 被控端上限：本机 + 2 台被控 = 共 3 台（第一版） */
+  /* 原型演示用的机器名；真接后端时由对端自报 */
+  var SEEDS = [
+    { name: '办公台式',   ip: '192.168.1.20' },
+    { name: '客厅小主机', ip: '192.168.1.31' },
+    { name: '书房笔记本', ip: '192.168.1.44' }
+  ];
+
+  var state = { name: 'idle', stage: 1, role: 'controller', adding: false, focus: 0, devices: [] };
   var hotkey = ['Ctrl', 'Alt', '滚轮'];
+  var seatStore = {};
   /* 初始值：设置页保存的 > 向导带过来的 > 默认。原型里没有后端配置，用 localStorage 兜底 */
   try {
     var storedHk = JSON.parse(localStorage.getItem('longrel.hotkeys') || 'null');
     if (storedHk && Array.isArray(storedHk.toggle) && storedHk.toggle.length >= 2) {
       hotkey = storedHk.toggle;
     }
+    seatStore = (storedHk && typeof storedHk === 'object') ? storedHk : {};
   } catch (e) { /* 用默认值 */ }
+
   try {
     var hkParam = new URLSearchParams(location.search).get('hk');
     if (hkParam) {
@@ -1017,6 +1159,7 @@ body {
       mount.appendChild(kbd);
     });
   }
+  function announce(msg) { $('live').textContent = msg; }
   function showToast(msg) {
     var t = $('toast');
     t.textContent = msg;
@@ -1025,51 +1168,235 @@ body {
     toastTimer = setTimeout(function () { t.hidden = true; }, 2400);
   }
 
+  /* ---------------- 座位热键 / 已连接的机器 ---------------- */
+  function seatKeys(n) {
+    var k = seatStore['seat' + n];
+    return (Array.isArray(k) && k.length >= 2) ? k : ['Ctrl', 'Alt', String(n)];
+  }
+  function seatText(n) { return seatKeys(n).join(' + '); }
+  function deviceAt(n) {
+    for (var i = 0; i < state.devices.length; i++) {
+      if (state.devices[i].n === n) { return state.devices[i]; }
+    }
+    return null;
+  }
+  function focusName() {
+    var d = state.focus === 0 ? null : deviceAt(state.focus);
+    return d ? d.name : '这台电脑';
+  }
+  function nameForIp(v) {
+    for (var i = 0; i < SEEDS.length; i++) {
+      if (SEEDS[i].ip === v) { return SEEDS[i].name; }
+    }
+    return v;
+  }
+
+  /* 一行 = 编号 + 名字 + 副行（地址 · 直达热键）+ 右侧动作 */
+  function connRow(o) {
+    var li = document.createElement('li');
+    li.className = 'conn';
+    if (o.focus) { li.classList.add('is-focus'); }
+    if (o.offline) { li.classList.add('is-offline'); }
+    li.dataset.seat = String(o.n);
+
+    var badge = document.createElement('span');
+    badge.className = 'conn__badge';
+    badge.textContent = String(o.n);
+    li.appendChild(badge);
+
+    var main = document.createElement('div');
+    main.className = 'conn__main';
+    var line = document.createElement('div');
+    line.className = 'conn__line';
+    var name = document.createElement('span');
+    name.className = 'conn__name';
+    name.textContent = o.name;
+    line.appendChild(name);
+    var meta = document.createElement('span');
+    meta.className = 'conn__meta';
+    meta.textContent = o.meta;
+    main.appendChild(line);
+    main.appendChild(meta);
+    li.appendChild(main);
+
+    var act = document.createElement('div');
+    act.className = 'conn__act';
+    if (o.focus) {
+      act.innerHTML = '<span class="conn__now">'
+        + '<svg width="12" height="12" aria-hidden="true"><use href="#i-check"></use></svg>'
+        + '正在操作</span>';
+    } else {
+      if (o.offline) {
+        var flag = document.createElement('span');
+        flag.className = 'conn__flag';
+        flag.textContent = '对端离线';
+        act.appendChild(flag);
+      }
+      if (o.action) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn--secondary btn--sm';
+        btn.textContent = o.action.label;
+        btn.setAttribute('aria-label', o.action.aria);
+        btn.addEventListener('click', o.action.fn);
+        act.appendChild(btn);
+      }
+    }
+    li.appendChild(act);
+    return li;
+  }
+
+  function buildConns() {
+    var list = $('connList');
+    list.textContent = '';
+
+    list.appendChild(connRow({
+      n: 0, name: '这台电脑',
+      meta: seatText(0),
+      focus: state.focus === 0,
+      action: state.focus === 0 ? null : {
+        label: '切回', aria: '把键鼠切回这台电脑',
+        fn: function () { switchFocus(0); }
+      }
+    }));
+
+    state.devices.forEach(function (d) {
+      var isFocus = state.focus === d.n;
+      list.appendChild(connRow({
+        n: d.n, name: d.name,
+        meta: d.ip + ' · ' + seatText(d.n),
+        focus: isFocus, offline: !d.online,
+        action: isFocus ? null : (d.online ? {
+          label: '切到这里', aria: '把键鼠切到第 ' + d.n + ' 台「' + d.name + '」',
+          fn: function () { switchFocus(d.n); }
+        } : {
+          label: '重新连接', aria: '重新连接第 ' + d.n + ' 台「' + d.name + '」',
+          fn: function () { reconnectDevice(d); }
+        })
+      }));
+    });
+
+    var n = state.devices.length;
+    $('connsMeta').textContent = n ? '共 ' + (n + 1) + ' 台' : '';
+    var add = $('addMore');
+    add.disabled = n >= MAX_DEVICES || state.adding;
+    $('addMoreMsg').textContent = n >= MAX_DEVICES
+      ? '已经到 3 台上限，先停掉一台再加。'
+      : '最多 3 台（本机 + 2 台被控），编号按连上的顺序排。';
+  }
+
+  function switchFocus(n) {
+    if (state.focus === n) { return; }
+    if (n !== 0) {
+      var d = deviceAt(n);
+      if (!d || !d.online) { return; }
+    }
+    state.focus = n;
+    render();
+    showToast('已切到「' + focusName() + '」。');
+    announce('现在操作' + focusName());
+  }
+
+  function reconnectDevice(d) {
+    state.reconnectTarget = d.n;
+    state.name = 'starting';
+    state.stage = 1;
+    render();
+    scheduleNext();
+  }
+
+  function statusMeta() {
+    var role = ROLE_NAME[state.role];
+    if (state.name === 'connected') {
+      return state.devices.length + ' 台 · ' + role;
+    }
+    if (state.name === 'offline') {
+      var off = null;
+      state.devices.forEach(function (d) { if (!d.online) { off = d; } });
+      return (off ? off.ip : ip()) + ' · ' + role;
+    }
+    return peer.value.trim() ? peer.value.trim() + ' · ' + role : role + ' · 还没填地址';
+  }
+
+  /* 状态区说的是「键鼠现在在哪台」，不是「连了几台」 */
+  function connSummary(fallback) {
+    if (!state.devices.length) { return fill(fallback); }
+    if (state.focus === 0) {
+      return '现在在这台电脑上操作。按 ' + seatText(1) + ' 切到第 1 台。';
+    }
+    var d = deviceAt(state.focus);
+    if (!d) { return fill(fallback); }
+    return '现在在「' + d.name + '」上操作。按 ' + seatText(0) + ' 回这台电脑。';
+  }
+
   /* ---------------- 渲染 ---------------- */
   function render() {
     var cfg = COPY[state.name];
+    var adding = state.adding && state.name === 'connected';
+    var showForm = state.name !== 'connected' || adding;
+    var locked = cfg.locked || (state.name === 'connected' && !adding);
     var text = state.name === 'starting' ? STAGES[state.stage - 1].note : cfg.text;
+    if (state.name === 'offline') {
+      var offDev = firstOffline();
+      if (offDev) {
+        text = '刚才还连着，现在联系不上 ' + offDev.ip + '。另一台可能休眠了，或网络断了。';
+      }
+    }
 
     win.dataset.state = state.name;
     status.dataset.tone = cfg.tone;
 
+    // 标题与表单：已经连上就把配置收起来，避免「已连接」下面还挂一大张表单
+    $('headTitle').textContent = state.name === 'connected'
+      ? (adding ? '再连一台电脑' : '已连接的电脑')
+      : (state.name === 'offline' ? '有一台掉线了' : '连接另一台电脑');
+    $('formArea').hidden = !showForm;
+
+    // 连接列表
+    $('conns').hidden = state.devices.length === 0;
+    if (state.devices.length) { buildConns(); }
+
     $('statusIconUse').setAttribute('href', '#' + cfg.icon);
     $('statusLabel').textContent = cfg.label;
-    $('statusMeta').textContent = peer.value.trim()
-      ? peer.value.trim() + ' · ' + ROLE_NAME[state.role]
-      : ROLE_NAME[state.role] + ' · 还没填地址';
-    $('statusText').textContent = fill(text);
+    $('statusMeta').textContent = statusMeta();
+    $('statusText').textContent = state.name === 'connected' ? connSummary(text) : fill(text);
 
-    // 主按钮
+    // 主按钮（「再连一台」时换成「连接」，其余按状态来）
+    var primary = adding ? { label: '连接', kind: 'primary' } : cfg.primary;
+    var secondary = adding ? { label: '取消', enabled: true } : cfg.secondary;
+
     var p = $('btnPrimary');
     p.className = 'btn';
-    if (cfg.primary.kind === 'busy') {
+    if (primary.kind === 'busy') {
       p.classList.add('btn--primary', 'btn--busy');
       p.disabled = true;
-      p.innerHTML = '<span class="spinner" aria-hidden="true"></span>' + cfg.primary.label;
+      p.innerHTML = '<span class="spinner" aria-hidden="true"></span>' + primary.label;
     } else {
       p.classList.add('btn--primary');
       p.disabled = false;
       p.innerHTML =
-        (cfg.primary.icon === 'stop'
+        (primary.icon === 'stop'
           ? '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="1.5" fill="currentColor"></rect></svg>'
-          : '') + cfg.primary.label;
+          : '') + primary.label;
     }
 
     // 次按钮
     var s = $('btnSecondary');
-    s.textContent = cfg.secondary.label;
-    s.disabled = !cfg.secondary.enabled;
+    s.textContent = secondary.label;
+    s.disabled = !secondary.enabled;
 
-    // 锁定（启动中 / 已连接 / 离线时不可改配置）
-    $('roles').classList.toggle('is-locked', cfg.locked);
-    $('peerField').classList.toggle('is-locked', cfg.locked);
-    $('hotkeyField').classList.toggle('is-locked', cfg.locked);
-    peer.disabled = cfg.locked;
-    $('editHotkey').disabled = cfg.locked;
+    // 锁定（启动中 / 已连接时不可改配置；「再连一台」例外，那是在填新的一台）
+    $('roles').classList.toggle('is-locked', locked);
+    $('peerField').classList.toggle('is-locked', locked);
+    $('hotkeyField').classList.toggle('is-locked', locked);
+    peer.disabled = locked;
+    $('editHotkey').disabled = locked;
     Array.prototype.forEach.call(document.querySelectorAll('.role__input'), function (el) {
-      el.disabled = cfg.locked;
+      el.disabled = locked;
     });
+
+    // 座位提示（跟着快捷键设置走，不写死 Ctrl+Alt+0）
+    $('seatHintText').textContent = seatText(0);
 
     // 阶段
     stagesEl.hidden = !cfg.steps;
@@ -1105,6 +1432,9 @@ body {
       chip.disabled = state.name !== 'starting';
       chip.setAttribute('aria-pressed', String(state.name === 'starting' && Number(chip.dataset.stage) === state.stage));
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-seats]'), function (c) {
+      c.setAttribute('aria-pressed', String(Number(c.dataset.seats) === state.devices.length));
+    });
   }
 
   /* ---------------- 状态流转 ---------------- */
@@ -1117,6 +1447,25 @@ body {
     clearStageTimer();
     state.name = name;
     state.stage = 1;
+    state.adding = false;
+
+    if (name === 'connected') {
+      if (!state.devices.length) { state.devices = seedDevices(2); }
+      state.devices.forEach(function (d) { d.online = true; });
+      state.focus = 1;
+      peer.value = state.devices[0].ip;
+    } else if (name === 'offline') {
+      /* 评审切到离线态：最后那台掉线，表单里换成它的地址，点重新连接才对得上 */
+      if (!state.devices.length) { state.devices = seedDevices(2); }
+      state.devices.forEach(function (d) { d.online = true; });
+      var last = state.devices[state.devices.length - 1];
+      last.online = false;
+      state.focus = 0;
+      peer.value = last.ip;
+    } else if (name === 'idle') {
+      state.devices = [];
+      state.focus = 0;
+    }
     render();
   }
 
@@ -1129,11 +1478,40 @@ body {
         render();
         scheduleNext();
       } else {
-        state.name = 'connected';
-        state.stage = 1;
-        render();
+        finishConnect();
       }
     }, 1600);
+  }
+
+  /* 四阶段走完后落地：新增一台 / 首次连上 / 把掉线的那台拉回来 */
+  function finishConnect() {
+    state.name = 'connected';
+    state.stage = 1;
+
+    if (state.adding) {
+      var v = peer.value.trim();
+      var n = state.devices.length + 1;
+      state.devices.push({ n: n, name: nameForIp(v), ip: v, online: true });
+      state.adding = false;
+      state.focus = n;
+      showToast('已连上第 ' + n + ' 台，键鼠已经切过去了。');
+    } else if (!state.devices.length) {
+      var v0 = peer.value.trim() || '另一台';
+      state.devices = [{ n: 1, name: nameForIp(v0), ip: v0, online: true }];
+      state.focus = 1;
+    } else {
+      var v1 = peer.value.trim();
+      state.devices.forEach(function (d) {
+        if (state.reconnectTarget && d.n === state.reconnectTarget) {
+          d.online = true;
+          /* 离线时允许改地址，重连成功就按新地址记下来 */
+          if (v1) { d.ip = v1; d.name = nameForIp(v1); }
+        }
+      });
+      state.reconnectTarget = null;
+      showToast('重新连上了。');
+    }
+    render();
   }
 
   function startFlow() {
@@ -1202,11 +1580,23 @@ body {
   });
 
   /* ---------------- 按钮 ---------------- */
+  function firstOffline() {
+    for (var i = 0; i < state.devices.length; i++) {
+      if (!state.devices[i].online) { return state.devices[i]; }
+    }
+    return null;
+  }
+
   $('btnPrimary').addEventListener('click', function () {
+    if (state.adding) { attemptStart(); return; }
     switch (state.name) {
       case 'idle':
       case 'failed':
+        attemptStart();
+        break;
       case 'offline':
+        var off = firstOffline();
+        if (off) { state.reconnectTarget = off.n; }
         attemptStart();
         break;
       case 'connected':
@@ -1218,6 +1608,14 @@ body {
   });
 
   $('btnSecondary').addEventListener('click', function () {
+    if (state.adding) {
+      state.adding = false;
+      clearError();
+      if (SEEDS.length) { peer.value = SEEDS[0].ip; }
+      render();
+      showToast('没有添加。');
+      return;
+    }
     switch (state.name) {
       case 'starting':
         goto('idle');
@@ -1231,6 +1629,20 @@ body {
       default:
         break;
     }
+  });
+
+  $('addMore').addEventListener('click', function () {
+    if (state.devices.length >= MAX_DEVICES) {
+      showToast('最多 3 台，先停掉一台再加。');
+      return;
+    }
+    state.adding = true;
+    var seed = SEEDS[state.devices.length];
+    if (seed) { peer.value = seed.ip; }
+    clearError();
+    render();
+    peer.focus();
+    announce('填另一台电脑的地址，然后点「连接」');
   });
 
   /* ---------------- 角色 ---------------- */
@@ -1351,6 +1763,19 @@ body {
     });
   });
 
+  /* ---------------- 评审：模拟台数 ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-seats]'), function (c) {
+    c.addEventListener('click', function () {
+      state.name = 'connected';
+      state.stage = 1;
+      state.adding = false;
+      state.devices = seedDevices(Number(c.dataset.seats));
+      state.focus = 1;
+      render();
+      announce('列表里有 ' + state.devices.length + ' 台被控');
+    });
+  });
+
   /* ---------------- 键盘 ---------------- */
   var ORDER = ['idle', 'starting', 'connected', 'failed', 'offline'];
   document.addEventListener('keydown', function (e) {
@@ -1377,6 +1802,29 @@ body {
     state.name = qState;
     var qStage = Number(params.get('stage'));
     if (qStage >= 1 && qStage <= 4) { state.stage = qStage; }
+  }
+
+  /* 评审用：?devices=1|2|3 决定列表里有几台；连过东西的状态才有列表 */
+  function seedDevices(count) {
+    var out = [];
+    for (var i = 0; i < count && i < MAX_DEVICES; i++) {
+      var s = SEEDS[i] || { name: '第 ' + (i + 1) + ' 台电脑', ip: '192.168.1.' + (50 + i) };
+      out.push({ n: i + 1, name: s.name, ip: s.ip, online: true });
+    }
+    return out;
+  }
+  if (state.name === 'connected' || state.name === 'offline') {
+    var qSeats = Number(params.get('devices'));
+    var count = (qSeats >= 1 && qSeats <= MAX_DEVICES) ? qSeats : 2;
+    state.devices = seedDevices(count);
+    if (state.name === 'offline') {
+      var lastOff = state.devices[state.devices.length - 1];
+      lastOff.online = false;
+      state.focus = 0;
+      peer.value = lastOff.ip;
+    } else {
+      state.focus = 1;
+    }
   }
   if (params.get('role') === 'controlled') {
     state.role = 'controlled';

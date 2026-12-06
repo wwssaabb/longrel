@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img" aria-labelledby="trayTitle">
+  <title id="trayTitle">Longrel 托盘图标：两块错位叠放的屏幕，表示用一套键鼠连两台电脑</title>
+  <!--
+    母题：两块错位叠放的屏幕（后屏在右上、前屏在左下），app.svg / window.svg 用同一套几何。
+    16×16 单色：只用 currentColor，笔画 1.5px（不小于 1.5），不靠颜色区分部件，
+    深色任务栏、浅色任务栏都直接跟随系统主题不用换文件。
+    放大档里前屏内的鼠标指针在这个尺寸会糊成噪点，故托盘档只保留两块屏。
+  -->
+  <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+    <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5"/>
+    <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5"/>
+  </g>
+</svg>

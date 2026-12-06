@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="appTitle">
+  <title id="appTitle">Longrel 应用图标：两块屏幕共用一套键鼠，鼠标指针停在当前被控制的那台上</title>
+  <!--
+    母题同 tray.svg：两块错位叠放的屏幕；放大后补两点细节
+      1) 前屏用不透明填充盖住后屏，形成真正的「一前一后」而不是线条交叉
+      2) 前屏里放一枚鼠标指针，表示控制权在哪一台
+    颜色只取 tokens.css 已有变量：
+      主色 #0f6cbd（primary）、浅底 #ebf3fa（primary-tint）、白 #ffffff（surface）
+    无渐变、无阴影、无字。
+  -->
+  <rect x="22" y="6" width="36" height="30" rx="6"
+        fill="#ebf3fa" stroke="#0f6cbd" stroke-width="3"/>
+  <rect x="6" y="22" width="36" height="30" rx="6"
+        fill="#ffffff" stroke="#0f6cbd" stroke-width="3"/>
+  <path d="M0 0 L0 11.5 L3.05 8.85 L4.95 12.65 L6.95 11.7 L5.05 7.95 L9.3 7.75 Z"
+        transform="translate(18.4 29.2) scale(1.26)" fill="#0f6cbd"/>
+</svg>

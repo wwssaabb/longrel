@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Longrel · 设置 v0.5</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+/* ==========================================================================
+   设置 · 常规页（开关与导航在 components.css）
+   ========================================================================== */
+.win--set { height: 656px; display: flex; flex-direction: column; }
+.win--set .win__body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  /* 底部操作栏比内容多留 8：按钮不贴窗底 */
+  padding-bottom: calc(var(--space-24) + var(--space-8));
+}
+
+.bar .themebtn { margin-left: auto; }
+
+.setgroup { margin: 0 0 var(--space-12); }
+.setgroup__title {
+  margin: 0 0 var(--space-8);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-tertiary);
+}
+.setcard {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  overflow: hidden;
+}
+.setrow {
+  display: flex; align-items: center; gap: var(--space-16);
+  padding: var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.setrow:first-child { border-top: 0; }
+.setrow__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.setrow__title {
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-medium);
+}
+.setrow__desc {
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.setrow__value { flex: none; display: flex; align-items: center; gap: var(--space-8); }
+.setrow__mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+
+.setnote {
+  display: flex; align-items: flex-start; gap: var(--space-8);
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.setnote svg { flex: none; margin-top: 1px; color: var(--color-text-tertiary); }
+
+.setfoot {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin-top: auto; padding-top: var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.setfoot__note { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.setfoot__right { margin-left: auto; display: flex; gap: var(--space-8); }
+</style>
+</head>
+<body>
+
+<!-- ====================== 图标 ====================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-glyph" viewBox="0 0 16 16">
+      <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5"
+            fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5"
+            fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 14 14">
+      <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+      <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="7" cy="4.1" r=".8" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-min" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"></path></symbol>
+    <symbol id="i-close" viewBox="0 0 10 10"><path d="M2.4 2.4l5.2 5.2M7.6 2.4L2.4 7.6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"></path></symbol>
+    <symbol id="i-moon" viewBox="0 0 14 14">
+      <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ====================== 评审工具条 ====================== -->
+<header class="bar">
+  <div class="bar__id">
+    <span class="bar__title">Longrel · 设置</span>
+    <span class="bar__meta">v0.6 · 480 × 656 · 常规</span>
+  </div>
+  <span class="bar__hint">开关立即生效，没有「保存」 · T 切深浅</span>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">
+    <svg width="14" height="14" aria-hidden="true"><use href="#i-moon"></use></svg>
+    <span>深色</span>
+  </button>
+</header>
+
+<main class="wrap">
+  <div class="grid">
+
+    <!-- ====================== 设置窗口 · 常规 ====================== -->
+    <div class="win win--set" id="win" role="region" aria-label="Longrel 设置">
+      <div class="win__bar">
+        <svg class="win__glyph" width="16" height="16" aria-hidden="true"><use href="#i-glyph"></use></svg>
+        <span class="win__name">Longrel · 设置</span>
+        <div class="win__caps">
+          <button class="capbtn" type="button" aria-label="最小化"><svg width="10" height="10" aria-hidden="true"><use href="#i-min"></use></svg></button>
+          <button class="capbtn capbtn--close" type="button" id="capClose" aria-label="关闭"><svg width="10" height="10" aria-hidden="true"><use href="#i-close"></use></svg></button>
+        </div>
+      </div>
+
+      <div class="win__body">
+        <h1 class="win__head">设置</h1>
+        <p class="win__sub">只放会影响日常使用的那几项。改完立刻生效。</p>
+
+        <nav class="setnav" aria-label="设置分类">
+          <a class="setnav__item" href="settings.html" aria-current="page">常规</a>
+          <a class="setnav__item" href="hotkey-settings.html">快捷键</a>
+        </nav>
+
+        <section class="setgroup" aria-labelledby="grpThis">
+          <h2 class="setgroup__title" id="grpThis">这台电脑</h2>
+          <div class="setcard">
+            <div class="setrow">
+              <div class="setrow__main">
+                <span class="setrow__title" id="ipTitle">本机地址</span>
+                <span class="setrow__desc">对方连你时填这一串。换了网络它可能会变。</span>
+              </div>
+              <div class="setrow__value">
+                <span class="setrow__mono" id="localIp">192.168.1.10</span>
+                <button class="linkbtn" type="button" id="copyIp" aria-describedby="ipTitle">复制</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="setgroup" aria-labelledby="grpStart">
+          <h2 class="setgroup__title" id="grpStart">启动</h2>
+          <div class="setcard">
+            <div class="setrow">
+              <div class="setrow__main">
+                <span class="setrow__title" id="autoStartTitle">开机时自动启动</span>
+                <span class="setrow__desc">开机后不用手动打开，热键随时能切。</span>
+              </div>
+              <label class="switch">
+                <input class="switch__input" type="checkbox" role="switch"
+                       id="autoStart" aria-labelledby="autoStartTitle" checked>
+                <span class="switch__track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="setrow">
+              <div class="setrow__main">
+                <span class="setrow__title" id="minStartTitle">启动后直接收进托盘</span>
+                <span class="setrow__desc">不占任务栏；要用时点托盘图标或按热键。</span>
+              </div>
+              <label class="switch">
+                <input class="switch__input" type="checkbox" role="switch"
+                       id="minStart" aria-labelledby="minStartTitle" checked>
+                <span class="switch__track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section class="setgroup" aria-labelledby="grpMap">
+          <h2 class="setgroup__title" id="grpMap">应用映射</h2>
+          <div class="setcard">
+            <div class="setrow">
+              <div class="setrow__main">
+                <span class="setrow__title" id="askTitle">取消挂载前先确认</span>
+                <span class="setrow__desc">关掉后，点「已挂载」会直接收起，不再问一句。想改回来还在这里。</span>
+              </div>
+              <label class="switch">
+                <input class="switch__input" type="checkbox" role="switch"
+                       id="askUnmount" aria-labelledby="askTitle" aria-describedby="askHint" checked>
+                <span class="switch__track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+          <p class="setnote" id="askHint">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+            <span>正在用的窗口被一下点掉会有点意外，所以默认是先问一句。</span>
+          </p>
+        </section>
+
+        <div class="setfoot">
+          <span class="setfoot__note">设置存在这台电脑上，不跟着账号走。</span>
+          <div class="setfoot__right">
+            <button class="btn btn--primary" type="button" id="done">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====================== 评审面板 ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">按拍板把设置<strong>拆成两页</strong>：常规（本页）与
+          <a class="linkbtn" href="hotkey-settings.html">快捷键</a>，顶部一条导航互相跳转。
+          两页同尺寸 <strong>480 × 656</strong>：底部操作栏比内容多留 8px，按钮不贴窗底；切页时窗口不会突然长高。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">为什么用跳转而不是假标签</h3>
+        <ul class="notes">
+          <li>两页内容量差得远：常规是几个开关，快捷键是五行以上的可录制列表。挤进一个滚动页会互相牵制。</li>
+          <li>用真链接 + <span class="mono-xs">aria-current</span>，浏览器后退、收藏单页都能用；假标签要自己补一堆键盘语义。</li>
+          <li>当前页除了横线，文字也加粗——不靠一条颜色线单独表达位置。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">页里哪些是新加的</h3>
+        <ul class="specs">
+          <li><b>本机地址</b><span>原来只在主窗口露一次，设置里可复制</span></li>
+          <li><b>开机自启</b><span>提案：托盘类工具通常都有</span></li>
+          <li><b>启动收进托盘</b><span>提案：不占任务栏，靠热键唤起</span></li>
+          <li><b>应用映射</b><span>原有：取消挂载前先确认</span></li>
+        </ul>
+        <p class="sec__body">「启动」这两项不在你之前的需求里，是因为拆页后常规页只剩一个开关太空。不要就说，我撤掉，改成只留本机地址与应用映射。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">还没解决的一处</h3>
+        <p class="sec__body">快捷键页有未保存的改动时点「常规」，改动会直接丢。产品里应该在跳转前拦一下（问「放弃改动？」）。原型先如实暴露，不假装能存。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">怎么试</h3>
+        <ul class="notes">
+          <li>关掉「取消挂载前先确认」→ 去 <span class="mono-xs">app-panel.html</span> 点「已挂载」：直接收起。</li>
+          <li>点顶部<strong>快捷键</strong>：同一尺寸、导航横线跟着移过去。</li>
+          <li>改任意开关后刷新页面：状态还在（存本机）。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="pagefoot">
+    <span>settings · 480 × 656 · tokens.css + components.css</span>
+    <span>Longrel · UI 原型 v0.5 · 2026-12-06</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* 与 app-panel.html 同一个键：1 = 以后不再问 */
+  var NO_ASK = 'longrel.appmap.noUnmountConfirm';
+  var AUTO_START = 'longrel.autostart';
+  var MIN_START = 'longrel.startMinimized';
+  var toastTimer = null;
+
+  function flag(key) {
+    try { return localStorage.getItem(key) !== '0'; } catch (e) { return true; }
+  }
+  function setFlag(key, v) {
+    try { localStorage.setItem(key, v ? '1' : '0'); } catch (e) { /* 原型不阻断 */ }
+  }
+  function noAsk() {
+    try { return localStorage.getItem(NO_ASK) === '1'; } catch (e) { return false; }
+  }
+  function setNoAsk(v) {
+    try {
+      if (v) { localStorage.setItem(NO_ASK, '1'); }
+      else { localStorage.removeItem(NO_ASK); }
+    } catch (e) { /* 原型不阻断 */ }
+  }
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3000);
+  }
+  function announce(msg) { $('live').textContent = msg; }
+
+  /* ---------------- 开关 ---------------- */
+  function bindSwitch(id, onText, offText) {
+    var el = $(id);
+    el.addEventListener('change', function () {
+      announce(el.checked ? onText : offText);
+      toast(el.checked ? onText : offText);
+    });
+    return el;
+  }
+
+  var auto = bindSwitch('autoStart', '下次开机自动启动。', '不再自动启动，需要手动打开。');
+  var minStart = bindSwitch('minStart', '启动后直接收进托盘。', '启动后仍显示主窗口。');
+  var ask = bindSwitch('askUnmount',
+    '取消挂载前会先问一句。',
+    '不再询问了：点「已挂载」会直接收起。');
+
+  auto.checked = flag(AUTO_START);
+  minStart.checked = flag(MIN_START);
+  ask.checked = !noAsk();
+
+  auto.addEventListener('change', function () { setFlag(AUTO_START, auto.checked); });
+  minStart.addEventListener('change', function () { setFlag(MIN_START, minStart.checked); });
+  ask.addEventListener('change', function () { setNoAsk(!ask.checked); });
+
+  /* ---------------- 复制本机地址 ---------------- */
+  $('copyIp').addEventListener('click', function () {
+    var text = $('localIp').textContent.trim();
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) { /* 忽略 */ }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast('地址已复制：' + text);
+        announce('本机地址已复制');
+      }, function () {
+        fallback();
+        toast('地址已复制：' + text);
+        announce('本机地址已复制');
+      });
+    } else {
+      fallback();
+      toast('地址已复制：' + text);
+      announce('本机地址已复制');
+    }
+  });
+
+  /* ---------------- 完成 / 关闭 ---------------- */
+  $('done').addEventListener('click', function () {
+    toast('原型：这里会关掉设置窗口。');
+    announce('关闭设置');
+  });
+  $('capClose').addEventListener('click', function () {
+    toast('原型：关闭按钮会关掉设置窗口。');
+    announce('关闭设置');
+  });
+
+  /* ---------------- 深浅色 ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 't' || e.key === 'T') {
+      var tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input') { return; }
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+    }
+  });
+
+  var params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') { applyTheme(true); }
+  if (params.get('ask') === 'off') { ask.checked = false; setNoAsk(true); }
+})();
+</script>
+</body>
+</html>

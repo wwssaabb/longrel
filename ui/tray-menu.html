@@ -141,8 +141,10 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
     <symbol id="i-brand" viewBox="0 0 16 16">
-      <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
-      <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+      <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5"
+            fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+      <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5"
+            fill="none" stroke="currentColor" stroke-width="1.5"></rect>
     </symbol>
     <symbol id="i-window" viewBox="0 0 16 16">
       <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.6"
@@ -207,7 +209,7 @@
 <header class="bar">
   <div class="bar__id">
     <span class="bar__title">Longrel · 托盘菜单</span>
-    <span class="bar__meta">v0.3 · 第 3 轮</span>
+    <span class="bar__meta">v0.4 · 多台</span>
   </div>
   <div class="seg" role="group" aria-label="切换连接状态">
     <button type="button" data-set-state="idle" aria-pressed="false">未启动</button>
@@ -299,7 +301,7 @@
 
       <section class="sec">
         <h3 class="sec__title">本轮交付</h3>
-        <p class="sec__body">托盘菜单静态模拟（<strong>288px 宽</strong>），下方是任务栏与托盘图标。真实系统托盘 API 后续接。</p>
+        <p class="sec__body">托盘菜单静态模拟（<strong>288px 宽</strong>）。本轮补多台文案：头部报总数、应用映射提示「共 N 台」，<strong>「打开主窗口」按拍板保留</strong>。</p>
       </section>
 
       <section class="sec">
@@ -324,9 +326,22 @@
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">待你确认</h3>
+        <h3 class="sec__title">已拍板</h3>
         <ul class="notes">
-          <li>「打开主窗口」要不要保留？（brief 原列表没有）</li>
+          <li><strong>「打开主窗口」保留</strong>：双击托盘图标不可发现，菜单里要有一条明确的路。</li>
+          <li><strong>多台时头部报总数</strong>：写成「已连接 2 台」，不假装只有一台；哪台是哪台回主窗口看。</li>
+          <li><strong>应用映射只开当前那台</strong>：菜单不展开二级列表，面板顶部有对端选择器，进去再挑。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">评审用</h3>
+        <p class="sec__body">加 <span class="mono-xs">?devices=2</span> 打开本页，看多台时的头部文案与应用映射右侧提示。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">还留着的两问</h3>
+        <ul class="notes">
           <li>「查看日志」对普通用户是否太技术？可改成「打开日志文件夹」。</li>
           <li>托盘图标单击弹菜单、双击打开主窗口，这个 Windows 惯例要不要沿用？</li>
         </ul>
@@ -360,6 +375,7 @@
 
   var IP = '192.168.1.20';
   var mounted = 1;
+  var devices = 1;
 
   var state = { name: 'connected', timer: null };
   var toastTimer = null;
@@ -421,7 +437,10 @@
 
     desk.dataset.tone = cfg.tone;
     menu.dataset.tone = cfg.tone;
-    menuStatus.textContent = cfg.status;
+    /* 多台时头部报总数，不假装只有一台；每台的细节在主窗口和应用映射里 */
+    menuStatus.textContent = (state.name === 'connected' && devices > 1)
+      ? '已连接 ' + devices + ' 台'
+      : cfg.status;
 
     // 第一项：启动 / 停止 / 重新连接（每次重建，保证图标与文案同步）
     toggleBtn.textContent = '';
@@ -449,7 +468,13 @@
     // 应用映射：只有连上才能用
     var canApps = state.name === 'connected';
     appsBtn.setAttribute('aria-disabled', String(!canApps));
-    appsHint.textContent = canApps && mounted ? '已挂载 ' + mounted + ' 个' : panelHint();
+    if (canApps && mounted) {
+      appsHint.textContent = '已挂载 ' + mounted + ' 个';
+    } else if (canApps && devices > 1) {
+      appsHint.textContent = '共 ' + devices + ' 台';
+    } else {
+      appsHint.textContent = panelHint();
+    }
 
     // 打开主窗口时带上同一状态
     $('openMain').setAttribute('href',
@@ -522,7 +547,7 @@
       toast('连上另一台之后，才能打开应用映射。');
       return;
     }
-    location.href = 'app-panel.html?state=data';
+    location.href = 'app-panel.html?state=data&devices=' + devices;
   });
 
   menu.addEventListener('click', function (e) {
@@ -531,7 +556,7 @@
     var act = item.dataset.act;
     if (act === 'settings') {
       closeMenu(true);
-      toast('原型：设置页在后续轮次交付。');
+      location.href = 'settings.html';
     } else if (act === 'logs') {
       closeMenu(true);
       toast('原型：会在资源管理器里打开日志文件夹。');
@@ -601,6 +626,8 @@
   /* ---------------- 初始化 ---------------- */
   var params = new URLSearchParams(location.search);
   if (params.get('theme') === 'dark') { applyTheme(true); }
+  var qDevs = Number(params.get('devices'));
+  if (qDevs >= 1 && qDevs <= 2) { devices = qDevs; } /* 第一版最多 2 台被控 */
   if (params.get('state') === 'idle' || params.get('state') === 'offline') {
     state.name = params.get('state');
   }

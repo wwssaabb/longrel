@@ -3,34 +3,133 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Longrel · 应用映射面板原型 v0.2</title>
+<title>Longrel · 应用映射面板 v0.4</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <style>
 /* ==========================================================================
    应用映射面板 · 页面专属样式
    ========================================================================== */
-.win--apps { height: 620px; display: flex; flex-direction: column; }
+.win--apps { height: 640px; display: flex; flex-direction: column; }
 .win--apps .win__body {
   flex: 1; min-height: 0;
   display: flex; flex-direction: column;
 }
 
-/* 顶部连接状态：一个小圆点 + 文字（文字才是主要信息） */
-.linkbar {
+/* 顶部对端选择：名字、编号、地址都在这一行，取代原来的连接条 */
+.devbar {
+  position: relative;
   display: flex; align-items: center; gap: var(--space-8);
   margin: 0 0 var(--space-12);
+}
+.devbar__label {
+  flex: none;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+}
+.devbar__state {
+  flex: none;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.devbar__state[data-tone="warning"] { color: var(--color-warning); }
+
+.devpick { position: relative; flex: 1; min-width: 0; }
+.devpick__btn {
+  display: flex; align-items: center; gap: var(--space-8);
+  width: 100%; height: var(--control-height); padding: 0 var(--space-8);
+  font-family: inherit; font-size: var(--text-13); line-height: var(--leading-13);
+  color: var(--color-text); text-align: left;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.devpick__btn:hover { border-color: var(--color-border-hover); }
+.devpick__btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 0; }
+.devpick__btn[aria-expanded="true"] { border-color: var(--color-primary); }
+.devpick__badge {
+  flex: none; width: 20px; height: 20px;
+  display: grid; place-items: center;
+  font-family: var(--font-mono); font-size: var(--text-12); line-height: 1;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-6);
+}
+.devpick__name {
+  flex: none; max-width: 96px;
+  font-weight: var(--weight-medium);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.devpick__ip {
+  margin-left: auto;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.devpick__caret { flex: none; color: var(--color-text-tertiary); }
+
+/* 展开的对端列表 */
+.devmenu {
+  position: absolute; left: 0; right: 0; top: calc(100% + var(--space-4));
+  min-width: 100%;
+  z-index: 20;
+  margin: 0; padding: var(--space-4); list-style: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-8);
+}
+.devopt {
+  display: flex; align-items: center; gap: var(--space-8);
+  width: 100%; padding: var(--space-8);
+  font-family: inherit; text-align: left;
+  background: transparent; border: 0; border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.devopt:hover { background: var(--color-surface-hover); }
+.devopt:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.devopt[aria-checked="true"] { background: var(--color-primary-tint); }
+.devopt[aria-checked="true"] .devpick__badge {
+  color: var(--color-primary);
+  background: var(--color-surface);
+  border-color: var(--color-primary);
+}
+.devopt__name {
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.devopt__ip {
+  margin-left: auto;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.devopt__state {
+  flex: none; padding-left: var(--space-8); text-align: right;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.devopt__state[data-tone="warning"] { color: var(--color-warning); }
+
+/* 挂载在别的电脑上：一条可切回去的提示 */
+.mountbar {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  padding: var(--space-8) var(--space-12);
+  background: var(--color-primary-tint);
+  border: 1px solid var(--color-primary-tint-strong);
+  border-radius: var(--radius-8);
   font-size: var(--text-12); line-height: var(--leading-12);
   color: var(--color-text-secondary);
 }
-.linkbar__dot {
-  width: 8px; height: 8px; flex: none; border-radius: 50%;
-  background: var(--color-neutral);
-}
-.linkbar[data-tone="success"] .linkbar__dot { background: var(--color-success); }
-.linkbar[data-tone="info"]    .linkbar__dot { background: var(--color-primary); }
-.linkbar[data-tone="warning"] .linkbar__dot { background: var(--color-warning); }
-.linkbar__role { margin-left: auto; color: var(--color-text-tertiary); }
+.mountbar svg { flex: none; color: var(--color-primary); }
+.mountbar__text { flex: 1; min-width: 0; }
+.mountbar__text b { color: var(--color-text); font-weight: var(--weight-medium); }
+.mountbar .linkbtn { flex: none; }
 
 /* 列表卡：标题行 + 说明条 + 滚动区 */
 .apps {
@@ -48,9 +147,10 @@
   border-bottom: 1px solid var(--color-border);
 }
 .apps__title {
-  margin: 0;
+  margin: 0; min-width: 0;
   font-size: var(--text-13); line-height: var(--leading-13);
   font-weight: var(--weight-semibold);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .apps__meta {
   margin-left: auto; padding-left: var(--space-8);
@@ -177,11 +277,6 @@
 <!-- ====================== 图标 ====================== -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
-    <symbol id="st-connected" viewBox="0 0 16 16">
-      <circle cx="8" cy="8" r="7" fill="currentColor"></circle>
-      <path class="mark" d="M4.6 8.3 6.9 10.5 11.4 5.9" fill="none"
-            stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
-    </symbol>
     <symbol id="i-info" viewBox="0 0 14 14">
       <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
       <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
@@ -190,6 +285,10 @@
     <symbol id="i-check" viewBox="0 0 12 12">
       <path d="M2.2 6.3 4.8 8.8 9.8 3.3" fill="none" stroke="currentColor"
             stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-caret" viewBox="0 0 10 10">
+      <path d="M2.4 4 5 6.6 7.6 4" fill="none" stroke="currentColor"
+            stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
     </symbol>
     <symbol id="i-browser" viewBox="0 0 16 16">
       <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
@@ -224,6 +323,11 @@
             fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
       <path d="M10.2 2.6 12 4.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
     </symbol>
+    <symbol id="i-media" viewBox="0 0 16 16">
+      <rect x="2" y="3" width="12" height="10" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.2"></rect>
+      <path d="M6.6 5.9 10 8l-3.4 2.1z" fill="currentColor"></path>
+    </symbol>
     <symbol id="i-window" viewBox="0 0 32 32">
       <rect x="3" y="5.5" width="26" height="21" rx="3"
             fill="none" stroke="currentColor" stroke-width="1.8"></rect>
@@ -247,7 +351,7 @@
 <header class="bar">
   <div class="bar__id">
     <span class="bar__title">Longrel · 应用映射</span>
-    <span class="bar__meta">v0.3 · 第 3 轮</span>
+    <span class="bar__meta">v0.4 · 多对端</span>
   </div>
   <div class="seg" role="group" aria-label="切换面板状态">
     <button type="button" data-set-state="loading" aria-pressed="false">加载中</button>
@@ -270,8 +374,8 @@
 
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
-          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+          <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+          <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
         </svg>
         <span class="win__name">应用映射</span>
         <div class="win__caps">
@@ -287,15 +391,33 @@
         <h1 class="win__head">应用映射</h1>
         <p class="win__sub">把另一台电脑上开着的窗口，放到这台电脑上用。</p>
 
-        <div class="linkbar" id="linkbar" data-tone="success">
-          <span class="linkbar__dot" aria-hidden="true"></span>
-          <span id="linkText">已连接 <span class="mono">192.168.1.20</span></span>
-          <span class="linkbar__role" id="linkRole">控制端</span>
+        <!-- 对端选择：多台时按这台取窗口列表 -->
+        <div class="devbar">
+          <span class="devbar__label" id="devLabel">对端</span>
+          <div class="devpick">
+            <button class="devpick__btn" type="button" id="devBtn"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="devMenu"
+                    aria-labelledby="devLabel devName">
+              <span class="devpick__badge" id="devBadge">1</span>
+              <span class="devpick__name" id="devName">办公台式</span>
+              <span class="devpick__ip mono" id="devIp">192.168.1.20</span>
+              <svg class="devpick__caret" width="10" height="10" aria-hidden="true"><use href="#i-caret"></use></svg>
+            </button>
+          </div>
+          <span class="devbar__state" id="devState">已连接</span>
+          <div class="devmenu" id="devMenu" role="menu" hidden aria-label="选择对端"></div>
+        </div>
+
+        <!-- 窗口挂在别的电脑上时，给一条切回去的路 -->
+        <div class="mountbar" id="mountBar" hidden>
+          <svg width="12" height="12" aria-hidden="true"><use href="#i-check"></use></svg>
+          <span class="mountbar__text" id="mountText"></span>
+          <button class="linkbtn" type="button" id="mountGo">切过去</button>
         </div>
 
         <section class="apps" aria-labelledby="appsTitle">
           <div class="apps__head">
-            <h2 class="apps__title" id="appsTitle">另一台电脑上的窗口</h2>
+            <h2 class="apps__title" id="appsTitle">办公台式上的窗口</h2>
             <span class="apps__meta" id="appsMeta">6 个</span>
             <button class="linkbtn apps__refresh" type="button" id="refresh">刷新</button>
           </div>
@@ -345,8 +467,8 @@
           <!-- 空列表 -->
           <div class="statebox" id="emptyBox" hidden>
             <svg class="statebox__ico" width="32" height="32" aria-hidden="true"><use href="#i-window"></use></svg>
-            <h2 class="statebox__title">另一台电脑上没有可映射的窗口</h2>
-            <p class="statebox__text">先在另一台电脑上打开要用的应用，再回来刷新。</p>
+            <h2 class="statebox__title">这台电脑上没有可映射的窗口</h2>
+            <p class="statebox__text">先在「客厅小主机」上打开要用的应用，再回来刷新。</p>
             <div class="statebox__actions">
               <button class="btn btn--secondary" type="button" id="refreshEmpty">刷新列表</button>
             </div>
@@ -356,8 +478,8 @@
           <!-- 对端离线 -->
           <div class="statebox" id="offlineBox" hidden>
             <svg class="statebox__ico statebox__ico--warn" width="32" height="32" aria-hidden="true"><use href="#i-alert"></use></svg>
-            <h2 class="statebox__title">联系不上 192.168.1.20</h2>
-            <p class="statebox__text">另一台可能关机、休眠了，或者网络断了。</p>
+            <h2 class="statebox__title" id="offTitle">联系不上「办公台式」</h2>
+            <p class="statebox__text" id="offText">192.168.1.20 · 另一台可能关机、休眠了，或者网络断了。</p>
             <div class="statebox__actions">
               <button class="btn btn--primary" type="button" id="reconnect">重新连接</button>
               <button class="btn btn--secondary" type="button" id="later">稍后再试</button>
@@ -366,7 +488,7 @@
           </div>
         </section>
 
-        <p class="win__foot">列表由另一台电脑筛选：只显示可见的、非系统的窗口。</p>
+        <p class="win__foot" id="footNote">这台是控制端 · 列表由对端筛选，只显示可见的、非系统窗口。</p>
       </div>
 
       <!-- 取消挂载确认（窗口内模态） -->
@@ -397,64 +519,66 @@
 
       <section class="sec">
         <h3 class="sec__title">本轮交付</h3>
-        <p class="sec__body">应用映射面板 4 态。窗口固定 <strong>480 × 620</strong>，列表区独立滚动。
-          入口：主窗口「应用映射」按钮、托盘菜单、<span class="mono-xs">Ctrl+Alt+M</span>。</p>
+        <p class="sec__body">应用映射面板接上多台：顶部多了一个<strong>对端选择器</strong>，
+          面板只显示当前这台对端的窗口。窗口加到 <strong>480 × 640</strong>（多了一行选择器，6 个窗口不再被裁）。底部是页脚说明不是按钮，留白按内容 24 走。</p>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">每行有什么</h3>
+        <h3 class="sec__title">对端怎么切</h3>
         <ul class="specs">
-          <li><b>图标</b><span>应用窗口图标位，28 × 28</span></li>
-          <li><b>标题</b><span>窗口标题，过长省略（悬停可看全）</span></li>
-          <li><b>副行</b><span>进程名 · PID</span></li>
-          <li><b>按钮</b><span>挂载 / 已挂载（两种态）</span></li>
+          <li><b>收起时</b><span>一行：编号 · 名字 · 地址 · 已连接 / 对端离线</span></li>
+          <li><b>展开后</b><span>列出所有连着的电脑，离线那台也能选（会看到离线说明）</span></li>
+          <li><b>切换时</b><span>走 0.45s 加载态，列表换成那台的窗口</span></li>
+          <li><b>键盘</b><span>↑ ↓ 移动，回车选中，Esc 收起</span></li>
         </ul>
-        <p class="sec__body">同名窗口把 PID 提到标题里：<span class="mono-xs">无标题 - Google Chrome (PID 1204)</span>，否则两个「无标题」无法区分。</p>
+        <p class="sec__body">原来的连接条删了：名字和地址都进了选择器，不再重复两行。</p>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">设计决定</h3>
-        <ul class="notes">
-          <li><strong>一次只映射一个窗口</strong>：第一版单窗口，挂载新的自动替换，并在列表上方明说，避免用户以为能同时挂多个。</li>
-          <li><strong>不画过滤开关</strong>：过滤在另一台电脑上做，界面只解释「系统窗口不显示」，不给用户一个按了没用的开关。</li>
-          <li><strong>空列表 ≠ 离线</strong>：空列表是对端正常但没窗口，给「先打开应用」；离线是联系不上，给「重新连接」。两种用户动作完全不同，不能共用一句「暂无数据」。</li>
-          <li><strong>加载用骨架屏</strong>：保持行高和按钮位置，列表出来时不跳动。</li>
-          <li><strong>已挂载写三处</strong>：按钮文字「已挂载」+ 整行浅色底 + 副行写「正在这台电脑上显示」，不靠颜色单独区分。</li>
-          <li><strong>切换要看起来快</strong>：点另一行后立刻出现「取消中 / 挂载中」，完成后才换状态，不让按钮像没反应；期间拦住重复点击。</li>
-          <li><strong>取消挂载要确认</strong>：它是可恢复的操作，但会让用户正在看的窗口突然消失，所以给一次确认，并提供「以后不再询问」。</li>
-        </ul>
+        <h3 class="sec__title">挂载状态跟着电脑走</h3>
+        <p class="sec__body">全局面板仍然<strong>一次只挂一个窗口</strong>。如果挂载的窗口在另一台电脑上，
+          列表上方会出现一条「挂在 办公台式 上 · 切过去」，点一下跳回那台，再取消挂载。
+          不这样做，用户切走之后就找不到自己挂了什么。</p>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">已按你的答复改</h3>
-        <ul class="specs">
-          <li><b>名称</b><span>定为「应用映射」，不再用「远程应用」</span></li>
-          <li><b>单窗口</b><span>接受替换，但要切换快：全程约 0.3s，且有进行中反馈</span></li>
-          <li><b>取消挂载</b><span>二次确认 + 「以后不再询问」</span></li>
-        </ul>
+        <h3 class="sec__title">一个还没解决的边界</h3>
+        <p class="sec__body">挂载中的那台电脑如果在列表里被切走、之后又断开，这个窗口的归属还留在面板里，
+          现在只靠那行提示表达。协议要支持「按会话挂载」才能彻底对上，本轮没假装能跑。</p>
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">还差一处承接</h3>
-        <p class="sec__body">「以后不再询问」现在存在本机。产品里需要一个<strong>设置 › 应用映射</strong>的开关把它改回来，否则用户勾了就再也找不到。这一步等设置页定稿再补。</p>
-        <button class="linkbtn" type="button" id="restoreAsk">恢复询问（原型用）</button>
+        <h3 class="sec__title">改回来的入口</h3>
+        <p class="sec__body">「以后不再询问」的开关在 <strong>设置 › 常规 › 应用映射</strong>。设置已拆成常规 / 快捷键两页。</p>
+        <a class="linkbtn" href="settings.html">打开设置</a>
+        <button class="linkbtn" type="button" id="restoreAsk" style="margin-left:var(--space-8)">恢复询问（本页快捷）</button>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">评审用</h3>
+        <div class="chips" id="devChips" role="group" aria-label="模拟连了几台">
+          <button class="chip" type="button" data-devs="1" aria-pressed="false">1 台</button>
+          <button class="chip" type="button" data-devs="2" aria-pressed="true">2 台</button>
+          <button class="chip" type="button" data-devs="3" aria-pressed="false">3 台</button>
+        </div>
+        <p class="sec__body">第一版上限 2 台被控；「3 台」档仅预览后续扩展，第三台是<strong>书房笔记本（离线）</strong>，选它看离线态。</p>
       </section>
 
       <section class="sec">
         <h3 class="sec__title">怎么试</h3>
         <ul class="notes">
-          <li>点列表里的<strong>挂载</strong>：先看到「挂载中 / 取消中」，约 0.3s 后完成替换。</li>
-          <li>点<strong>已挂载</strong>：弹确认框；勾「以后不再询问」后，下次直接收起。</li>
-          <li>点<strong>刷新</strong>：走一遍加载 → 回到原结果。</li>
-          <li>「对端离线」里点<strong>重新连接</strong>：模拟重连后回到列表。</li>
+          <li>点顶部的对端按钮 → 选「客厅小主机」：列表换成它的 3 个窗口。</li>
+          <li>在「客厅小主机」上挂一个，再切回「办公台式」：上方出现「挂在…上」的提示。</li>
+          <li>点提示里的<strong>切过去</strong>：回到那台，已挂载的行还在。</li>
+          <li>切到「书房笔记本」：显示联系不上，可点重新连接。</li>
         </ul>
       </section>
     </aside>
   </div>
 
   <footer class="pagefoot">
-    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
-    <span>app-panel · 480 × 620 · tokens.css + components.css · v0.3</span>
+    <span>Longrel · UI 原型 v0.4 · 2026-12-06</span>
+    <span>app-panel · 480 × 640 · tokens.css + components.css · 多对端</span>
   </footer>
 </main>
 
@@ -480,21 +604,49 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
-  var IP = '192.168.1.20';
   var ROLE = { controller: '控制端', controlled: '被控端' };
   var role = 'controller';
 
-  /* 原型数据：窗口清单由后端给，这里只演示渲染 */
-  var APPS = [
-    { id: 1, title: '无标题 - Google Chrome', proc: 'chrome.exe',          pid: 1204, icon: 'i-browser' },
-    { id: 2, title: '无标题 - Google Chrome', proc: 'chrome.exe',          pid: 2388, icon: 'i-browser' },
-    { id: 3, title: '季度总结.docx - Word',   proc: 'winword.exe',         pid: 5512, icon: 'i-doc' },
-    { id: 4, title: '未命名 - 记事本',        proc: 'notepad.exe',         pid: 8842, icon: 'i-note' },
-    { id: 5, title: '计算器',                 proc: 'calculatorapp.exe',   pid: 6610, icon: 'i-calc' },
-    { id: 6, title: '无标题 - 画图',          proc: 'mspaint.exe',         pid: 9032, icon: 'i-paint' }
+  /* 原型数据：窗口清单由后端按对端返回，这里只演示渲染。
+     第三台故意离线，用来验「选到离线那台」的路径。 */
+  var DEVS = [
+    {
+      n: 1, name: '办公台式', ip: '192.168.1.20', online: true,
+      apps: [
+        { id: 1, title: '无标题 - Google Chrome', proc: 'chrome.exe',        pid: 1204, icon: 'i-browser' },
+        { id: 2, title: '无标题 - Google Chrome', proc: 'chrome.exe',        pid: 2388, icon: 'i-browser' },
+        { id: 3, title: '季度总结.docx - Word',   proc: 'winword.exe',       pid: 5512, icon: 'i-doc' },
+        { id: 4, title: '未命名 - 记事本',        proc: 'notepad.exe',       pid: 8842, icon: 'i-note' },
+        { id: 5, title: '计算器',                 proc: 'calculatorapp.exe', pid: 6610, icon: 'i-calc' },
+        { id: 6, title: '无标题 - 画图',          proc: 'mspaint.exe',       pid: 9032, icon: 'i-paint' }
+      ]
+    },
+    {
+      n: 2, name: '客厅小主机', ip: '192.168.1.31', online: true,
+      apps: [
+        { id: 1, title: '正在播放：雨声白噪音', proc: 'musicbox.exe', pid: 4412, icon: 'i-media' },
+        { id: 2, title: '相册',                 proc: 'photos.exe',   pid: 7710, icon: 'i-paint' },
+        { id: 3, title: '无标题 - 记事本',      proc: 'notepad.exe',  pid: 8890, icon: 'i-note' }
+      ]
+    },
+    {
+      n: 3, name: '书房笔记本', ip: '192.168.1.44', online: false,
+      apps: []
+    }
   ];
 
-  var state = { name: 'data', mounted: 3, reconnecting: false, timer: null, busy: false, pending: null };
+  /* 默认挂一个，用来展示「切到别的电脑后还能找回来」 */
+  var state = {
+    target: 1,
+    visible: 2,
+    name: 'data',
+    mounted: { dev: 1, id: 3 },
+    busy: false,
+    pending: null,
+    reconnecting: false,
+    timer: null
+  };
+
   var NO_ASK = 'longrel.appmap.noUnmountConfirm';
   var lastFocus = null;
   var toastTimer = null;
@@ -507,8 +659,31 @@
   var appsNote = $('appsNote');
   var appsMeta = $('appsMeta');
   var refreshBtn = $('refresh');
-  var linkbar = $('linkbar');
-  var linkText = $('linkText');
+  var devBtn = $('devBtn');
+  var devMenu = $('devMenu');
+  var mountBar = $('mountBar');
+
+  /* ---------------- 数据 ---------------- */
+  function devs() { return DEVS.slice(0, state.visible); }
+  function devByN(n) {
+    for (var i = 0; i < DEVS.length; i++) { if (DEVS[i].n === n) { return DEVS[i]; } }
+    return null;
+  }
+  function cur() { return devByN(state.target); }
+  function curApps() { return cur().apps; }
+  function appById(dev, id) {
+    for (var i = 0; i < dev.apps.length; i++) { if (dev.apps[i].id === id) { return dev.apps[i]; } }
+    return null;
+  }
+  function naturalState(d) {
+    if (!d.online) { return 'offline'; }
+    return d.apps.length ? 'data' : 'empty';
+  }
+  function dupTitleOf(dev, a) {
+    var n = 0;
+    dev.apps.forEach(function (x) { if (x.title === a.title) { n += 1; } });
+    return n > 1 ? a.title + ' (PID ' + a.pid + ')' : a.title;
+  }
 
   /* ---------------- 小工具 ---------------- */
   function toast(msg) {
@@ -519,20 +694,99 @@
     toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
   }
   function announce(msg) { $('live').textContent = msg; }
-  function appById(id) {
-    for (var i = 0; i < APPS.length; i++) { if (APPS[i].id === id) { return APPS[i]; } }
-    return null;
+
+  /* ---------------- 对端选择器 ---------------- */
+  function buildDevMenu() {
+    devMenu.textContent = '';
+    devs().forEach(function (d) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'devopt';
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', String(d.n === state.target));
+      b.dataset.dev = String(d.n);
+
+      var badge = document.createElement('span');
+      badge.className = 'devpick__badge';
+      badge.textContent = String(d.n);
+      var name = document.createElement('span');
+      name.className = 'devopt__name';
+      name.textContent = d.name;
+      var ip = document.createElement('span');
+      ip.className = 'devopt__ip mono';
+      ip.textContent = d.ip;
+      var st = document.createElement('span');
+      st.className = 'devopt__state';
+      st.textContent = d.online ? '已连接' : '对端离线';
+      if (!d.online) { st.dataset.tone = 'warning'; }
+
+      b.appendChild(badge);
+      b.appendChild(name);
+      b.appendChild(ip);
+      b.appendChild(st);
+      b.addEventListener('click', function () { pickTarget(d.n); });
+      devMenu.appendChild(b);
+    });
   }
-  function dupTitleOf(a) {
-    var n = 0;
-    APPS.forEach(function (x) { if (x.title === a.title) { n += 1; } });
-    return n > 1 ? a.title + ' (PID ' + a.pid + ')' : a.title;
+
+  function syncDevBar() {
+    var d = cur();
+    $('devBadge').textContent = String(d.n);
+    $('devName').textContent = d.name;
+    $('devIp').textContent = d.ip;
+    var st = $('devState');
+    st.textContent = d.online ? '已连接' : '对端离线';
+    st.dataset.tone = d.online ? 'success' : 'warning';
+    $('appsTitle').textContent = d.name + '上的窗口';
+    $('offTitle').textContent = '联系不上「' + d.name + '」';
+    $('offText').textContent = d.ip + ' · 另一台可能关机、休眠了，或者网络断了。';
+    $('emptyBox').querySelector('.statebox__text').textContent =
+      '先在「' + d.name + '」上打开要用的应用，再回来刷新。';
+    $('footNote').textContent = '这台是' + ROLE[role] + ' · 列表由对端筛选，只显示可见的、非系统窗口。';
+  }
+
+  function openDevMenu() {
+    if (!devMenu.hidden) { return; }
+    devMenu.hidden = false;
+    devBtn.setAttribute('aria-expanded', 'true');
+    var sel = devMenu.querySelector('[aria-checked="true"]') || devMenu.querySelector('.devopt');
+    if (sel) { sel.focus(); }
+    announce('选择对端：' + devs().map(function (d) { return d.n + ' ' + d.name; }).join('，'));
+  }
+
+  function closeDevMenu(focusBtn) {
+    if (devMenu.hidden) { return; }
+    devMenu.hidden = true;
+    devBtn.setAttribute('aria-expanded', 'false');
+    if (focusBtn) { devBtn.focus(); }
+  }
+
+  function pickTarget(n) {
+    closeDevMenu(true);
+    if (n === state.target) { return; }
+    if (state.busy) { toast('正在挂载，等这一步走完再换。'); return; }
+
+    clearTimer();
+    cm.hidden = true;
+    state.pending = null;
+    state.target = n;
+    state.name = 'loading';
+    state.reconnecting = false;
+    render();
+
+    state.timer = setTimeout(function () {
+      buildList();
+      state.name = naturalState(cur());
+      render();
+      toast('现在看的是「' + cur().name + '」。');
+      announce('已切到 ' + cur().name + '，' + (cur().online ? cur().apps.length + ' 个窗口' : '对端离线'));
+    }, 450);
   }
 
   /* ---------------- 列表 ---------------- */
   function buildList() {
     list.textContent = '';
-    APPS.forEach(function (a) {
+    curApps().forEach(function (a) {
       var li = document.createElement('li');
       li.className = 'approw';
       li.dataset.id = String(a.id);
@@ -552,8 +806,8 @@
       main.className = 'approw__main';
       var title = document.createElement('span');
       title.className = 'approw__title';
-      title.textContent = dupTitleOf(a);
-      title.title = dupTitleOf(a);
+      title.textContent = dupTitleOf(cur(), a);
+      title.title = dupTitleOf(cur(), a);
       var meta = document.createElement('span');
       meta.className = 'approw__meta';
       meta.textContent = a.proc;
@@ -575,11 +829,16 @@
     syncMounted();
   }
 
+  function mountedHere() {
+    return !!state.mounted && state.mounted.dev === state.target;
+  }
+
   function syncMounted() {
+    var dev = cur();
     Array.prototype.forEach.call(list.children, function (li) {
       var id = Number(li.dataset.id);
-      var a = appById(id);
-      var on = state.mounted === id;
+      var a = appById(dev, id);
+      var on = mountedHere() && state.mounted.id === id;
       var btn = li.querySelector('.approw__act');
       var meta = li.querySelector('.approw__meta');
 
@@ -587,7 +846,7 @@
       btn.className = 'btn btn--sm approw__act ' + (on ? 'btn--toggle-on' : 'btn--secondary');
       btn.removeAttribute('aria-disabled');
       btn.setAttribute('aria-pressed', String(on));
-      btn.setAttribute('aria-label', (on ? '取消挂载：' : '挂载：') + dupTitleOf(a));
+      btn.setAttribute('aria-label', (on ? '取消挂载：' : '挂载：') + dupTitleOf(dev, a));
       btn.title = on ? '点击取消挂载' : '';
 
       btn.textContent = '';
@@ -608,10 +867,26 @@
       meta.textContent = on ? '正在这台电脑上显示' : a.proc;
     });
 
-    var on = state.mounted ? appById(state.mounted) : null;
-    $('appsMeta').textContent = (state.name === 'data' || state.name === 'empty' || state.name === 'offline')
-      ? APPS.length + ' 个' + (on ? ' · 已挂载 1 个' : '')
-      : '';
+    var onHere = mountedHere() ? appById(dev, state.mounted.id) : null;
+    if (state.name === 'empty') {
+      appsMeta.textContent = '0 个';
+    } else if (state.name === 'offline') {
+      appsMeta.textContent = '';
+    } else if (state.name === 'data') {
+      appsMeta.textContent = dev.apps.length + ' 个' + (onHere ? ' · 已挂载 1 个' : '');
+    }
+  }
+
+  function syncMountBar() {
+    if (!state.mounted || state.mounted.dev === state.target) {
+      mountBar.hidden = true;
+      return;
+    }
+    var d = devByN(state.mounted.dev);
+    var a = d ? appById(d, state.mounted.id) : null;
+    if (!d || !a) { mountBar.hidden = true; return; }
+    $('mountText').innerHTML = '「' + dupTitleOf(d, a) + '」挂在 <b>' + d.name + '</b> 上';
+    mountBar.hidden = false;
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -619,24 +894,10 @@
     var name = state.name;
     win.dataset.state = name;
 
-    // 工具条
     Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
       b.setAttribute('aria-pressed', String(b.dataset.setState === name));
     });
 
-    // 连接条
-    if (name === 'offline') {
-      linkbar.dataset.tone = 'warning';
-      linkText.textContent = '未连接 ' + IP;
-    } else if (name === 'loading' && state.reconnecting) {
-      linkbar.dataset.tone = 'info';
-      linkText.textContent = '正在重新连接 ' + IP;
-    } else {
-      linkbar.dataset.tone = 'success';
-      linkText.innerHTML = '已连接 <span class="mono">' + IP + '</span>';
-    }
-
-    // 列表区
     document.querySelector('.apps').setAttribute('aria-busy', String(name === 'loading'));
     skeleton.hidden = name !== 'loading';
     list.hidden = name !== 'data';
@@ -644,7 +905,9 @@
     offlineBox.hidden = name !== 'offline';
     appsNote.hidden = name !== 'data';
 
-    // 列表头
+    syncDevBar();
+    syncMountBar();
+
     if (name === 'loading') {
       appsMeta.textContent = '';
       var sp = document.createElement('span');
@@ -659,17 +922,17 @@
         appsMeta.textContent = '0 个';
       } else if (name === 'offline') {
         appsMeta.textContent = '';
-      } else {
+      } else if (name === 'data') {
         syncMounted();
       }
     }
 
     if (name === 'data') {
-      announce('找到 ' + APPS.length + ' 个可映射的窗口');
+      announce('找到 ' + curApps().length + ' 个可映射的窗口');
     } else if (name === 'empty') {
-      announce('另一台电脑上没有可映射的窗口');
+      announce('这台电脑上没有可映射的窗口');
     } else if (name === 'offline') {
-      announce('联系不上 ' + IP);
+      announce('联系不上 ' + cur().name);
     } else if (name === 'loading') {
       announce(state.reconnecting ? '正在重新连接' : '正在读取窗口列表');
     }
@@ -694,23 +957,33 @@
   function refresh() {
     if (state.name === 'loading') { return; }
     var wasEmpty = state.name === 'empty';
+    var sameTarget = state.target;
     state.name = 'loading';
     state.reconnecting = false;
     render();
     state.timer = setTimeout(function () {
-      state.name = wasEmpty ? 'empty' : 'data';
+      if (state.target !== sameTarget) { return; }
+      state.name = wasEmpty ? 'empty' : naturalState(cur());
       render();
-      toast(wasEmpty ? '还是没有可映射的窗口。先在另一台电脑上打开应用。' : '列表已更新。');
+      toast(wasEmpty ? '还是没有可映射的窗口。先在「' + cur().name + '」上打开应用。' : '列表已更新。');
     }, 1100);
   }
 
   function reconnect() {
+    if (state.name === 'loading') { return; }
+    var dev = cur();
     state.name = 'loading';
     state.reconnecting = true;
     render();
     state.timer = setTimeout(function () {
+      dev.online = true;
+      if (!dev.apps.length) {
+        dev.apps = [{ id: 1, title: '无标题 - 记事本', proc: 'notepad.exe', pid: 5120, icon: 'i-note' }];
+      }
+      buildDevMenu();
+      buildList();
       state.reconnecting = false;
-      state.name = 'data';
+      state.name = naturalState(dev);
       render();
       toast('重新连上了。');
     }, 1500);
@@ -721,7 +994,6 @@
     return list.querySelector('.approw[data-id="' + id + '"]');
   };
 
-  /* 处理中只改这一行的按钮，不动整表，避免行位置跳动 */
   function setBusy(id, text) {
     var li = rowOf(id);
     if (!li) { return; }
@@ -747,34 +1019,40 @@
 
   function mount(id) {
     if (state.busy) { return; }
-    var a = appById(id);
+    var dev = cur();
+    var a = appById(dev, id);
     var prev = state.mounted;
+    var wasHere = prev && prev.dev === state.target;
     state.busy = true;
 
-    if (prev) { setBusy(prev, '取消中'); }
+    if (wasHere) { setBusy(prev.id, '取消中'); }
     setBusy(id, '挂载中');
-    announce(prev ? '正在把「' + dupTitleOf(a) + '」换过来' : '正在挂载「' + dupTitleOf(a) + '」');
+    announce(prev ? '正在把「' + dupTitleOf(dev, a) + '」换过来' : '正在挂载「' + dupTitleOf(dev, a) + '」');
 
     setTimeout(function () {
       state.busy = false;
-      state.mounted = id;
+      state.mounted = { dev: state.target, id: id };
       syncMounted();
+      syncMountBar();
+      var where = dev.name;
       toast(prev
-        ? '已换成「' + dupTitleOf(a) + '」。一次只映射一个窗口。'
-        : '已挂载「' + dupTitleOf(a) + '」。它现在出现在这台电脑上。');
+        ? '已换成「' + dupTitleOf(dev, a) + '」（' + where + '上的）。一次只映射一个窗口。'
+        : '已挂载「' + dupTitleOf(dev, a) + '」。它现在出现在这台电脑上。');
     }, 320);
   }
 
   function unmountNow(id) {
     if (state.busy) { return; }
-    var a = appById(id);
+    var dev = cur();
+    var a = appById(dev, id);
     state.busy = true;
     setBusy(id, '取消中');
     setTimeout(function () {
       state.busy = false;
       state.mounted = null;
       syncMounted();
-      toast('已取消挂载，「' + dupTitleOf(a) + '」回到另一台的屏幕上。');
+      syncMountBar();
+      toast('已取消挂载，「' + dupTitleOf(dev, a) + '」回到' + dev.name + '的屏幕上。');
     }, 260);
   }
 
@@ -783,8 +1061,8 @@
   function openConfirm(id, fromBtn) {
     state.pending = id;
     lastFocus = fromBtn;
-    $('cmText').textContent = '「' + dupTitleOf(appById(id)) +
-      '」会从这台电脑收起，回到另一台自己的屏幕上。';
+    $('cmText').textContent = '「' + dupTitleOf(cur(), appById(cur(), id)) +
+      '」会从这台电脑收起，回到' + cur().name + '自己的屏幕上。';
     $('cmDontAsk').checked = false;
     cm.hidden = false;
     $('cmCancel').focus();
@@ -807,7 +1085,37 @@
     unmountNow(id);
   });
 
-  /* 焦点锁在对话框内；Esc 等于「保持挂载」 */
+  /* ---------------- 对端选择器交互 ---------------- */
+  devBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (devMenu.hidden) { openDevMenu(); } else { closeDevMenu(true); }
+  });
+
+  document.addEventListener('click', function (e) {
+    if (devMenu.hidden) { return; }
+    if (devMenu.contains(e.target) || devBtn.contains(e.target)) { return; }
+    closeDevMenu(false);
+  });
+
+  /* 菜单内上下键移动焦点；Esc 收起 */
+  devMenu.addEventListener('keydown', function (e) {
+    var opts = Array.prototype.slice.call(devMenu.querySelectorAll('.devopt'));
+    var i = opts.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      opts[(i + 1 + opts.length) % opts.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      opts[(i - 1 + opts.length) % opts.length].focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDevMenu(true);
+    } else if (e.key === 'Tab') {
+      closeDevMenu(false);
+    }
+  });
+
+  /* ---------------- 对话框键盘（焦点锁 + Esc） ---------------- */
   document.addEventListener('keydown', function (e) {
     if (cm.hidden) { return; }
     if (e.key === 'Escape') {
@@ -829,7 +1137,7 @@
     if (!btn || state.busy) { return; }
     var id = Number(btn.dataset.mount);
 
-    if (state.mounted === id) {
+    if (mountedHere() && state.mounted.id === id) {
       if (noAsk()) { unmountNow(id); }
       else { openConfirm(id, btn); }
     } else {
@@ -838,6 +1146,10 @@
   });
 
   /* ---------------- 按钮 ---------------- */
+  $('mountGo').addEventListener('click', function () {
+    if (state.mounted) { pickTarget(state.mounted.dev); }
+  });
+
   $('restoreAsk').addEventListener('click', function () {
     setNoAsk(false);
     toast('已经恢复：下次点「已挂载」会先问一句。');
@@ -857,9 +1169,26 @@
     announce('面板会收起');
   });
 
-  /* ---------------- 状态切换 ---------------- */
+  /* ---------------- 评审：状态与台数 ---------------- */
   Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
     b.addEventListener('click', function () { goto(b.dataset.setState); });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-devs]'), function (c) {
+    c.addEventListener('click', function () {
+      var n = Number(c.dataset.devs);
+      if (n === state.visible) { return; }
+      state.visible = n;
+      if (state.target > n) { state.target = 1; }
+      Array.prototype.forEach.call(document.querySelectorAll('[data-devs]'), function (x) {
+        x.setAttribute('aria-pressed', String(Number(x.dataset.devs) === n));
+      });
+      buildDevMenu();
+      buildList();
+      state.name = naturalState(cur());
+      render();
+      toast('按 ' + n + ' 台对端显示。');
+    });
   });
 
   /* ---------------- 深浅色 ---------------- */
@@ -878,6 +1207,8 @@
   var ORDER = ['loading', 'data', 'empty', 'offline'];
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
+      if (!devMenu.hidden) { closeDevMenu(true); return; }
+      if (!cm.hidden) { return; }
       toast('原型：按 Esc 会关闭面板。');
       announce('面板会关闭');
       return;
@@ -888,6 +1219,7 @@
     }
     var n = Number(e.key);
     if (n >= 1 && n <= 4 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (!devMenu.hidden) { return; }
       goto(ORDER[n - 1]);
     }
   });
@@ -895,16 +1227,23 @@
   /* ---------------- 初始化 ---------------- */
   var params = new URLSearchParams(location.search);
   if (params.get('theme') === 'dark') { applyTheme(true); }
-  if (params.get('role') === 'controlled') {
-    role = 'controlled';
-    $('linkRole').textContent = ROLE[role];
-  } else {
-    $('linkRole').textContent = ROLE[role];
+  if (params.get('role') === 'controlled') { role = 'controlled'; }
+  var qDevs = Number(params.get('devices'));
+  if (qDevs >= 1 && qDevs <= 3) {
+    state.visible = qDevs;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-devs]'), function (x) {
+      x.setAttribute('aria-pressed', String(Number(x.dataset.devs) === qDevs));
+    });
   }
-  var qState = params.get('state');
-  if (qState && ORDER.indexOf(qState) >= 0) { state.name = qState; }
+  var qTarget = Number(params.get('target'));
+  if (qTarget >= 1 && qTarget <= state.visible) { state.target = qTarget; }
   if (params.get('mounted') === 'none') { state.mounted = null; }
 
+  var qState = params.get('state');
+  if (qState && ORDER.indexOf(qState) >= 0) { state.name = qState; }
+  else { state.name = naturalState(cur()); }
+
+  buildDevMenu();
   buildList();
   render();
 })();

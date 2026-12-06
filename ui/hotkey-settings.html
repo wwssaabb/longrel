@@ -3,18 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Longrel · 快捷键设置 v0.3</title>
+<title>Longrel · 设置 · 快捷键 v0.5</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <style>
-  .win--hk { height: 620px; display: flex; flex-direction: column; }
-  .win--hk .win__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .win--hk { height: 656px; display: flex; flex-direction: column; }
+  .win--hk .win__body {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    padding-bottom: calc(var(--space-24) + var(--space-8));
+  }
 
   .bar .themebtn { margin-left: auto; }
 
   .hkhead { margin: 0 0 var(--space-4); }
   .hklist {
-    margin-top: var(--space-16);
+    margin-top: 0;
     flex: 0 1 auto; min-height: 0;
     overflow-y: auto; overscroll-behavior: contain;
   }
@@ -45,9 +48,9 @@
 <body>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-glyph" viewBox="0 0 18 18">
-    <rect x="1.4" y="4.6" width="15.2" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"></rect>
-    <path d="M4.4 7.6h1.2M7.4 7.6h1.2M10.4 7.6h1.2M13.4 7.6h1.2M4.4 10.4h1.2M7.4 10.4h6.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+  <symbol id="i-glyph" viewBox="0 0 16 16">
+    <rect x="5.6" y="1.6" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+    <rect x="1.4" y="6.2" width="9" height="7.6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
   </symbol>
   <symbol id="i-info" viewBox="0 0 14 14">
     <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
@@ -60,8 +63,8 @@
 
 <div class="bar">
   <div class="bar__id">
-    <span class="bar__title">Longrel · 快捷键设置</span>
-    <span class="bar__meta">v0.3 · 480 px 窗口</span>
+    <span class="bar__title">Longrel · 设置 / 快捷键</span>
+    <span class="bar__meta">v0.6 · 480 × 656 · 快捷键</span>
   </div>
   <span class="bar__hint" id="seatHint">当前 2 台被控</span>
   <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">深色</button>
@@ -73,7 +76,7 @@
     <div class="win win--hk" id="win">
       <div class="win__bar">
         <svg class="win__glyph" width="16" height="16" aria-hidden="true"><use href="#i-glyph"></use></svg>
-        <span class="win__name">Longrel · 快捷键</span>
+        <span class="win__name">Longrel · 设置</span>
         <div class="win__caps">
           <button class="capbtn" type="button" aria-label="最小化"><svg width="10" height="10" aria-hidden="true"><use href="#i-min"></use></svg></button>
           <button class="capbtn capbtn--close" type="button" id="capClose" aria-label="关闭"><svg width="10" height="10" aria-hidden="true"><use href="#i-close"></use></svg></button>
@@ -82,7 +85,12 @@
 
       <div class="win__body">
         <h1 class="win__head hkhead">快捷键</h1>
-        <p class="win__sub" style="margin-bottom:0">按自己的习惯改。点「修改」后，直接按下要用的组合。</p>
+        <p class="win__sub">按自己的习惯改。点「修改」后，直接按下要用的组合。</p>
+
+        <nav class="setnav" aria-label="设置分类">
+          <a class="setnav__item" href="settings.html">常规</a>
+          <a class="setnav__item" href="hotkey-settings.html" aria-current="page">快捷键</a>
+        </nav>
 
         <ul class="hklist" id="hklist" aria-label="快捷键列表"></ul>
 
@@ -112,7 +120,7 @@
 
       <section class="sec">
         <h3 class="sec__title">本轮交付</h3>
-        <p class="sec__body">快捷键设置页，窗口固定 <strong>480 × 620</strong>。热键按<strong>座位编号</strong>直达：0 是本机，1、2 是连上的第一台、第二台。</p>
+        <p class="sec__body">设置 › 快捷键页，窗口 <strong>480 × 656</strong>（与常规页同尺寸）。热键按<strong>座位编号</strong>直达：0 是本机，1、2 是连上的第一台、第二台。</p>
       </section>
 
       <section class="sec">
@@ -153,19 +161,26 @@
       </section>
 
       <section class="sec">
-        <h3 class="sec__title">待你确认</h3>
+        <h3 class="sec__title">已拍板</h3>
         <ul class="notes">
-          <li>编号从 <strong>0 = 本机</strong> 起，符合你说的用法；1 号是<strong>先连上的那台</strong>，不是窗口里排在前面的那台。</li>
-          <li>最多支持到 <strong>9 台</strong>（再往上会和数字键、两位数输入打架），超过就引导用托盘选，可以吗？</li>
-          <li>断开重连后，同一台是否保持原编号？现在写的是保持。</li>
+          <li>编号从 <strong>0 = 本机</strong> 起；1 号是<strong>先连上的那台</strong>，不是窗口里排在前面的那台。</li>
+          <li>第一版上限 <strong>3 台</strong>（本机 + 2 台被控）；到上限后主窗口会置灰「再连一台」。更多台数为后续扩展，评审档位「3 台」仅预览该场景。</li>
+          <li>断开重连后同一台<strong>保持原编号</strong>，键位也跟着保留。</li>
         </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">这页从哪进</h3>
+        <p class="sec__body">设置导航的第二个标签，以及主窗口、向导里的「全部快捷键」。和常规页同为
+          <strong>480 × 656</strong>，切页时窗口不变高。</p>
+        <p class="sec__body">顶部的「单页」限制已解除：两页是两次跳转，不是塞进同一个滚动页。</p>
       </section>
     </aside>
   </div>
 
   <footer class="pagefoot">
-    <span>hotkey-settings · 480 × 620 · tokens.css + components.css</span>
-    <span>Longrel · UI 原型 v0.3 · 2026-12-06</span>
+    <span>hotkey-settings · 480 × 656 · tokens.css + components.css</span>
+    <span>Longrel · UI 原型 v0.5 · 2026-12-06</span>
   </footer>
 </main>
 
