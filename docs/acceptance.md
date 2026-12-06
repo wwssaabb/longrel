@@ -12,7 +12,7 @@
 
 - [ ] 热键切换：无粘键、无焦点丢失、剪贴板方向正确
   - 当前核验：**❌ 未通过**。已有证据：`handoff` / `bridge` 单测 42 项全过（`--locked --offline`）、`docs/ipc-protocol.md` 定义 seq 幂等/修饰键释放/座位号；D10 无 GUI 部分已完成——patch 应用核对通过、hook 编译进 `deskflow-core.exe`（22:23 > patch 20:41）、`nmake deskflow` 退出码 0（见 `PLAN.md` D10 进度）。
-  - 未通过原因：**真机 Ctrl 切换冒烟未做**——需 GUI 会话按住 Ctrl 切到远端再切回，验证无残留 Ctrl。这一步不改变勾选状态。
+  - 未通过原因（2026-12-07 探查更新）：真机 Ctrl 切换冒烟未做，且阻塞不止 GUI——① deskflow 双机切换环境从未搭建（无 screens 配置、VM 内无 client、24800 未连通；`handleToggleComputerEvent` 在少于 2 台 computer 时直接返回）；② bridge 回送的 keyup **无任何进程订阅执行物理 SendInput**（`to_vk()` 仅单测引用），D9 hook 的"释放残留 Ctrl"在真机链路上缺消费端；③ GUI 自动化通道当前不可用。详见 `docs/baseline.md` 更新 12。前置条件补齐前不勾选。
 
 - [ ] 拓扑变化（插拔屏）：自动重协商，无需重启
   - 当前核验：**⚠️ 代码闭环已核实，真机插拔冒烟未做**。纠正此前“缺 WM_DISPLAYCHANGE 监听”的误判：RustDesk 底座已用 300ms 轮询实现同等能力，无需重复造窗口消息监听。

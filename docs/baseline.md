@@ -250,3 +250,18 @@ hbbr.exe
 8. mapping C13 单测证明换布局后 `client_to_host` 结果随之变化。
 
 **边界**：这是源码静态链路验证，非运行时抓包；真机改分辨率/断屏一刻的坐标连续性（C17-09 重协商瞬间跳变）仍需 GUI 现场冒烟，故验收项 4 仍不勾选。C17-08/09 的“场景外”判定据此补充，不是推翻——C15 静态冒烟本身仍不涉及热插拔。
+
+## 更新 12：D10 真机冒烟可行性探查（2026-12-07 夜）
+
+**结论：真机 Ctrl 切换冒烟本轮未能执行，且阻塞不止是 GUI 工具。** 探查中发现一个比"冒烟没做"更根本的事实，需如实登记，避免把 D10 误标为"只差按一次热键"。
+
+**环境探查（均已实测）**：
+- agent 进程已在交互会话 1（与 explorer/PID 31884 rustdesk 同会话），`GetAsyncKeyState`/`SendInput`/`keybd_event` 均可用，`GetForegroundWindow` 非空——发真实按键的底层能力具备。
+- VM `kvm-client.vmx` 可经 vmrun 启动（bridged，guest IP `192.168.0.48`），探查后已 `vmrun stop` 恢复关机原状。
+- GUI 自动化通道（computer-use `child_session`）当前不可用：`list_apps` 连续两次报 `Unknown MCP connectionId`（服务连接失效），无法走 advisor 驱动的真实桌面点击/按键。
+
+**阻塞 1：deskflow 双机切换环境从未搭建。** `deskflow-core.exe`（5.59MB，含 D9 hook）只在宿主存在；G7 `deskflow_config.rs` 仅生成热键 INI（`internalConfig/hotkeys` + `switchToNextComputer` action），**不生成** screens 配置。而 `Server::handleToggleComputerEvent`（`Server.cpp:1346`）在 `getClients().size() < 2` 时直接返回——没有至少两台已连接 computer，切换热键不生效。VM 内无 deskflow client、24800 端口链路未配置、无 screens/别名/链接关系配置。搭这套环境是从未做过的新工程，非"跑一条命令"。
+
+**阻塞 2（更根本）：bridge 回送的 keyup 事件无消费方执行物理释放。** 全仓搜 `38117` 仅两处连接方：`bridge` 自身监听、`InputFilter.cpp` 的 `kvmNotifySwitch` 发送。Deskflow hook 发完 `hello → keyup → switch` 即关闭 socket、不读响应；bridge 回送的 `{"type":"keyup","key":"ctrl"}` 只写回该临时连接，没有任何进程订阅并执行物理 `SendInput(VK_CONTROL up)`。`handoff::Key::to_vk()`（`0x11`）除单测外无调用点。也就是说 `docs/ipc-protocol.md:44`"仅回 ack 会粘键、必须回送 keyup"描述的是**协议层测试脚本的断言**（更新 6 的逐条新连接冒烟），不是真机上真有人消费该 keyup。真机"无残留 Ctrl"实际只能依赖 deskflow 自身切换时的修饰键同步（`switchComputer` → `enter(mask)` 把 toggle mask 传给被控端），D9 hook 对此效果是否真有贡献未经真机证明。
+
+**边界与去向**：本轮不虚报 D10 通过，验收项"热键切换"保持未勾选。真机冒烟的前置条件需补齐：① 搭 deskflow 双机配置（两端 server/client + screens + 24800 连通）；② 明确并补上 bridge keyup 的物理释放消费方（或证实 deskflow 自身足够、修文档措辞）；③ 恢复 GUI 自动化通道或人工在现场按热键。三者具备前，D10 真机冒烟无法完成。

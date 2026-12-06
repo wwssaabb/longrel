@@ -879,7 +879,8 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
   `git apply --directory=vendor/deskflow`。
 - 验证：编译退出码 0；按住 Ctrl 切到远端再切回，远端无残留 Ctrl 按下
 - 进度（2026-12-07，无 GUI 部分完成）：patch 已应用（`git apply --reverse --check --directory=vendor/deskflow` 通过），源码 `InputFilter.cpp:89` 含 `htons(38117)` hook；在 VS 2022 BuildTools vcvars64 环境下重编，`deskflow-core.exe` 与 `InputFilter.cpp.obj` 于 patch 之后重新生成（22:23 > 20:41），主目标 `cmake --build ... deskflow` 退出码 0。`cargo test -p kvm-handoff -p kvm-bridge --locked --offline` 42 测试全过、无回归。
-  - 边界：`deskflow.exe` 未重新链接（CMake 判为最新），hook 在 `deskflow-core.exe` 内；全量 nmake 卡在测试目标 `ServerProxyTests` 缺 `version.lib`（SDK 库路径问题，不影响主程序）。真机 Ctrl 切换冒烟仍需 GUI 会话，未做。
+  - 边界：`deskflow.exe` 未重新链接（CMake 判为最新），hook 在 `deskflow-core.exe` 内；全量 nmake 卡在测试目标 `ServerProxyTests` 缺 `version.lib`（SDK 库路径问题，不影响主程序）。
+  - 真机冒烟探查（2026-12-07，未执行）：agent 在交互会话 1、SendInput/GetAsyncKeyState 可用，VM 可经 vmrun 启动（探查后已关机复原），但 GUI 自动化通道报 `Unknown MCP connectionId` 不可用。更根本的两处前置缺口：① deskflow 双机环境从未搭建（G7 只生成热键 INI、无 screens 配置；`Server::handleToggleComputerEvent` 少于 2 台 computer 直接返回）；② bridge 回送 keyup 无消费方执行物理 SendInput（`to_vk()` 仅单测引用），D9"释放残留 Ctrl"在真机链路缺消费端。详见 `docs/baseline.md` 更新 12。三项补齐前不勾选验收。
 
 ### 任务 D11：Owner 二值 → N 值 seat 泛化 ✅ 已完成（2026-12-06）
 - 文件路径：`handoff/src/lib.rs`、`handoff/tests/seat.rs`
