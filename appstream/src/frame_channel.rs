@@ -12,7 +12,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::thread;
+use std::time::Duration;
 
+use crate::frame_hub::{FrameHub, SubscriberPoll};
 use crate::transport::{encode_header, FrameHeader, FrameStream, MAX_FRAME_BYTES};
 
 /// 写单帧到任意 `Write`：先 36B 帧头，后 payload。
@@ -76,6 +79,80 @@ impl<R: Read> FrameReader<R> {
             self.stream.push(&buf[..n]);
         }
     }
+}
+
+/// F7：渲染端下行 accept 循环。每条连接一个线程，订阅 `hub` 后逐帧写出。
+///
+/// 与上行 `serve_frames_gated` 的方向相反：这里**向对端写**，对端是 B 机的渲染端。
+/// 慢消费者不影响其它人——每个订阅者有独立槽位，堆积只发生在自己身上，且
+/// `FrameHub` 的"丢旧保新"保证延迟不会无限增长。
+///
+/// 写失败即视为对端断开：退出本连接线程，`Subscriber` 的 `Drop` 自动退订。
+/// 没有订阅名额（超过 `MAX_SUBSCRIBERS`）直接关闭连接，不假装能推。
+pub fn serve_render_channel<A>(listener: TcpListener, mut admit: A, hub: FrameHub) -> std::io::Result<()>
+where
+    A: FnMut(std::net::IpAddr) -> bool,
+{
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("render_channel: accept 失败: {}", e);
+                continue;
+            }
+        };
+        let peer = match stream.peer_addr() {
+            Ok(addr) => addr,
+            Err(e) => {
+                eprintln!("render_channel: 取对端地址失败: {}", e);
+                continue;
+            }
+        };
+        if !admit(peer.ip()) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            eprintln!("render_channel: 拒绝对端 {}（不在准入范围）", peer);
+            continue;
+        }
+        let subscriber = match hub.subscribe() {
+            Some(s) => s,
+            None => {
+                eprintln!(
+                    "render_channel: 拒绝对端 {}（渲染端已达上限 {}）",
+                    peer,
+                    crate::frame_hub::MAX_SUBSCRIBERS
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                continue;
+            }
+        };
+        let hub_for_log = hub.clone();
+        thread::spawn(move || {
+            let _ = stream.set_nodelay(true);
+            let mut writer = stream;
+            let mut written: u64 = 0;
+            loop {
+                match subscriber.poll(Duration::from_millis(500)) {
+                    SubscriberPoll::Frame(frame) => {
+                        if send_frame(&mut writer, &frame.header, frame.payload.as_slice()).is_err() {
+                            break;
+                        }
+                        written += 1;
+                    }
+                    SubscriberPoll::Timeout => {}
+                    SubscriberPoll::Closed => break,
+                }
+                if subscriber.is_closed() {
+                    break;
+                }
+            }
+            let stats = hub_for_log.stats();
+            eprintln!(
+                "render_channel: 渲染端 {} 断开，本次写出 {} 帧（累计 delivered={} dropped_stale={}）",
+                peer, written, stats.taken, stats.dropped_stale
+            );
+        });
+    }
+    Ok(())
 }
 
 /// 处理单条连接到 EOF：逐帧读，交给 `handler`。
@@ -147,8 +224,6 @@ mod tests {
     use std::io::Cursor;
     use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
-    use std::thread;
-    use std::time::Duration;
 
     fn header(seq: u64, payload_len: u32) -> FrameHeader {
         FrameHeader {
@@ -322,6 +397,95 @@ mod tests {
             let expected = (i + 1) as u64;
             assert_eq!(*seq, expected, "帧序不得乱序：位置 {} 收到 seq {}", i, seq);
             assert_eq!(payload.as_slice(), &expected.to_be_bytes());
+        }
+    }
+
+    // ───────────── F7：渲染端下行通道（bridge → 渲染端） ─────────────
+
+    fn spawn_render_server(hub: FrameHub) -> (std::net::SocketAddr, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            // 只放行本机；两个渲染端连完后测试结束，靠连接断开让 accept 继续阻塞即可。
+            let _ = serve_render_channel(listener, |ip| ip.is_loopback(), hub);
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn render_channel_pushes_frames_to_connected_client() {
+        let hub = FrameHub::new();
+        let (addr, _server) = spawn_render_server(hub.clone());
+        let client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // 等待订阅落地（订阅发生在 accept 之后，必须给它时间）。
+        for _ in 0..100 {
+            if hub.subscriber_count() == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hub.subscriber_count(), 1, "连接后必须登记为订阅者");
+
+        let h = header(1, 4);
+        let report = hub.publish(h.clone(), vec![1, 2, 3, 4]);
+        assert_eq!(report.delivered, 1);
+
+        let mut reader = FrameReader::new(client.try_clone().unwrap());
+        match reader.read_frame().unwrap() {
+            FrameRead::Frame(got_h, payload) => {
+                assert_eq!(got_h, h, "下行帧头必须原样送达");
+                assert_eq!(payload, vec![1, 2, 3, 4]);
+            }
+            FrameRead::Eof => panic!("渲染端不应收到 EOF"),
+        }
+    }
+
+    #[test]
+    fn render_channel_broadcasts_to_two_clients() {
+        let hub = FrameHub::new();
+        let (addr, _server) = spawn_render_server(hub.clone());
+        let mut a = TcpStream::connect(addr).unwrap();
+        let mut b = TcpStream::connect(addr).unwrap();
+        a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for _ in 0..100 {
+            if hub.subscriber_count() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hub.subscriber_count(), 2);
+
+        hub.publish(header(9, 4), vec![9, 9, 9, 9]);
+        for stream in [&mut a, &mut b] {
+            let mut reader = FrameReader::new(stream.try_clone().unwrap());
+            match reader.read_frame().unwrap() {
+                FrameRead::Frame(got_h, payload) => {
+                    assert_eq!(got_h.seq, 9);
+                    assert_eq!(payload, vec![9, 9, 9, 9]);
+                }
+                FrameRead::Eof => panic!("两个渲染端都应收帧"),
+            }
+        }
+    }
+
+    #[test]
+    fn render_channel_rejects_unadmitted_peer() {
+        let hub = FrameHub::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let _ = serve_render_channel(listener, |_ip| false, hub);
+        });
+        let client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // 被拒后连接被 shutdown：读到 EOF 或连接重置，二者都算"没给帧"。
+        let mut reader = FrameReader::new(client.try_clone().unwrap());
+        match reader.read_frame() {
+            Ok(FrameRead::Eof) => {}
+            Ok(FrameRead::Frame(_, _)) => panic!("被拒对端不得收到帧"),
+            Err(_) => {}
         }
     }
 }

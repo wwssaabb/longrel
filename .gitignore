@@ -31,3 +31,10 @@ launcher/src-tauri/gen/
 # G4 安装包产物（构建脚本生成，不入库）
 installer/out/
 installer/LongrelFiles.wxs
+
+# 隔离构建目录（stable wgc-real / 其他工具链，避免与默认 1.84 target 互相覆盖）
+.target-wgc/
+.target-launcher/
+
+# 本地验收产物（probe 存盘的 JPEG 等）
+out/

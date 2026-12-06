@@ -12,6 +12,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 /// 帧通道默认端口（TCP）。控制通道是 38117，两者必须不同。
 pub const FRAME_PORT: u16 = 38118;
 
+/// F7 渲染端下行端口（TCP）：bridge → 渲染端（B 机）。三个端口互不复用。
+///
+/// 为什么不让采集端直接连渲染端：bridge 是唯一知道"当前挂载哪个窗口"的一侧，
+/// 由它做窗口准入与广播，能保证渲染端只看挂载窗口，也不会因采集端在 A 机内网
+/// 而让 B 机摸不到。
+pub const RENDER_PORT: u16 = 38119;
+
 /// 绑定模式：默认回环，LAN 需显式开启。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameBindMode {
@@ -48,6 +55,16 @@ impl FrameEndpoint {
     /// LAN 端点：`0.0.0.0:38118`。
     pub fn lan() -> Self {
         Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: FRAME_PORT }
+    }
+
+    /// F7 渲染端默认端点：`127.0.0.1:38119`。
+    pub fn render_loopback() -> Self {
+        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: RENDER_PORT }
+    }
+
+    /// F7 渲染端 LAN 端点：`0.0.0.0:38119`（B 机要连必须绑 LAN）。
+    pub fn render_lan() -> Self {
+        Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: RENDER_PORT }
     }
 
     pub fn for_mode(mode: FrameBindMode) -> Self {
@@ -120,6 +137,9 @@ mod tests {
     fn default_port_is_38118_and_differs_from_control_channel() {
         assert_eq!(FRAME_PORT, 38118);
         assert_ne!(FRAME_PORT, 38117, "帧通道不得复用控制通道端口");
+        assert_eq!(RENDER_PORT, 38119);
+        assert_ne!(RENDER_PORT, FRAME_PORT, "上行与下行不得同端口");
+        assert_ne!(RENDER_PORT, 38117);
         assert_eq!(
             FrameEndpoint::loopback().socket_addr(),
             "127.0.0.1:38118".parse::<SocketAddr>().unwrap()
@@ -128,8 +148,18 @@ mod tests {
             FrameEndpoint::lan().socket_addr(),
             "0.0.0.0:38118".parse::<SocketAddr>().unwrap()
         );
+        assert_eq!(
+            FrameEndpoint::render_loopback().socket_addr(),
+            "127.0.0.1:38119".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            FrameEndpoint::render_lan().socket_addr(),
+            "0.0.0.0:38119".parse::<SocketAddr>().unwrap()
+        );
         assert!(!FrameEndpoint::loopback().binds_lan());
         assert!(FrameEndpoint::lan().binds_lan());
+        assert!(!FrameEndpoint::render_loopback().binds_lan());
+        assert!(FrameEndpoint::render_lan().binds_lan());
     }
 
     #[test]

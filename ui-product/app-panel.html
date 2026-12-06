@@ -35,6 +35,10 @@
     .dialog h3 { font-size: 16px; margin: 0 0 12px; }
     .dialog p { font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
     .dialog .row2 { display: flex; justify-content: flex-end; gap: 8px; }
+    .stage { margin: 12px 0 4px; border: 1px solid var(--color-border); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); }
+    .stagebar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
+    .canvaswrap { background: #0b0b0d; display: flex; align-items: center; justify-content: center; min-height: 160px; }
+    .canvaswrap canvas { max-width: 100%; display: block; }
   </style>
 </head>
 <body>
@@ -53,6 +57,13 @@
     <div class="notice" id="notice" hidden></div>
     <div class="offline" id="offline" hidden></div>
     <div id="list"></div>
+    <div class="stage" id="stage" hidden>
+      <div class="stagebar">
+        <span class="count" id="frameInfo">等待画面…</span>
+        <button class="btn btn--ghost" id="frameStop">停止显示</button>
+      </div>
+      <div class="canvaswrap"><canvas id="canvas" width="320" height="200"></canvas></div>
+    </div>
     <div class="status" id="status"></div>
     <div class="footer">这台是控制端 · 列表由对端筛选，只显示可见的、非系统窗口。</div>
   </div>
@@ -76,6 +87,11 @@
 
     let view = null;
     let busy = false;
+    // F7 画面：streaming 是前端开关，frameSeq 用于去重（后端只推更新的帧）。
+    let streaming = false;
+    let frameSeq = 0;
+    let frameCount = 0;
+    let fpsStart = 0;
 
     function peerName(p) { return p ? p.name : '另一台电脑'; }
 
@@ -156,7 +172,8 @@
       try {
         render(await invoke('app_panel_mount', { windowId: id }));
         const w = view.windows.find(x => x.id === id);
-        $('status').textContent = '已挂载「' + (w ? w.label : '') + '」。它现在出现在这台电脑上。';
+        $('status').textContent = '已挂载「' + (w ? w.label : '') + '」。正在接收画面…';
+        startDisplay();
       } catch (e) { $('status').textContent = '挂载失败：' + e; }
       finally { busy = false; render(view); }
     }
@@ -167,6 +184,7 @@
       render(view);
       try {
         render(await invoke('app_panel_unmount'));
+        await stopDisplay();
         $('status').textContent = '已取消挂载。窗口回到另一台电脑的屏幕上。';
       } catch (e) { $('status').textContent = '取消挂载失败：' + e; }
       finally { busy = false; render(view); }
@@ -179,6 +197,84 @@
         $('status').textContent = '现在看的是「' + peerName(view.peers.find(p => p.seat === seat)) + '」。';
       } catch (err) { $('status').textContent = '切换对端失败：' + err; }
     });
+    async function startDisplay() {
+      if (!invoke) { $('status').textContent = '预览模式：无法接收画面'; return; }
+      if (streaming) return;
+      try {
+        await invoke('app_frame_open');
+      } catch (e) {
+        $('status').textContent = '开始接收失败：' + e;
+        return;
+      }
+      streaming = true;
+      frameSeq = 0;
+      frameCount = 0;
+      fpsStart = performance.now();
+      $('stage').hidden = false;
+      $('frameInfo').textContent = '等待画面…';
+      pump();
+    }
+
+    async function stopDisplay() {
+      if (!streaming) { $('stage').hidden = true; return; }
+      streaming = false;
+      $('stage').hidden = true;
+      if (invoke) { try { await invoke('app_frame_close'); } catch (e) { /* 停止失败不影响界面 */ } }
+    }
+
+    // Tauri 的二进制响应通常是 ArrayBuffer；这里兼容视图/数组两种退化形态，
+    // 免得某次调用序列化成 JSON 数组时整个画面逻辑直接崩掉。
+    function toBytes(buf) {
+      if (!buf) return null;
+      if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+      if (ArrayBuffer.isView(buf)) return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      if (Array.isArray(buf)) return new Uint8Array(buf);
+      return null;
+    }
+
+    async function pump() {
+      while (streaming) {
+        let buf;
+        try {
+          buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
+        } catch (e) {
+          $('status').textContent = '画面接收中断：' + e;
+          streaming = false;
+          $('stage').hidden = true;
+          return;
+        }
+        if (!streaming) return;
+        // 空返回 = 这段时间没有新帧（对端没在推或还没挂载），继续等。
+        const u8 = toBytes(buf);
+        if (!u8 || u8.byteLength === 0) continue;
+        try {
+          const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          const seq = Number(dv.getBigUint64(0));
+          const w = dv.getUint32(8);
+          const h = dv.getUint32(12);
+          const blob = new Blob([u8.subarray(16)], { type: 'image/jpeg' });
+          const bmp = await createImageBitmap(blob);
+          const canvas = $('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(bmp, 0, 0);
+          bmp.close();
+          frameSeq = seq;
+          frameCount += 1;
+          const now = performance.now();
+          if (now - fpsStart > 500) {
+            const fps = frameCount * 1000 / (now - fpsStart);
+            $('frameInfo').textContent = w + '×' + h + ' · ' + fps.toFixed(1) + ' fps · 第 ' + seq + ' 帧';
+            frameCount = 0;
+            fpsStart = now;
+          }
+        } catch (e) {
+          $('status').textContent = '画面解码失败：' + e;
+        }
+      }
+    }
+
+    $('frameStop').addEventListener('click', () => { stopDisplay(); });
     $('refresh').addEventListener('click', refresh);
 
     load();

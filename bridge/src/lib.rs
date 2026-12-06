@@ -1,5 +1,6 @@
 use kvm_appstream::{
-    FrameEndpoint, FrameHeader, ProtocolEffect, WindowId, serve_frames_gated,
+    FrameEndpoint, FrameHeader, FrameHub, ProtocolEffect, WindowId, serve_frames_gated,
+    serve_render_channel,
 };
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
@@ -72,6 +73,10 @@ pub struct ServeOptions {
     pub frame_endpoint: Option<FrameEndpoint>,
     /// 绑定成功后回传实际端口（端点端口为 0 时由系统分配，供测试/诊断使用）。
     pub frame_port_tx: Option<std::sync::mpsc::Sender<u16>>,
+    /// F7：渲染端下行端点（38119）；`None` = 不启动下行，B 端看不到画面。
+    pub render_endpoint: Option<FrameEndpoint>,
+    /// 下行端口回传（同上，测试用）。
+    pub render_port_tx: Option<std::sync::mpsc::Sender<u16>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,6 +110,10 @@ struct BridgeState {
     frame: Arc<Mutex<FrameSession>>,
     /// F6：帧通道状态。挂载前先看这里，没有可用通道就拒绝挂载。
     frame_status: FrameChannelStatus,
+    /// F7：准入后的帧在这里分发给各渲染端（B 机）。
+    hub: FrameHub,
+    /// F7：下行通道状态（诊断用，不参与挂载前置检查）。
+    render_status: FrameChannelStatus,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -217,8 +226,18 @@ fn serve_inner(
         .map(|t| t.limit())
         .unwrap_or(kvm_handoff::DEFAULT_SEAT_LIMIT);
     let frame = Arc::new(Mutex::new(FrameSession::new()));
-    let frame_status = start_frame_channel(&options, &frame);
-    if let (Some(tx), FrameChannelStatus::Ready { port }) = (options.frame_port_tx, &frame_status) {
+    // F7：上行（采集端→bridge）准入后进 hub，由 hub 分发给所有下行渲染端。
+    let hub = FrameHub::new();
+    let frame_status = start_frame_channel(&options, &frame, &hub);
+    if let (Some(tx), FrameChannelStatus::Ready { port }) =
+        (options.frame_port_tx.as_ref(), &frame_status)
+    {
+        let _ = tx.send(*port);
+    }
+    let render_status = start_render_channel(&options, &hub);
+    if let (Some(tx), FrameChannelStatus::Ready { port }) =
+        (options.render_port_tx.as_ref(), &render_status)
+    {
         let _ = tx.send(*port);
     }
     let state = Arc::new(Mutex::new(BridgeState {
@@ -231,6 +250,8 @@ fn serve_inner(
         },
         frame,
         frame_status,
+        hub,
+        render_status,
     }));
     for stream in listener.incoming() {
         match stream {
@@ -252,6 +273,7 @@ fn serve_inner(
 fn start_frame_channel(
     options: &ServeOptions,
     frame: &Arc<Mutex<FrameSession>>,
+    hub: &FrameHub,
 ) -> FrameChannelStatus {
     let endpoint = match options.frame_endpoint {
         Some(ep) => ep,
@@ -278,18 +300,18 @@ fn start_frame_channel(
 
     // 帧通道线程独立：大帧读阻塞不得影响控制通道的按键消息。
     let session = Arc::clone(frame);
+    let hub = hub.clone();
     std::thread::spawn(move || {
         let handler = |h: FrameHeader, payload: Vec<u8>| {
             match session.lock().unwrap().admit(h.window_id) {
                 FrameAdmission::Accept => {
-                    // 帧汇（F5 编码 / F7 渲染）尚未接入：只确认准入并限流打日志，
-                    // 不假装已经渲染到 B 端。
+                    // F7：放行后交给 hub 广播给渲染端。没有渲染端时 hub 只记计数，
+                    // 采集端不会因为"没人看"而报错。
+                    let report = hub.publish(h.clone(), payload);
                     if h.seq <= 1 || h.seq % 120 == 0 {
                         eprintln!(
-                            "bridge: 帧通道 window={:?} seq={} {}B（帧汇未接入，仅计数）",
-                            h.window_id,
-                            h.seq,
-                            payload.len()
+                            "bridge: 帧 window={:?} seq={} {}B -> 渲染端 {}（丢旧 {}）",
+                            h.window_id, h.seq, h.payload_len, report.delivered, report.dropped_stale
                         );
                     }
                 }
@@ -305,6 +327,39 @@ fn start_frame_channel(
         };
         if let Err(e) = serve_frames_gated(bound, move |ip| endpoint.allows_peer(ip), handler) {
             eprintln!("bridge: 帧通道退出: {}", e);
+        }
+    });
+    FrameChannelStatus::Ready { port }
+}
+
+/// F7：启动渲染端下行通道（可选），返回状态。
+///
+/// 下行不可用**不阻止挂载**：挂载与采集是 A 机内部的事，B 端连不上只是"看不到"，
+/// 与"挂载假成功"不是一类问题。这里如实记状态供 `app_stats` 诊断。
+fn start_render_channel(options: &ServeOptions, hub: &FrameHub) -> FrameChannelStatus {
+    let endpoint = match options.render_endpoint {
+        Some(ep) => ep,
+        None => return FrameChannelStatus::Disabled,
+    };
+    let bound = match TcpListener::bind(endpoint.socket_addr()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("bridge: 渲染下行绑定 {} 失败：{}（B 端将看不到画面）", endpoint, e);
+            return FrameChannelStatus::BindFailed(e.to_string());
+        }
+    };
+    let port = bound.local_addr().map(|a| a.port()).unwrap_or(endpoint.port);
+    if endpoint.binds_lan() {
+        eprintln!(
+            "bridge: 警告：渲染下行绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
+            endpoint
+        );
+    }
+    println!("bridge: 渲染下行监听 {}（端口 {}）", endpoint, port);
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = serve_render_channel(bound, move |ip| endpoint.allows_peer(ip), hub) {
+            eprintln!("bridge: 渲染下行退出: {}", e);
         }
     });
     FrameChannelStatus::Ready { port }
@@ -341,6 +396,7 @@ fn handle_client(
                         let st = state.lock().unwrap();
                         let (accepted, dropped) = st.frame.lock().unwrap().stats();
                         let mounted = st.frame.lock().unwrap().mounted();
+                        let hub = st.hub.stats();
                         json!({
                             "type": "app_stats",
                             "seq": seq,
@@ -350,6 +406,14 @@ fn handle_client(
                                 "mounted": mounted.map(|WindowId(id)| id),
                                 "accepted": accepted,
                                 "dropped": dropped,
+                            },
+                            "render": {
+                                "status": st.render_status.label(),
+                                "port": st.render_status.port(),
+                                "subscribers": hub.subscribers,
+                                "published": hub.published,
+                                "delivered": hub.taken,
+                                "dropped_stale": hub.dropped_stale,
                             },
                         })
                     };

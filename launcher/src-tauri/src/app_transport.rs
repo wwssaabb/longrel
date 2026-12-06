@@ -109,6 +109,22 @@ pub fn bridge_addr(peer_address: &str) -> Result<String, String> {
     Ok(format!("{}:38117", host))
 }
 
+/// F7：由对端地址拼渲染下行端口（38119），拆成 (host, port) 供渲染端配置。
+///
+/// 与 `bridge_addr` 共用同一个 host，端口固定为下行口——渲染端连错到 38118 会把
+/// 自己当成采集源，方向相反，必须从一开始就分开。
+pub fn render_addr(peer_address: &str) -> Result<(String, u16), String> {
+    let host = peer_address.trim();
+    if host.is_empty() {
+        return Err("还没有填另一台电脑的地址，先到首次设置里填好".to_string());
+    }
+    if host.contains(':') {
+        // 对端地址应为纯主机名/IP；带端口会让"哪个端口是控制口"变得含混。
+        return Err(format!("对端地址只填 IP 或主机名，不要带端口：{}", host));
+    }
+    Ok((host.to_string(), kvm_appstream::RENDER_PORT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +174,17 @@ mod tests {
     fn bridge_addr_is_fail_closed_on_empty_host() {
         assert!(bridge_addr("").is_err());
         assert_eq!(bridge_addr(" 192.168.1.20 ").unwrap(), "192.168.1.20:38117");
+    }
+
+    #[test]
+    fn render_addr_uses_downstream_port_and_rejects_port_suffix() {
+        assert_eq!(
+            render_addr(" 192.168.1.20 ").unwrap(),
+            ("192.168.1.20".to_string(), 38119),
+            "渲染端必须连下行口 38119"
+        );
+        assert!(render_addr("").is_err());
+        assert!(render_addr("192.168.1.20:38117").is_err(), "带端口必须拒绝");
     }
 
     #[test]

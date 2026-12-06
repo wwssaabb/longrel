@@ -11,7 +11,7 @@ use kvm_launcher::app_panel::{
     local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL,
 };
 use kvm_launcher::app_transport::{
-    attach_message, bridge_addr, detach_message, request_windows, send_and_confirm,
+    attach_message, bridge_addr, detach_message, render_addr, request_windows, send_and_confirm,
 };
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
@@ -40,7 +40,7 @@ use serde::Serialize;
 use tauri_plugin_updater::UpdaterExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use kvm_appstream::WindowId;
+use kvm_appstream::{FrameView, RenderConfig, WindowId};
 
 /// 被后台看门狗线程与 Tauri 命令共享的运行时。
 /// 单一 Mutex 包 supervisor/watchdog/plan/logger，避免多锁嵌套死锁。
@@ -60,6 +60,8 @@ struct LauncherState {
     config: Arc<Mutex<AppConfig>>,
     /// F16 面板状态：独立锁，不与看门狗/更新共享，避免阻塞 2s tick。
     panel: Arc<Mutex<AppPanel>>,
+    /// F7 渲染端：None = 未开始显示。独立锁，收帧线程不碰运行时锁。
+    frame: Arc<Mutex<Option<Arc<FrameView>>>>,
 }
 
 impl Default for LauncherState {
@@ -75,6 +77,7 @@ impl Default for LauncherState {
             })),
             config: Arc::new(Mutex::new(config.clone())),
             panel: Arc::new(Mutex::new(AppPanel::new(local_device_id(&config)))),
+            frame: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -878,7 +881,7 @@ fn app_panel_open(app: tauri::AppHandle) -> Result<(), String> {
         WebviewUrl::App("app-panel.html".into()),
     )
     .title("应用映射")
-    .inner_size(720.0, 560.0)
+    .inner_size(900.0, 760.0)
     .center()
     .resizable(true)
     .build()
@@ -980,6 +983,120 @@ fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView
     Ok(panel.view(&config))
 }
 
+// ───────────────────────────── F7：B 端画面显示 ─────────────────────────────
+
+/// 渲染端状态视图（前端只读，不参与判定）。
+#[derive(Serialize)]
+struct FrameStatusView {
+    ready: bool,
+    host: String,
+    port: u16,
+    max_width: u32,
+    connected: bool,
+    received: u64,
+    encoded: u64,
+    rejected: u64,
+    dropped_stale: u64,
+    connect_failures: u64,
+}
+
+fn frame_status_of(view: &Arc<FrameView>) -> FrameStatusView {
+    let cfg = view.config();
+    let stats = view.stats();
+    FrameStatusView {
+        ready: true,
+        host: cfg.host,
+        port: cfg.port,
+        max_width: cfg.max_width,
+        connected: stats.connected,
+        received: stats.received,
+        encoded: stats.encoded,
+        rejected: stats.rejected,
+        dropped_stale: stats.dropped_stale,
+        connect_failures: stats.connect_failures,
+    }
+}
+
+/// F7：开始接收对端画面。连的是下行口 38119（不是采集口 38118）。
+/// 配置非法 / 对端地址未填时直接报错，不启动一个注定失败的连接。
+#[tauri::command]
+fn app_frame_open(state: tauri::State<'_, LauncherState>) -> Result<FrameStatusView, String> {
+    let config = load_config(&config_path());
+    let (host, port) = render_addr(&config.peer_address)?;
+    let view = Arc::new(FrameView::new(RenderConfig {
+        host,
+        port,
+        max_width: 1280,
+        jpeg_quality: 70,
+    }));
+    view.connect()?;
+    let mut slot = state.frame.lock().map_err(|e| e.to_string())?;
+    if let Some(prev) = slot.take() {
+        prev.request_stop();
+    }
+    *slot = Some(Arc::clone(&view));
+    Ok(frame_status_of(&view))
+}
+
+/// F7：停止接收（幂等）。已挂载的窗口不受影响，只是 B 端不再显示。
+#[tauri::command]
+fn app_frame_close(state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+    let mut slot = state.frame.lock().map_err(|e| e.to_string())?;
+    if let Some(view) = slot.take() {
+        view.request_stop();
+    }
+    Ok(())
+}
+
+/// F7：当前状态。未开始时 `ready=false`，计数全 0（不伪造"正在显示"）。
+#[tauri::command]
+fn app_frame_status(state: tauri::State<'_, LauncherState>) -> Result<FrameStatusView, String> {
+    let slot = state.frame.lock().map_err(|e| e.to_string())?;
+    match slot.as_ref() {
+        Some(view) => Ok(frame_status_of(view)),
+        None => Ok(FrameStatusView {
+            ready: false,
+            host: String::new(),
+            port: 0,
+            max_width: 0,
+            connected: false,
+            received: 0,
+            encoded: 0,
+            rejected: 0,
+            dropped_stale: 0,
+            connect_failures: 0,
+        }),
+    }
+}
+
+/// F7：取一帧画面（JPEG 二进制）。二进制布局：seq(8) + 宽(4) + 高(4) + JPEG。
+///
+/// 返回空字节数组表示"这段时间没有新帧"——不是错误，前端继续等即可。
+/// 必须 `async`：等帧会阻塞到 timeout，放在主线程会卡住窗口。
+#[tauri::command(async)]
+fn app_frame_next(
+    after_seq: u64,
+    timeout_ms: u64,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<tauri::ipc::Response, String> {
+    let view = {
+        let slot = state.frame.lock().map_err(|e| e.to_string())?;
+        slot.as_ref()
+            .cloned()
+            .ok_or_else(|| "还没有开始接收画面，先点「开始显示」".to_string())?
+    };
+    let wait = Duration::from_millis(timeout_ms.clamp(50, 5_000));
+    let Some(frame) = view.next(after_seq, wait) else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let mut buf = Vec::with_capacity(16 + frame.jpeg.len());
+    buf.extend_from_slice(&frame.seq.to_be_bytes());
+    buf.extend_from_slice(&frame.width.to_be_bytes());
+    buf.extend_from_slice(&frame.height.to_be_bytes());
+    buf.extend_from_slice(&frame.jpeg);
+    Ok(tauri::ipc::Response::new(buf))
+}
+
 fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
@@ -1018,7 +1135,11 @@ fn main() {
             app_panel_select_peer,
             app_panel_refresh,
             app_panel_mount,
-            app_panel_unmount
+            app_panel_unmount,
+            app_frame_open,
+            app_frame_close,
+            app_frame_status,
+            app_frame_next
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");

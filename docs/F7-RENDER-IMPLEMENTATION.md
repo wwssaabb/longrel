@@ -1,0 +1,76 @@
+# F7：B 端渲染（画面到显示）实现说明
+
+阶段 F 的第十三～十四批把「采集端 → bridge → 渲染端」的数据通路打通，但帧到 bridge
+就只做计数。本批（F7）补齐最后一段：**帧真正落到 B 端屏幕上**。
+
+## 1. 三层端口，方向不能混
+
+| 端口 | 方向 | 用途 |
+|---|---|---|
+| 38117 | B ↔ A（JSON-lines） | 控制：握手、挂载、窗口清单、诊断 |
+| 38118 | 采集端 → bridge | 上行帧：WGC 采集进程推原始 BGRA |
+| 38119 | bridge → 渲染端 | 下行帧：bridge 广播给 B 机 |
+
+为什么必须分开上下行：bridge 是唯一知道「当前挂载哪个窗口」的一侧，由它做窗口准入再
+广播，渲染端就不可能看到未挂载窗口的画面。若让采集端直连渲染端，A 机内网的采集进程
+与 B 机的连接关系会纠缠不清，而且窗口准入判定要复制一份到采集端。
+
+默认都只绑回环；跨机必须显式开 `--frame-lan` / `--render-lan`，对端准入仍是「本机或私网」，
+公网来源一律拒绝（帧通道当前无鉴权）。
+
+## 2. bridge 内部：FrameHub 广播
+
+`appstream/src/frame_hub.rs`：
+
+- `FrameHub::publish(header, payload)`：像素装进 `Arc<Vec<u8>>`，每个订阅者只增引用计数。
+  一帧 14 MB，若每个渲染端各持一份，两个客户端就是 28 MB/帧。
+- 每个订阅者是**单槽**：槽位里已有未取走的帧时，新帧覆盖旧的并计 `dropped_stale`。
+  排队会让延迟越堆越长；远程应用要的是「当前画面」，不是「错过的每一帧」。
+- 订阅者上限 `MAX_SUBSCRIBERS = 4`，超出直接关连接（无鉴权通道不能任人连）。
+- 不做准入判断：是否属于挂载窗口由 `FrameSession` 决定，`publish` 只分发已放行的帧。
+
+`appstream/src/frame_channel.rs::serve_render_channel`：accept → 准入 → 每连接一个线程 →
+订阅 hub → `poll(500ms)` 取帧 → `send_frame` 写出。写失败即断连并自动退订。
+
+## 3. 渲染端：收帧 → 降采样 → JPEG
+
+`appstream/src/frame_view.rs`。**必须压缩**：2560×1392 BGRA 单帧约 14 MB，60 fps 是
+840 MB/s；即便当前直通编码只有约 5 fps，也要 70 MB/s，跨机推不动，canvas 每帧重建
+ImageData 也扛不住。降到 1280 宽 + JPEG(q70) 后约 56 KB/帧。
+
+- `downscale_bgra`：最近邻 + BGRA→RGB，源比目标窄时不放大。长度/尺寸不自洽直接拒绝。
+- `encode_jpeg`：`jpeg-encoder` 0.6（纯 Rust、无 C 依赖、1.84 可用；0.7 需 1.89+）。
+- `FrameView::next(after_seq, timeout)`：只在有**更新**的帧时返回，同一 seq 不重复投递。
+- 断线自动重连（1s 退避），读超时 500ms 用于周期性检查停止标志。
+
+## 4. launcher 与 UI
+
+命令：`app_frame_open` / `app_frame_close` / `app_frame_status` / `app_frame_next`。
+
+`app_frame_next` 是 `#[tauri::command(async)]`（等帧会阻塞到 timeout，放主线程会卡窗口），
+返回 `tauri::ipc::Response`（二进制 Raw）。字节布局：`seq(8) + 宽(4) + 高(4) + JPEG`，
+空数组表示「这段时间没有新帧」，不是错误。
+
+`ui-product/app-panel.html`：挂载成功后自动开始接收，`pump()` 循环取帧 →
+`createImageBitmap(blob)` → 画到 canvas；显示尺寸、fps、当前帧号；取消挂载时停止。
+
+## 5. 验证
+
+- 纯逻辑单测：`frame_hub` 11 项（含慢消费者只拿最新帧、退订、上限、不补发历史帧）、
+  `frame_view` 13 项（RGB 顺序、不放大、长度不自洽拒绝、JPEG SOI/EOI、不重复投递、
+  坏帧不污染管线）。
+- 三条 TCP 端到端：`bridge/tests/render_stream.rs` 3 项（挂载窗口的帧到渲染端、
+  非挂载窗口的帧不进下行、无渲染端时只计数不报错、下行关闭不阻止挂载）。
+- 真机：真实 bridge（`--features app-windows`）+ 真实 WGC 采集（Chrome 2560×1392）+
+  `frame_view_probe`，得到 seq=1、1280×696、JPEG 56 KB 的真实画面（人工核验内容可读、
+  无 B/R 通道错位）；`app_stats` 三处计数一致：`frame.accepted=1`、
+  `render.published=1`、`render.delivered=1`、`subscribers=1`。
+
+## 6. 已知边界（未做，别当成已做）
+
+- **UI 点击路径未在真机点过**：canvas 出画依赖 Tauri 二进制响应 → `ArrayBuffer`，
+  类型链已核对（`InvokeResponseBody::Raw`），并做了 ArrayBuffer/视图/数组三种形态的
+  兼容兜底，但「点挂载 → 看见画面」没有实机点按记录。
+- 采集端只在窗口内容变化时出帧（WGC 语义），静止窗口只会推 1 帧，不是丢帧。
+- 仍是 `RawBgraCodec` 直通，约 5 fps；压缩编码（F5 最终方案）未做。
+- WGC 帧池 resize（窗口改尺寸）未处理；跨机两机联调未跑；38119 的 MSI 防火墙规则未加。

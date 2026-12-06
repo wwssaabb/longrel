@@ -51,6 +51,16 @@ fn main() -> std::io::Result<()> {
         Some(ep)
     };
 
+    // F7：渲染下行端口 38119。默认回环（同机联调）；B 机要看必须 --render-lan。
+    let render_endpoint = if parsed.render_disabled {
+        println!("bridge: 渲染下行已关闭（--no-render），B 端将看不到画面");
+        None
+    } else {
+        let ep = parsed.render_endpoint.unwrap_or_else(FrameEndpoint::render_loopback);
+        println!("bridge: 渲染下行端点 {}（{}）", ep, ep.port);
+        Some(ep)
+    };
+
     let bootstrap = match parsed.seats_path {
         Some(path) => {
             // 座位表是切换约束：文件损坏时拒绝启动，不静默降级成"谁都能切"。
@@ -79,6 +89,8 @@ fn main() -> std::io::Result<()> {
         kvm_bridge::ServeOptions {
             frame_endpoint,
             frame_port_tx: None,
+            render_endpoint,
+            render_port_tx: None,
         },
     )
 }

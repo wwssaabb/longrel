@@ -44,11 +44,16 @@ pub struct CliArgs {
     pub frame_endpoint: Option<FrameEndpoint>,
     /// `--no-frame`：显式关闭帧通道（此时 app_attach 会 fail-closed）。
     pub frame_disabled: bool,
+    /// F7 渲染下行端点。None = 未显式指定，由 `main` 落到默认回环。
+    pub render_endpoint: Option<FrameEndpoint>,
+    /// `--no-render`：显式关闭下行（B 机看不到画面，但挂载与采集照常）。
+    pub render_disabled: bool,
 }
 
 /// 解析 bridge 命令行。
 /// 座位表：`--seats <path>` / `--seat-limit <n>`；
-/// 帧通道：`--frame-lan`（绑 0.0.0.0）/ `--frame-bind <ip:port>` / `--no-frame`。
+/// 帧通道：`--frame-lan`（绑 0.0.0.0）/ `--frame-bind <ip:port>` / `--no-frame`；
+/// 渲染下行：`--render-lan` / `--render-bind <ip:port>` / `--no-render`。
 pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
     let mut i = 0;
@@ -90,12 +95,35 @@ pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
                     Some(FrameEndpoint::parse(value).map_err(|e| format!("--frame-bind {}", e))?);
             }
             "--no-frame" => parsed.frame_disabled = true,
+            "--render-lan" => {
+                if parsed.render_endpoint.is_some() {
+                    return Err("--render-lan 与 --render-bind 不能同时使用".to_string());
+                }
+                parsed.render_endpoint = Some(FrameEndpoint::render_lan());
+            }
+            "--render-bind" => {
+                i += 1;
+                let value = args.get(i).ok_or("--render-bind 缺少地址")?;
+                if value.starts_with("--") {
+                    return Err("--render-bind 缺少地址".to_string());
+                }
+                if parsed.render_endpoint.is_some() {
+                    return Err("--render-bind 与 --render-lan 不能同时使用".to_string());
+                }
+                parsed.render_endpoint = Some(
+                    FrameEndpoint::parse(value).map_err(|e| format!("--render-bind {}", e))?,
+                );
+            }
+            "--no-render" => parsed.render_disabled = true,
             other => return Err(format!("未知参数：{}", other)),
         }
         i += 1;
     }
     if parsed.frame_disabled && parsed.frame_endpoint.is_some() {
         return Err("--no-frame 与 --frame-lan/--frame-bind 不能同时使用".to_string());
+    }
+    if parsed.render_disabled && parsed.render_endpoint.is_some() {
+        return Err("--no-render 与 --render-lan/--render-bind 不能同时使用".to_string());
     }
     Ok(parsed)
 }
@@ -142,6 +170,32 @@ mod tests {
         assert!(parse_argv(&["--frame-bind"]).is_err());
         assert!(parse_argv(&["--frame-bind", "127.0.0.1:0"]).is_err(), "端口 0 必须拒绝");
         assert!(parse_argv(&["--frame-bind", "example.com:38118"]).is_err());
+    }
+
+    #[test]
+    fn parses_render_flags() {
+        let lan = parse_argv(&["--render-lan"]).unwrap();
+        assert_eq!(lan.render_endpoint, Some(FrameEndpoint::render_lan()));
+        assert_eq!(lan.render_endpoint.unwrap().port, 38119, "下行必须是 38119");
+
+        let custom = parse_argv(&["--render-bind", "192.168.1.9:38119"]).unwrap();
+        assert_eq!(custom.render_endpoint.unwrap().port, 38119);
+
+        let off = parse_argv(&["--no-render"]).unwrap();
+        assert!(off.render_disabled);
+        assert_eq!(off.render_endpoint, None);
+        // 上下行互不影响：关下行不关上行。
+        assert!(!off.frame_disabled);
+        assert_eq!(off.frame_endpoint, None);
+    }
+
+    #[test]
+    fn render_flag_conflicts_are_rejected() {
+        assert!(parse_argv(&["--render-lan", "--render-bind", "127.0.0.1:38119"]).is_err());
+        assert!(parse_argv(&["--no-render", "--render-lan"]).is_err());
+        assert!(parse_argv(&["--render-bind"]).is_err());
+        assert!(parse_argv(&["--render-bind", "127.0.0.1:0"]).is_err());
+        assert!(parse_argv(&["--render-bind", "example.com:38119"]).is_err());
     }
 
     #[test]
