@@ -42,13 +42,46 @@ fn send_and_read(addr: std::net::SocketAddr, line: &str) -> Vec<serde_json::Valu
     out
 }
 
+fn start_server_with_provider() -> std::net::SocketAddr {
+    use kvm_appstream::{Rect, WindowId, WindowInfo};
+    use kvm_bridge::app_router::FnWindowListProvider;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider = FnWindowListProvider(|| {
+        vec![WindowInfo {
+            id: WindowId(42), title: "记事本".into(), pid: 7,
+            rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
+        }]
+    });
+    thread::spawn(move || {
+        let _ = kvm_bridge::serve_with_app_provider(
+            listener,
+            kvm_bridge::NoopInjector,
+            std::sync::Arc::new(provider),
+        );
+    });
+    addr
+}
+
 #[test]
-fn app_list_routes_to_app_ack_without_kvm_side_effect() {
+fn app_list_with_provider_returns_real_windows_over_tcp() {
+    let addr = start_server_with_provider();
+    let out = send_and_read(addr, r#"{"type":"app_list","seq":9}"#);
+    assert!(
+        out.iter().any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 42),
+        "带 provider 时 app_list 应回真实窗口清单，实际: {:?}", out
+    );
+}
+
+#[test]
+fn app_list_without_provider_fails_closed_without_kvm_side_effect() {
     let addr = start_server();
     let out = send_and_read(addr, r#"{"type":"app_list","seq":1}"#);
+    // A 机未接采集端：明确报 no_window_provider，不返回空清单冒充"没有窗口"。
     assert!(
-        out.iter().any(|v| v["type"] == "app_ack"),
-        "app_list 应回 app_ack，实际: {:?}", out
+        out.iter().any(|v| v["type"] == "app_error" && v["reason"] == "no_window_provider"),
+        "未接 provider 时 app_list 应 fail-closed，实际: {:?}", out
     );
     assert!(
         out.iter().any(|v| v["type"] == "ack"),
@@ -75,7 +108,8 @@ fn app_message_does_not_advance_kvm_seq_watermark() {
 
     // 复用同一 server：用两个连接（D9 hook 每消息一条连接，跨连接共享 BridgeState）
     let out1 = send_and_read(addr, r#"{"type":"app_list","seq":100}"#);
-    assert!(out1.iter().any(|v| v["type"] == "app_ack"));
+    // 无 provider 时回 app_error，但协议 seq 水位仍被消费（app_list 本身合法）。
+    assert!(out1.iter().any(|v| v["type"] == "app_error" || v["type"] == "app_ack"));
     let out2 = send_and_read(addr, r#"{"type":"switch","seq":50}"#);
     assert!(
         out2.iter().any(|v| v["type"] == "state"),

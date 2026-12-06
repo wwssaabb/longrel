@@ -66,7 +66,17 @@ pub fn serve_with_injector<I: KeyInjector + 'static>(
     listener: TcpListener,
     injector: I,
 ) -> std::io::Result<()> {
-    serve_inner(listener, None, Arc::new(injector))
+    serve_inner(listener, None, Arc::new(injector), None)
+}
+
+/// F3：带窗口清单提供者启动（A 机采集端）。app_list 消息将返回真实窗口清单。
+/// 其余行为与 `serve_with_injector` 一致（KVM 零回归）。
+pub fn serve_with_app_provider<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    injector: I,
+    provider: Arc<dyn app_router::WindowListProvider>,
+) -> std::io::Result<()> {
+    serve_inner(listener, None, Arc::new(injector), Some(provider))
 }
 
 /// G7 + D10：带座位表和自定义注入器启动。
@@ -79,13 +89,14 @@ pub fn serve_with_seats_and_injector<I: KeyInjector + 'static>(
     let mut table = SeatTable::with_limit(limit);
     let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
     table.restore(&snapshots);
-    serve_inner(listener, Some(table), Arc::new(injector))
+    serve_inner(listener, Some(table), Arc::new(injector), None)
 }
 
 fn serve_inner(
     listener: TcpListener,
     seat_table: Option<SeatTable>,
     injector: Arc<dyn KeyInjector>,
+    window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
 ) -> std::io::Result<()> {
     let limit = seat_table
         .as_ref()
@@ -95,7 +106,10 @@ fn serve_inner(
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
         seat_table,
-        app_router: AppRouter::new(),
+        app_router: match window_provider {
+            Some(p) => AppRouter::new().with_window_provider(p),
+            None => AppRouter::new(),
+        },
     }));
     for stream in listener.incoming() {
         match stream {

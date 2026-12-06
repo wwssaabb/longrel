@@ -10,6 +10,7 @@ pub mod arbiter;
 pub mod boundary;
 pub mod capture;
 pub mod capture_policy;
+pub mod enum_windows;
 pub mod filter;
 pub mod frame;
 pub mod launcher;
@@ -20,6 +21,8 @@ pub mod publish;
 pub mod session;
 pub mod transport;
 pub mod window_tree;
+#[cfg(all(windows, feature = "wgc-real"))]
+pub mod enum_windows_win;
 #[cfg(all(windows, feature = "wgc-real"))]
 pub mod wgc_native;
 
@@ -34,6 +37,10 @@ pub use capture::{
 pub use capture_policy::{
     DpiAwareness, FullscreenDecision, appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap,
     fullscreen_decision, minimize_action,
+};
+pub use enum_windows::{
+    RawWindow, build_window_list, dedupe_by_hwnd, drop_untitled, exe_basename, to_candidate,
+    window_id_from_hwnd,
 };
 pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
 pub use frame::{
@@ -52,7 +59,7 @@ pub use window_tree::{
     ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
     canvas_to_client, compose_tree, diff_tree, hit_test, owner_reaches_root, union_bounds,
 };
-pub use kvm_mapping::{AppInput, FrameMeta, WindowId, WindowInfo, window_to_host};
+pub use kvm_mapping::{AppInput, FrameMeta, Rect, WindowId, WindowInfo, window_to_host};
 
 /// 会话三态：Local（本机）/ RemoteFull（整屏 KVM）/ RemoteApp（单窗口映射）。
 /// RemoteApp 是 Local 的子态——B 桌面始终可见，只有一个窗口"通往 A"。

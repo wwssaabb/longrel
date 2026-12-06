@@ -12,9 +12,26 @@
 //! `BridgeState.last_seq` 隔离，避免应用映射消息意外推进 KVM seq 水位。
 
 use kvm_appstream::{
-    AppMessage, ProtocolEffect, ProtocolSession, WindowId,
+    AppMessage, ProtocolEffect, ProtocolSession, WindowId, WindowInfo,
 };
 use serde_json::Value;
+
+/// 窗口清单提供者：由宿主侧（A 机采集端）实现真枚举。
+/// bridge 纯逻辑 crate 不依赖 Win32——通过 trait 注入，测试可用 mock。
+pub trait WindowListProvider: Send + Sync {
+    fn list_windows(&self) -> Vec<WindowInfo>;
+}
+
+/// 简单函数式 provider（方便宿主注入闭包）。
+pub struct FnWindowListProvider<F>(pub F);
+impl<F> WindowListProvider for FnWindowListProvider<F>
+where
+    F: Fn() -> Vec<WindowInfo> + Send + Sync,
+{
+    fn list_windows(&self) -> Vec<WindowInfo> {
+        (self.0)()
+    }
+}
 
 /// 路由结果：响应消息 + 需要交给采集端的 effect。
 #[derive(Debug, Clone, PartialEq)]
@@ -32,9 +49,10 @@ impl Default for AppRouteResult {
 }
 
 /// 应用映射路由器。包住 ProtocolSession，按 seq 幂等。
-#[derive(Debug, Clone, PartialEq)]
 pub struct AppRouter {
     session: ProtocolSession,
+    /// None = A 机未接采集端：app_list 明确报 no_window_provider，不返回假清单。
+    window_provider: Option<std::sync::Arc<dyn WindowListProvider>>,
 }
 
 impl Default for AppRouter {
@@ -45,7 +63,16 @@ impl Default for AppRouter {
 
 impl AppRouter {
     pub fn new() -> Self {
-        Self { session: ProtocolSession::new() }
+        Self { session: ProtocolSession::new(), window_provider: None }
+    }
+
+    /// 注入窗口清单提供者（A 机采集端）。未注入时 app_list 走 fail-closed。
+    pub fn with_window_provider(
+        mut self,
+        provider: std::sync::Arc<dyn WindowListProvider>,
+    ) -> Self {
+        self.window_provider = Some(provider);
+        self
     }
 
     /// 判断一个 kind 是否为应用映射消息（`app_` 前缀）。
@@ -68,6 +95,7 @@ impl AppRouter {
             }
         };
         let seq = msg.seq();
+        let is_app_list = matches!(msg, AppMessage::AppList { .. });
         let effect = self.session.handle(&msg);
         let mut result = AppRouteResult::default();
         match effect {
@@ -79,9 +107,32 @@ impl AppRouter {
             other => {
                 // 把 effect 交给采集端，同时回一条 ack 型响应（含 seq）。
                 result.effects.push(other);
-                result.responses.push(serde_json::json!({
-                    "type": "app_ack", "seq": seq,
-                }));
+                if is_app_list {
+                    // app_list 特殊：有 provider 时回真实清单（app_windows），否则明确报错。
+                    match &self.window_provider {
+                        Some(p) => {
+                            let windows = p.list_windows();
+                            result.responses.push(serde_json::json!({
+                                "type": "app_ack", "seq": seq,
+                            }));
+                            result.responses.push(serde_json::json!({
+                                "type": "app_windows", "seq": seq, "windows": windows,
+                            }));
+                        }
+                        None => {
+                            // fail-closed：未接采集端不返回空清单冒充"没有窗口"。
+                            result.responses.clear();
+                            result.effects.clear();
+                            result.responses.push(serde_json::json!({
+                                "type": "app_error", "reason": "no_window_provider", "seq": seq,
+                            }));
+                        }
+                    }
+                } else {
+                    result.responses.push(serde_json::json!({
+                        "type": "app_ack", "seq": seq,
+                    }));
+                }
             }
         }
         result
@@ -112,12 +163,31 @@ mod tests {
     }
 
     #[test]
-    fn route_app_list_returns_ack_and_effect() {
+    fn route_app_list_without_provider_fails_closed() {
         let mut r = AppRouter::new();
         let out = r.route(&serde_json::json!({"type": "app_list", "seq": 1}));
+        // 未接采集端：明确报错，不返回空清单冒充"没有窗口"。
+        assert_eq!(out.responses[0]["type"], "app_error");
+        assert_eq!(out.responses[0]["reason"], "no_window_provider");
+        assert!(out.effects.is_empty());
+    }
+
+    #[test]
+    fn route_app_list_with_provider_returns_real_window_list() {
+        use kvm_appstream::{Rect, WindowId};
+        let provider = FnWindowListProvider(|| {
+            vec![WindowInfo {
+                id: WindowId(42), title: "记事本".into(), pid: 7,
+                rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
+            }]
+        });
+        let mut r = AppRouter::new().with_window_provider(std::sync::Arc::new(provider));
+        let out = r.route(&serde_json::json!({"type": "app_list", "seq": 3}));
         assert_eq!(out.effects, vec![ProtocolEffect::RequestWindowList]);
         assert_eq!(out.responses[0]["type"], "app_ack");
-        assert_eq!(out.responses[0]["seq"], 1);
+        assert_eq!(out.responses[1]["type"], "app_windows");
+        assert_eq!(out.responses[1]["windows"][0]["title"], "记事本");
+        assert_eq!(out.responses[1]["windows"][0]["id"], 42);
     }
 
     #[test]
