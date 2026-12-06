@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVM Deck · 快捷键设置 v0.3</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+  .win--hk { height: 620px; display: flex; flex-direction: column; }
+  .win--hk .win__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+  .bar .themebtn { margin-left: auto; }
+
+  .hkhead { margin: 0 0 var(--space-4); }
+  .hklist {
+    margin-top: var(--space-16);
+    flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .hkrow:last-child { border-bottom: 0; }
+
+  .hkfoot {
+    display: flex; align-items: center; gap: var(--space-8);
+    margin-top: auto; padding-top: var(--space-16);
+    border-top: 1px solid var(--color-border);
+  }
+  .hkfoot__right { margin-left: auto; display: flex; gap: var(--space-8); }
+
+  .hknote {
+    display: flex; align-items: flex-start; gap: var(--space-8);
+    margin: var(--space-12) 0 0;
+    font-size: var(--text-12); line-height: var(--leading-12);
+    color: var(--color-text-secondary);
+  }
+  .hknote svg { flex: none; margin-top: 1px; color: var(--color-text-tertiary); }
+  .hkmsg { margin: var(--space-8) 0 0; }
+
+  .hkrow__keys .kbd { font-size: var(--text-12); }
+  .pending { color: var(--color-primary); font-size: var(--text-12); }
+  .seatsline { display: flex; align-items: center; gap: var(--space-8); flex-wrap: wrap; }
+  .seatsline .chips { margin: 0; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-glyph" viewBox="0 0 18 18">
+    <rect x="1.4" y="4.6" width="15.2" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"></rect>
+    <path d="M4.4 7.6h1.2M7.4 7.6h1.2M10.4 7.6h1.2M13.4 7.6h1.2M4.4 10.4h1.2M7.4 10.4h6.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+  </symbol>
+  <symbol id="i-info" viewBox="0 0 14 14">
+    <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+    <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+    <circle cx="7" cy="4.1" r=".8" fill="currentColor"></circle>
+  </symbol>
+  <symbol id="i-min" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"></path></symbol>
+  <symbol id="i-close" viewBox="0 0 10 10"><path d="M2.4 2.4l5.2 5.2M7.6 2.4L2.4 7.6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"></path></symbol>
+</svg>
+
+<div class="bar">
+  <div class="bar__id">
+    <span class="bar__title">KVM Deck · 快捷键设置</span>
+    <span class="bar__meta">v0.3 · 480 px 窗口</span>
+  </div>
+  <span class="bar__hint" id="seatHint">当前 2 台被控</span>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">深色</button>
+</div>
+
+<main class="wrap">
+  <div class="grid">
+    <!-- ====================== 窗口 ====================== -->
+    <div class="win win--hk" id="win">
+      <div class="win__bar">
+        <svg class="win__glyph" width="16" height="16" aria-hidden="true"><use href="#i-glyph"></use></svg>
+        <span class="win__name">KVM Deck · 快捷键</span>
+        <div class="win__caps">
+          <button class="capbtn" type="button" aria-label="最小化"><svg width="10" height="10" aria-hidden="true"><use href="#i-min"></use></svg></button>
+          <button class="capbtn capbtn--close" type="button" id="capClose" aria-label="关闭"><svg width="10" height="10" aria-hidden="true"><use href="#i-close"></use></svg></button>
+        </div>
+      </div>
+
+      <div class="win__body">
+        <h1 class="win__head hkhead">快捷键</h1>
+        <p class="win__sub" style="margin-bottom:0">按自己的习惯改。点「修改」后，直接按下要用的组合。</p>
+
+        <ul class="hklist" id="hklist" aria-label="快捷键列表"></ul>
+
+        <p class="hkmsg fmsg" id="hkMsg" role="alert" hidden></p>
+
+        <div class="hkfoot">
+          <button class="linkbtn" type="button" id="resetAll">恢复默认</button>
+          <div class="hkfoot__right">
+            <button class="btn btn--secondary" type="button" id="cancel">取消</button>
+            <button class="btn btn--primary" type="button" id="save" disabled>保存</button>
+          </div>
+        </div>
+
+        <p class="hknote">
+          <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+          <span>Windows 自己占用的组合（如 <span class="mono-xs">Ctrl + Alt + Del</span>、<span class="mono-xs">Alt + Tab</span>）设了也不会生效，这里会直接拦下。</span>
+        </p>
+      </div>
+    </div>
+
+    <!-- ====================== 评审面板 ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">快捷键设置页，窗口固定 <strong>480 × 620</strong>。热键按<strong>座位编号</strong>直达：0 是本机，1、2 是连上的第一台、第二台。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">两组热键</h3>
+        <ul class="specs">
+          <li><b>来回切</b><span>滚轮，翻到下一台 / 上一台</span></li>
+          <li><b>直达</b><span>0 回本机，1 到第一台，2 到第二台</span></li>
+          <li><b>应用映射</b><span>弹出窗口列表</span></li>
+        </ul>
+        <p class="sec__body">直达键解决「轮换要点几下才知道到哪」：连三台时，按 <span class="mono-xs">Ctrl+Alt+0</span> 一定是回本机，不用数。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">编号跟着连接数变</h3>
+        <p class="sec__body">连几台就有几行：0 固定存在，1–N 按连接先后排。断开某台时它的键先留着，下次连上还是同一个键。</p>
+        <div class="seatsline">
+          <span class="sec__title" style="margin:0">评审用</span>
+          <div class="chips" id="seatsChips" role="group" aria-label="模拟连接台数">
+            <button class="chip" type="button" data-seats="1" aria-pressed="false">1 台</button>
+            <button class="chip" type="button" data-seats="2" aria-pressed="true">2 台</button>
+            <button class="chip" type="button" data-seats="3" aria-pressed="false">3 台</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">冲突怎么拦</h3>
+        <ul class="notes">
+          <li><strong>必须先按修饰键</strong>：只有单个字母的热键会在打字时误触，直接拒绝。</li>
+          <li><strong>表内不许重复</strong>：撞了会指出被哪个动作占用，不静默覆盖。</li>
+          <li><strong>系统占用直接拦</strong>：说了也是白设，不如当场换掉。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">要说清的一件事</h3>
+        <p class="sec__body">当前协议只有「切到对端 / 切回本机」两种目标，没有指定「第几台」的字段。这页是<strong>按多台目标设计的界面</strong>，真接两台需要后端和切换层支持目标会话，本轮没有假装它能跑。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">待你确认</h3>
+        <ul class="notes">
+          <li>编号从 <strong>0 = 本机</strong> 起，符合你说的用法；1 号是<strong>先连上的那台</strong>，不是窗口里排在前面的那台。</li>
+          <li>最多支持到 <strong>9 台</strong>（再往上会和数字键、两位数输入打架），超过就引导用托盘选，可以吗？</li>
+          <li>断开重连后，同一台是否保持原编号？现在写的是保持。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="pagefoot">
+    <span>hotkey-settings · 480 × 620 · tokens.css + components.css</span>
+    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var STORE = 'kvmdeck.hotkeys';
+
+  var state = { seats: 2 };
+  var keys = {};
+  var saved = {};
+  var dirty = false;
+  var editing = null;
+  var capturing = false;
+  var pendingMods = [];
+  var toastTimer = null;
+  var rows = {};
+  var actions = [];
+
+  var listEl = $('hklist');
+  var msgEl = $('hkMsg');
+  var saveBtn = $('save');
+
+  /* ---------------- 小工具 ---------------- */
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
+  }
+  function announce(msg) { $('live').textContent = msg; }
+  function clone(o) {
+    var r = {};
+    Object.keys(o).forEach(function (k) { r[k] = o[k].slice(); });
+    return r;
+  }
+  function readStore() {
+    try {
+      var raw = localStorage.getItem(STORE);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  /* ---------------- 座位与动作 ---------------- */
+  function defaultsFor(seats) {
+    var d = {
+      toggle: ['Ctrl', 'Alt', '滚轮'],
+      panel: ['Ctrl', 'Alt', 'M']
+    };
+    for (var i = 0; i <= seats; i++) {
+      d['seat' + i] = ['Ctrl', 'Alt', String(i)];
+    }
+    return d;
+  }
+
+  function actionsFor(seats) {
+    var a = [{ id: 'toggle', name: '切换控制权', desc: '按住滚轮，一台一台往前翻。' }];
+    for (var i = 0; i <= seats; i++) {
+      a.push({
+        id: 'seat' + i,
+        name: i === 0 ? '回到本机' : '切到第 ' + i + ' 台',
+        desc: i === 0 ? '第 0 台，就是这台电脑。' : '按连接顺序，第 ' + i + ' 台连上的电脑。'
+      });
+    }
+    a.push({ id: 'panel', name: '打开应用映射', desc: '直接弹出窗口列表。' });
+    return a;
+  }
+
+  function nameOf(id) {
+    for (var i = 0; i < actions.length; i++) {
+      if (actions[i].id === id) { return actions[i].name; }
+    }
+    return id;
+  }
+
+  /* ---------------- 键帽 ---------------- */
+  function keycap(text) {
+    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + text + '</kbd>';
+  }
+  function keysHTML(arr) {
+    var out = [];
+    arr.forEach(function (k, i) {
+      if (i > 0) { out.push(keycap('+')); }
+      out.push(keycap(k));
+    });
+    return out.join('');
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function paintRow(id) {
+    var row = rows[id];
+    if (!row || editing === id) { return; }
+    row.keys.innerHTML = keysHTML(keys[id]);
+    row.li.classList.remove('is-capturing');
+  }
+
+  function build() {
+    listEl.textContent = '';
+    rows = {};
+    actions = actionsFor(state.seats);
+
+    actions.forEach(function (a) {
+      var li = document.createElement('li');
+      li.className = 'hkrow';
+      li.dataset.act = a.id;
+
+      var main = document.createElement('div');
+      main.className = 'hkrow__main';
+      var name = document.createElement('p');
+      name.className = 'hkrow__name';
+      name.textContent = a.name;
+      main.appendChild(name);
+
+      var keysEl = document.createElement('div');
+      keysEl.className = 'hkrow__keys';
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'linkbtn';
+      btn.textContent = '修改';
+      btn.setAttribute('aria-label', '修改「' + a.name + '」的快捷键');
+
+      var desc = document.createElement('p');
+      desc.className = 'hkrow__desc';
+      desc.textContent = a.desc;
+
+      li.appendChild(main);
+      li.appendChild(keysEl);
+      li.appendChild(btn);
+      li.appendChild(desc);
+      listEl.appendChild(li);
+
+      rows[a.id] = { li: li, keys: keysEl, btn: btn };
+
+      btn.addEventListener('click', function () {
+        if (editing === a.id) { stopCapture(true); }
+        else { startCapture(a.id); }
+      });
+      paintRow(a.id);
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-seats]'), function (c) {
+      c.setAttribute('aria-pressed', String(Number(c.dataset.seats) === state.seats));
+    });
+    $('seatHint').textContent = '当前 ' + state.seats + ' 台被控';
+  }
+
+  /* ---------------- 录制 ---------------- */
+  var KEY_NAME = {
+    ' ': '空格', 'Spacebar': '空格', 'ArrowUp': '↑', 'ArrowDown': '↓',
+    'ArrowLeft': '←', 'ArrowRight': '→', 'PageUp': 'PgUp', 'PageDown': 'PgDn',
+    'Insert': 'Insert', 'Delete': 'Del', 'Escape': 'Esc', 'Enter': 'Enter',
+    'Tab': 'Tab', 'Backspace': '退格'
+  };
+
+  function keyLabel(e) {
+    var k = e.key;
+    if (KEY_NAME[k]) { return KEY_NAME[k]; }
+    if (/^F\d{1,2}$/.test(k)) { return k; }
+    if (k.length === 1) { return k.toUpperCase(); }
+    return k;
+  }
+
+  function currentMods(e) {
+    var m = [];
+    if (e.ctrlKey) { m.push('Ctrl'); }
+    if (e.altKey) { m.push('Alt'); }
+    if (e.shiftKey) { m.push('Shift'); }
+    if (e.metaKey) { m.push('Win'); }
+    return m;
+  }
+
+  function norm(k) {
+    var s = String(k).toLowerCase();
+    if (s === '滚轮') { return 'wheel'; }
+    if (s === 'win') { return 'meta'; }
+    return s;
+  }
+  function sig(arr) { return arr.map(norm).sort().join('+'); }
+  function hasModifier(arr) {
+    return arr.some(function (k) {
+      var s = norm(k);
+      return s === 'ctrl' || s === 'alt' || s === 'meta';
+    });
+  }
+
+  var RESERVED_RAW = [
+    'ctrl+alt+del', 'alt+tab', 'alt+shift+tab', 'ctrl+alt+tab',
+    'alt+f4', 'alt+space', 'ctrl+esc', 'ctrl+shift+esc',
+    'meta+l', 'meta+d', 'meta+e', 'meta+r', 'meta+tab', 'meta+s', 'meta+a'
+  ];
+  var RESERVED = RESERVED_RAW.map(function (s) {
+    return s.split('+').map(norm).sort().join('+');
+  });
+
+  function showPending() {
+    var row = rows[editing];
+    if (!row) { return; }
+    var txt = pendingMods.length
+      ? '按住 ' + pendingMods.join(' + ') + ' + …'
+      : '请按下组合键';
+    row.keys.innerHTML = '<span class="pending">' + txt + '</span>';
+  }
+
+  function startCapture(id) {
+    if (capturing) { stopCapture(true); }
+    editing = id;
+    capturing = true;
+    pendingMods = [];
+    var row = rows[id];
+    row.li.classList.add('is-capturing');
+    row.li.classList.remove('has-error');
+    var err = row.li.querySelector('.hkrow__err');
+    if (err) { err.remove(); }
+    row.btn.textContent = '取消';
+    row.btn.setAttribute('aria-label', '取消修改');
+    showPending();
+    msgEl.hidden = true;
+
+    document.addEventListener('keydown', onKey, true);
+    row.li.addEventListener('wheel', onWheel, { passive: false });
+    announce('请输入「' + nameOf(id) + '」的新组合键，按 Esc 取消');
+  }
+
+  function stopCapture(quiet) {
+    if (!capturing) { return; }
+    var id = editing;
+    var row = rows[id];
+    document.removeEventListener('keydown', onKey, true);
+    if (row) {
+      row.li.removeEventListener('wheel', onWheel, { passive: false });
+      row.li.classList.remove('is-capturing');
+      row.btn.textContent = '修改';
+      row.btn.setAttribute('aria-label', '修改「' + nameOf(id) + '」的快捷键');
+    }
+    capturing = false;
+    editing = null;
+    pendingMods = [];
+    paintRow(id);
+    if (!quiet) { announce('已取消修改'); }
+  }
+
+  function onKey(e) {
+    if (!capturing) { return; }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      stopCapture(true);
+      toast('已取消，什么都没改。');
+      return;
+    }
+    e.preventDefault(); e.stopPropagation();
+
+    if (e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift' || e.key === 'Meta') {
+      pendingMods = currentMods(e);
+      showPending();
+      return;
+    }
+    var combo = currentMods(e);
+    combo.push(keyLabel(e));
+    finish(combo);
+  }
+
+  function onWheel(e) {
+    if (!capturing) { return; }
+    e.preventDefault();
+    var combo = currentMods(e);
+    combo.push('滚轮');
+    finish(combo);
+  }
+
+  function finish(combo) {
+    var id = editing;
+    var problem = check(combo, id);
+    if (problem) {
+      /* 拒绝即退出录制：否则键帽停在「请按下组合键」，用户会以为原来的键被清空了 */
+      stopCapture(true);
+      showError(id, problem);
+      return;
+    }
+    keys[id] = combo;
+    stopCapture(true);
+    setDirty(true);
+    toast('改成了 ' + combo.join(' + ') + '，别忘了保存。');
+    announce(nameOf(id) + ' 现在是 ' + combo.join(' + '));
+  }
+
+  function check(combo, selfId) {
+    if (combo.length < 2 || !hasModifier(combo)) {
+      return '至少要带 Ctrl 或 Alt 再加一个键。单个键会在打字时误触。';
+    }
+    var s = sig(combo);
+    for (var i = 0; i < actions.length; i++) {
+      var a = actions[i];
+      if (a.id !== selfId && keys[a.id] && sig(keys[a.id]) === s) {
+        return '这个组合已经被「' + a.name + '」用了。换一个，或先改掉那边。';
+      }
+    }
+    if (RESERVED.indexOf(s) >= 0) {
+      return 'Windows 自己用这个组合，设了也不会生效。换一个。';
+    }
+    return '';
+  }
+
+  function showError(id, msg) {
+    var row = rows[id];
+    row.li.classList.add('has-error');
+    var p = row.li.querySelector('.hkrow__err');
+    if (!p) {
+      p = document.createElement('p');
+      p.className = 'hkrow__err';
+      row.li.appendChild(p);
+    }
+    p.textContent = msg;
+    msgEl.hidden = true;
+    announce(msg);
+    row.btn.focus();
+  }
+
+  /* ---------------- 保存 / 取消 / 恢复 / 台数 ---------------- */
+  function setDirty(v) {
+    dirty = v;
+    saveBtn.disabled = !v;
+    saveBtn.textContent = '保存';
+  }
+
+  function save() {
+    if (!dirty) { return; }
+    saved = clone(keys);
+    var out = readStore() || {};
+    Object.keys(keys).forEach(function (k) { out[k] = keys[k]; });
+    try {
+      localStorage.setItem(STORE, JSON.stringify(out));
+    } catch (e) { /* 原型不阻断 */ }
+    setDirty(false);
+    toast('快捷键已保存，立刻按新的来。');
+    announce('快捷键已保存');
+  }
+
+  function cancel() {
+    if (!dirty) {
+      toast('没有改动。原型里这里会关掉设置窗。');
+      return;
+    }
+    keys = clone(saved);
+    actions.forEach(function (a) { paintRow(a.id); });
+    setDirty(false);
+    toast('已还原，没有保存。');
+    announce('已还原未保存的改动');
+  }
+
+  function resetAll() {
+    var d = defaultsFor(state.seats);
+    Object.keys(d).forEach(function (k) { keys[k] = d[k].slice(); });
+    actions.forEach(function (a) { paintRow(a.id); });
+    setDirty(true);
+    toast('已恢复成默认组合，点保存才生效。');
+    announce('已恢复默认快捷键，尚未保存');
+  }
+
+  function setSeats(n) {
+    if (n === state.seats) { return; }
+    if (capturing) { stopCapture(true); }
+    state.seats = n;
+    var d = defaultsFor(n);
+    /* 新出现的座位补默认键；已有座位的键不动（断开重连仍用同一个键） */
+    Object.keys(d).forEach(function (k) {
+      if (!keys[k]) { keys[k] = d[k].slice(); }
+    });
+    build();
+    setDirty(true);
+    toast('按 ' + n + ' 台被控显示，编号 1–' + n + ' 已就位。');
+    announce('模拟 ' + n + ' 台被控端');
+  }
+
+  /* ---------------- 深浅色 ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.textContent = dark ? '浅色' : '深色';
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+
+  /* ---------------- 启动 ---------------- */
+  var stored = readStore();
+  var initD = defaultsFor(state.seats);
+  Object.keys(initD).forEach(function (k) {
+    keys[k] = (stored && Array.isArray(stored[k]) && stored[k].length >= 2)
+      ? stored[k].slice()
+      : initD[k].slice();
+  });
+  saved = clone(keys);
+
+  build();
+  setDirty(false);
+
+  saveBtn.addEventListener('click', save);
+  $('cancel').addEventListener('click', cancel);
+  $('resetAll').addEventListener('click', resetAll);
+  $('capClose').addEventListener('click', function () {
+    toast('原型：关闭窗口会退出设置。');
+    announce('关闭设置窗口');
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-seats]'), function (c) {
+    c.addEventListener('click', function () { setSeats(Number(c.dataset.seats)); });
+  });
+
+  var params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') { applyTheme(true); }
+
+  document.addEventListener('keydown', function (e) {
+    if (capturing) { return; }
+    if (e.key === 't' || e.key === 'T') {
+      var tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input') { return; }
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+    }
+  });
+})();
+</script>
+</body>
+</html>

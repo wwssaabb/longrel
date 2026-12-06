@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVM Deck · 首次设置向导原型 v0.2</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+/* ==========================================================================
+   配置向导 · 页面专属样式
+   ========================================================================== */
+.win--wizard { height: 540px; display: flex; flex-direction: column; }
+.win--wizard .win__body {
+  flex: 1; min-height: 0;
+  padding: var(--space-24) var(--space-24) var(--space-16);
+  overflow-y: auto;
+}
+
+/* 三步进度 */
+.steps3 {
+  display: flex; align-items: center;
+  margin: 0 0 var(--space-24); padding: 0; list-style: none;
+}
+.step3 {
+  display: flex; align-items: center; gap: var(--space-8); flex: none;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary); white-space: nowrap;
+}
+.step3__num {
+  width: 22px; height: 22px; flex: none;
+  display: grid; place-items: center;
+  font-size: var(--text-12); font-weight: var(--weight-medium);
+  color: var(--color-text-tertiary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+}
+.step3[data-state="done"] { color: var(--color-text-secondary); }
+.step3[data-state="done"] .step3__num {
+  position: relative;
+  font-size: 0;
+  color: transparent;
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary-tint-strong);
+}
+.step3[data-state="done"] .step3__num::after {
+  content: "";
+  position: absolute; left: 50%; top: 50%;
+  width: 9px; height: 5px;
+  margin: -4px 0 0 -5px;
+  border-left: 1.5px solid var(--color-primary);
+  border-bottom: 1.5px solid var(--color-primary);
+  transform: rotate(-45deg);
+}
+.step3[data-state="current"] {
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+.step3[data-state="current"] .step3__num {
+  color: var(--color-on-primary);
+  background: var(--color-primary);
+  border: 1px solid var(--color-primary);
+  font-weight: var(--weight-semibold);
+}
+.step3__line {
+  flex: 1; min-width: var(--space-8); height: 1px;
+  margin: 0 var(--space-8);
+  background: var(--color-border);
+}
+
+/* 步骤内容 */
+.step h1 { outline: none; }
+.step .win__sub { margin-bottom: var(--space-16); }
+
+/* 角色卡 */
+.roles { display: grid; gap: var(--space-8); margin: 0; padding: 0; border: 0; }
+.role { display: block; cursor: pointer; }
+.role__input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.role__box {
+  display: flex; align-items: center; gap: var(--space-12);
+  padding: var(--space-12);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  transition: border-color var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+.role:hover .role__box { border-color: var(--color-border-strong); }
+.role__input:checked + .role__box {
+  border-color: var(--color-primary);
+  background: var(--color-primary-tint);
+}
+.role__input:focus-visible + .role__box { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.role__ico { flex: none; color: var(--color-text-secondary); }
+.role__input:checked + .role__box .role__ico { color: var(--color-primary); }
+.role__txt { display: grid; gap: 2px; min-width: 0; }
+.role__name {
+  font-size: var(--text-14); line-height: var(--leading-14);
+  font-weight: var(--weight-semibold);
+}
+.role__name em {
+  margin-left: var(--space-8);
+  font-style: normal; font-weight: var(--weight-regular);
+  font-size: var(--text-12); color: var(--color-text-secondary);
+}
+.role__desc { font-size: var(--text-12); line-height: var(--leading-12); color: var(--color-text-secondary); }
+.role__radio {
+  flex: none; width: 16px; height: 16px; margin-left: auto; position: relative;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+}
+.role__input:checked + .role__box .role__radio { border-color: var(--color-primary); }
+.role__input:checked + .role__box .role__radio::after {
+  content: ""; position: absolute; inset: 3px;
+  background: var(--color-primary); border-radius: 50%;
+}
+
+/* 被控端的本机地址 */
+.callout {
+  display: grid; gap: var(--space-8);
+  padding: var(--space-12);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+}
+.callout__head { font-size: var(--text-12); line-height: var(--leading-12); color: var(--color-text-secondary); }
+.callout__row { display: flex; align-items: center; gap: var(--space-8); }
+.mono-lg { font-family: var(--font-mono); font-size: var(--text-14); font-weight: var(--weight-medium); }
+
+/* 确认页汇总 */
+.summary {
+  margin: 0 0 var(--space-16); padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  overflow: hidden;
+}
+.summary__row {
+  display: flex; gap: var(--space-12);
+  padding: var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.summary__row:first-child { border-top: 0; }
+.summary__row dt {
+  flex: none; width: 72px;
+  font-size: var(--text-13); line-height: var(--leading-14);
+  color: var(--color-text-secondary);
+}
+.summary__row dd {
+  margin: 0; min-width: 0;
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8);
+  font-size: var(--text-14); line-height: var(--leading-14);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.kbd-plus { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.summary__keys.is-capturing { color: var(--color-primary); }
+.summary__keys .pending { color: var(--color-primary); font-weight: var(--weight-regular); font-size: var(--text-13); }
+.summary__keys .fmsg { margin: 0; }
+
+.notice {
+  display: flex; align-items: flex-start; gap: var(--space-8);
+  padding: var(--space-12);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  background: var(--color-primary-tint);
+  border: 1px solid var(--color-primary-tint-strong);
+  border-radius: var(--radius-8);
+}
+.notice svg { flex: none; margin-top: 1px; color: var(--color-primary); }
+.notice strong { color: var(--color-text); font-weight: var(--weight-semibold); }
+
+/* 底部动作条（跨满窗口宽） */
+.wiz__foot {
+  flex: none;
+  display: flex; align-items: center; gap: var(--space-12);
+  padding: var(--space-16) var(--space-24);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+.skipbtn {
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: var(--text-12);
+  color: var(--color-text-secondary);
+  text-decoration: underline; text-underline-offset: 2px;
+  cursor: pointer;
+}
+.skipbtn:hover { color: var(--color-text); }
+.skipbtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: 2px; }
+.skipbtn:disabled { color: var(--color-text-disabled); cursor: not-allowed; text-decoration: none; }
+.wiz__nav { margin-left: auto; display: flex; gap: var(--space-8); }
+.wiz__nav .btn--secondary { min-width: 88px; }
+.wiz__nav .btn--primary { min-width: 104px; }
+</style>
+</head>
+<body>
+
+<!-- ====================== 图标 ====================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-info" viewBox="0 0 14 14">
+      <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+      <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="7" cy="4.1" r=".8" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-controller" viewBox="0 0 20 20">
+      <rect x="1.8" y="6.2" width="16.4" height="9.2" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M4.8 9.2h1.6M8.2 9.2h1.6M11.6 9.2h1.6M4.8 12.2h8.4"
+            stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-controlled" viewBox="0 0 20 20">
+      <rect x="1.8" y="3.4" width="16.4" height="10.4" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M7 17h6M10 13.8V17" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <path d="M11.2 5.9v4.6l1.5-1.3 1.1 2.4 1.2-.6-1.1-2.4 1.9-.2z"
+            fill="currentColor" opacity=".85"></path>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 14 14">
+      <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ====================== 评审工具条 ====================== -->
+<header class="bar">
+  <div class="bar__id">
+    <span class="bar__title">KVM Deck · 首次设置</span>
+    <span class="bar__meta">v0.3 · 第 3 轮</span>
+  </div>
+  <div class="seg" role="group" aria-label="跳到某一步">
+    <button type="button" data-set-step="1" aria-pressed="true">1 选择角色</button>
+    <button type="button" data-set-step="2" aria-pressed="false">2 填写信息</button>
+    <button type="button" data-set-step="3" aria-pressed="false">3 确认启动</button>
+  </div>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">
+    <svg width="14" height="14" aria-hidden="true"><use href="#i-moon"></use></svg>
+    <span>深色</span>
+  </button>
+  <span class="bar__hint">按 1–3 跳步 · T 切深浅</span>
+</header>
+
+<main class="wrap">
+  <div class="grid">
+
+    <!-- ====================== 向导窗口 ====================== -->
+    <div class="win win--wizard" id="win" role="region" aria-label="首次设置向导">
+
+      <div class="win__bar">
+        <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
+          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+        </svg>
+        <span class="win__name">KVM Deck · 设置</span>
+        <div class="win__caps">
+          <button class="capbtn capbtn--close" type="button" aria-label="关闭" id="capClose">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor" stroke-width="1"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="win__body">
+        <div class="steps3" id="steps3" role="list" aria-label="设置步骤">
+          <div class="step3" role="listitem" data-step="1" aria-current="step">
+            <span class="step3__num" aria-hidden="true">1</span><span class="step3__name">选择角色</span>
+          </div>
+          <span class="step3__line" aria-hidden="true"></span>
+          <div class="step3" role="listitem" data-step="2">
+            <span class="step3__num" aria-hidden="true">2</span><span class="step3__name">填写信息</span>
+          </div>
+          <span class="step3__line" aria-hidden="true"></span>
+          <div class="step3" role="listitem" data-step="3">
+            <span class="step3__num" aria-hidden="true">3</span><span class="step3__name">确认启动</span>
+          </div>
+        </div>
+
+        <!-- 第 1 步 -->
+        <section class="step" id="step1" data-step="1">
+          <h1 class="win__head" id="h1" tabindex="-1">这台电脑做什么？</h1>
+          <p class="win__sub">两台电脑都要装 KVM Deck：一台选「控制端」，另一台选「被控端」。选错了之后也能改。</p>
+
+          <fieldset class="roles" id="roleGroup" aria-describedby="roleHint roleErr">
+            <legend class="sr-only">这台电脑的角色</legend>
+            <label class="role">
+              <input class="role__input" type="radio" name="role" value="controller">
+              <span class="role__box">
+                <svg class="role__ico" width="20" height="20" aria-hidden="true"><use href="#i-controller"></use></svg>
+                <span class="role__txt">
+                  <span class="role__name">控制端 <em>我来操作另一台</em></span>
+                  <span class="role__desc">用这台电脑的键鼠，控制另一台。</span>
+                </span>
+                <span class="role__radio" aria-hidden="true"></span>
+              </span>
+            </label>
+            <label class="role">
+              <input class="role__input" type="radio" name="role" value="controlled">
+              <span class="role__box">
+                <svg class="role__ico" width="20" height="20" aria-hidden="true"><use href="#i-controlled"></use></svg>
+                <span class="role__txt">
+                  <span class="role__name">被控端 <em>让对方操作这台</em></span>
+                  <span class="role__desc">另一台电脑的键鼠，可以控制这台。</span>
+                </span>
+                <span class="role__radio" aria-hidden="true"></span>
+              </span>
+            </label>
+          </fieldset>
+          <p class="hint" id="roleHint">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+            <span>不确定？想用鼠标键盘去操作另一台，这台就选控制端。</span>
+          </p>
+          <p class="fmsg fmsg--error" id="roleErr" role="alert" hidden></p>
+        </section>
+
+        <!-- 第 2 步 -->
+        <section class="step" id="step2" data-step="2" hidden>
+          <h1 class="win__head" id="h2" tabindex="-1">填一下连接信息</h1>
+          <p class="win__sub" id="step2Sub">只差一步，之后就能连了。</p>
+
+          <!-- 控制端 -->
+          <div id="paneController">
+            <div class="field">
+              <label class="flabel" for="peer">另一台电脑的地址</label>
+              <input class="input" id="peer" type="text" inputmode="decimal" autocomplete="off"
+                     spellcheck="false" placeholder="例如 192.168.1.20" aria-describedby="peerMsg">
+              <p class="fmsg" id="peerMsg">在另一台电脑的窗口标题下面能看到它的地址。</p>
+            </div>
+            <details class="disclose">
+              <summary>在哪看另一台的地址？</summary>
+              <ul>
+                <li>在被控端那台打开 KVM Deck，「本机地址」就写在标题下面。</li>
+                <li>点旁边的「复制」，用聊天工具发到这台电脑。</li>
+              </ul>
+            </details>
+          </div>
+
+          <!-- 被控端 -->
+          <div id="paneControlled" hidden>
+            <div class="field">
+              <label class="flabel" for="pwd">访问密码</label>
+              <div class="inputgroup">
+                <input class="input" id="pwd" type="password" autocomplete="new-password"
+                       placeholder="至少 8 位" aria-describedby="pwdMsg">
+                <button class="inputgroup__btn" type="button" id="togglePwd" aria-pressed="false">显示</button>
+              </div>
+              <p class="fmsg" id="pwdMsg">控制端连接时要输入这个密码。至少 8 位，别用 12345678 这种。</p>
+            </div>
+            <div class="callout">
+              <span class="callout__head">把这台电脑的地址告诉对方</span>
+              <span class="callout__row">
+                <span class="mono-lg" id="localIp">192.168.1.20</span>
+                <button class="linkbtn" type="button" id="copyIp">复制</button>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 第 3 步 -->
+        <section class="step" id="step3" data-step="3" hidden>
+          <h1 class="win__head" id="h3" tabindex="-1">确认后就可以开始</h1>
+          <p class="win__sub">检查一下，没问题就启动。之后可以在主窗口里改。</p>
+
+          <dl class="summary" id="summary">
+            <div class="summary__row">
+              <dt>角色</dt>
+              <dd id="sumRole">控制端（我来操作另一台）</dd>
+            </div>
+            <div class="summary__row">
+              <dt id="sumKeyLabel">对方地址</dt>
+              <dd id="sumKeyValue" class="mono-lg">192.168.1.20</dd>
+            </div>
+            <div class="summary__row">
+              <dt>切换热键</dt>
+              <dd class="summary__keys" id="sumKeysRow">
+                <span id="sumKeys"></span>
+                <button class="linkbtn" type="button" id="editSumKey">修改</button>
+              </dd>
+            </div>
+          </dl>
+
+          <p class="notice">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+            <span>启动时如果 Windows 弹出「是否允许访问网络」，请点<strong>「允许」</strong>，否则另一台连不进来。</span>
+          </p>
+        </section>
+      </div>
+
+      <footer class="wiz__foot">
+        <button class="skipbtn" type="button" id="skip">跳过设置</button>
+        <div class="wiz__nav">
+          <button class="btn btn--secondary" type="button" id="prev">上一步</button>
+          <button class="btn btn--primary" type="button" id="next">下一步</button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ====================== 评审面板 ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">三步向导，窗口固定 <strong>480 × 540</strong>。第 2 步按角色分叉，只问需要的那个字段。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">三步问什么</h3>
+        <ul class="specs">
+          <li><b>第 1 步</b><span>选角色：控制端 / 被控端</span></li>
+          <li><b>第 2 步</b><span>控制端填对方地址；被控端设访问密码</span></li>
+          <li><b>第 3 步</b><span>汇总 + 启动</span></li>
+        </ul>
+        <p class="sec__body">底部固定「跳过设置 / 上一步 / 下一步」。跳过与完成都落到主窗口（启动中或未启动）。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">设计决定</h3>
+        <ul class="notes">
+          <li><strong>角色不给默认值</strong>：默认勾选会让人不看就点下一步，装反了两台都连不上。留空 + 点下一步时明确报错，比默认值更安全。</li>
+          <li><strong>第 2 步不并列两个字段</strong>：控制端不需要密码，被控端不需要对方地址，同屏摆出来只会让人以为都要填。</li>
+          <li><strong>被控端主动给地址</strong>：设置完密码顺手给「本机地址 + 复制」，解决「对方到底填什么」。</li>
+          <li><strong>密码不做二次确认</strong>：三步内不重复输入，用「显示」自查；再加一步确认会拉长首次启动流程。</li>
+          <li><strong>完成即进主窗口</strong>：点「启动 KVM」后接主窗口的启动中时序，向导不重复做「连接成功」页。</li>
+          <li><strong>固定窗高</strong>：三步窗高一致（不跳），第 2 步内容短，底部会留白；按步调高会让窗口上下跳，反而更晃。</li>
+          <li><strong>热键在确认页也能改</strong>：不把改键藏到设置里，首次启动时就能避开被占用的组合；改完启动会带进主窗口。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">待你确认</h3>
+        <ul class="notes">
+          <li>密码要不要二次确认？（当前靠「显示」自查）</li>
+          <li>第 3 步「切换热键」本期只展示，不给改，可以吗？</li>
+          <li>「跳过设置」后，下次启动还要不要弹这个向导？</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">怎么试</h3>
+        <ul class="notes">
+          <li>不选角色直接点<strong>下一步</strong>：看报错与焦点落点。</li>
+          <li>选<strong>被控端</strong>：第 2 步变成设密码 + 本机地址。</li>
+          <li>密码填 7 位再下一步：看行内错误。</li>
+          <li>第 3 步点<strong>启动 KVM</strong>：会跳到主窗口的「启动中」。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="pagefoot">
+    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>wizard · 480 × 540 · tokens.css + components.css · v0.3</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var LOCAL_IP = '192.168.1.20';
+  var ROLE_TEXT = {
+    controller: '控制端（我来操作另一台）',
+    controlled: '被控端（让对方操作这台）'
+  };
+  var STEP_NAME = ['选择角色', '填写信息', '确认启动'];
+
+  var step = 1;
+  var role = '';
+  var hotkey = ['Ctrl', 'Alt', '滚轮'];
+  var capturing = false;
+  var pendingMods = [];
+  var toastTimer = null;
+  var navTimer = null;
+
+  var nextBtn = $('next');
+  var prevBtn = $('prev');
+  var skipBtn = $('skip');
+  var peer = $('peer');
+  var pwd = $('pwd');
+
+  /* ---------------- 小工具 ---------------- */
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+  }
+  function announce(msg) { $('live').textContent = msg; }
+
+  function setErr(el, msg) {
+    el.textContent = msg;
+    el.hidden = !msg;
+    if (msg) { el.setAttribute('role', 'alert'); }
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function render(moveFocus) {
+    // 进度
+    Array.prototype.forEach.call($('steps3').children, function (li) {
+      if (!li.classList.contains('step3')) { return; }
+      var n = Number(li.dataset.step);
+      var s = n < step ? 'done' : (n === step ? 'current' : 'todo');
+      li.dataset.state = s;
+      if (s === 'current') { li.setAttribute('aria-current', 'step'); }
+      else { li.removeAttribute('aria-current'); }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-set-step]'), function (b) {
+      b.setAttribute('aria-pressed', String(Number(b.dataset.setStep) === step));
+    });
+
+    // 面板
+    $('step1').hidden = step !== 1;
+    $('step2').hidden = step !== 2;
+    $('step3').hidden = step !== 3;
+
+    // 按角色分叉
+    $('paneController').hidden = role !== 'controller';
+    $('paneControlled').hidden = role !== 'controlled';
+    $('step2Sub').textContent = role === 'controlled'
+      ? '设一个密码，对方连这台时要用。'
+      : '填上另一台电脑的地址。';
+
+    // 底部
+    prevBtn.disabled = step === 1;
+    nextBtn.textContent = step === 3 ? '启动 KVM' : '下一步';
+    nextBtn.disabled = false;
+
+    if (step === 3) { fillSummary(); renderSumKeys(); }
+
+    announce('第 ' + step + ' 步，共 3 步：' + STEP_NAME[step - 1]);
+    if (moveFocus) {
+      var h = $('h' + step);
+      if (h) { h.focus(); }
+    }
+  }
+
+  function keycapHTML(text) {
+    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + text + '</kbd>';
+  }
+  function renderSumKeys() {
+    $('sumKeys').innerHTML = hotkey.map(function (k, i) {
+      return (i ? keycapHTML('+') : '') + keycapHTML(k);
+    }).join('');
+  }
+
+  var KEY_NAME = { ' ': '空格', 'ArrowUp': '↑', 'ArrowDown': '↓', 'ArrowLeft': '←', 'ArrowRight': '→',
+                   'PageUp': 'PgUp', 'PageDown': 'PgDn', 'Escape': 'Esc', 'Enter': 'Enter', 'Tab': 'Tab' };
+  function keyLabel(e) {
+    var k = e.key;
+    if (KEY_NAME[k]) { return KEY_NAME[k]; }
+    if (/^F\d{1,2}$/.test(k)) { return k; }
+    if (k.length === 1) { return k.toUpperCase(); }
+    return k;
+  }
+  function modsOf(e) {
+    var m = [];
+    if (e.ctrlKey) { m.push('Ctrl'); }
+    if (e.altKey) { m.push('Alt'); }
+    if (e.shiftKey) { m.push('Shift'); }
+    if (e.metaKey) { m.push('Win'); }
+    return m;
+  }
+  function showPending() {
+    $('sumKeys').innerHTML = '<span class="pending">' +
+      (pendingMods.length ? '按住 ' + pendingMods.join(' + ') + ' + …' : '请按下组合键') + '</span>';
+  }
+
+  function beginSumCapture() {
+    if (capturing) { stopSumCapture(true); return; }
+    capturing = true;
+    pendingMods = [];
+    $('sumKeysRow').classList.add('is-capturing');
+    $('editSumKey').textContent = '取消';
+    showPending();
+    announce('请按下新的切换组合键，按 Esc 取消');
+    document.addEventListener('keydown', onSumKey, true);
+    $('sumKeysRow').addEventListener('wheel', onSumWheel, { passive: false });
+  }
+
+  function stopSumCapture(silent) {
+    if (!capturing) { return; }
+    capturing = false;
+    pendingMods = [];
+    document.removeEventListener('keydown', onSumKey, true);
+    $('sumKeysRow').removeEventListener('wheel', onSumWheel, { passive: false });
+    $('sumKeysRow').classList.remove('is-capturing');
+    $('editSumKey').textContent = '修改';
+    renderSumKeys();
+    if (!silent) { announce('已取消修改热键'); }
+  }
+
+  function applyHotkey(combo) {
+    if (!combo.some(function (k) { return k === 'Ctrl' || k === 'Alt' || k === 'Win'; })) {
+      stopSumCapture(true);   /* 退出录制并恢复原键，别让键帽停在提示语上 */
+      toast('至少要带 Ctrl 或 Alt，单个键打字时会误触。');
+      return false;
+    }
+    hotkey = combo;
+    stopSumCapture(true);
+    renderSumKeys();
+    toast('切换热键改成了 ' + combo.join(' + ') + '。');
+    announce('切换热键改为 ' + combo.join(' + '));
+    return true;
+  }
+
+  function onSumKey(e) {
+    if (!capturing) { return; }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      stopSumCapture(true);
+      toast('已取消，热键没变。');
+      return;
+    }
+    e.preventDefault(); e.stopPropagation();
+    if (['Control', 'Alt', 'Shift', 'Meta'].indexOf(e.key) >= 0) {
+      pendingMods = modsOf(e);
+      showPending();
+      return;
+    }
+    var combo = modsOf(e);
+    combo.push(keyLabel(e));
+    applyHotkey(combo);
+  }
+
+  function onSumWheel(e) {
+    if (!capturing) { return; }
+    e.preventDefault();
+    var combo = modsOf(e);
+    combo.push('滚轮');
+    applyHotkey(combo);
+  }
+
+  function fillSummary() {
+    $('sumRole').textContent = role ? ROLE_TEXT[role] : '还没选';
+    if (role === 'controlled') {
+      $('sumKeyLabel').textContent = '访问密码';
+      $('sumKeyValue').textContent = pwd.value ? '已设置' : '还没设';
+      $('sumKeyValue').className = '';
+    } else {
+      $('sumKeyLabel').textContent = '对方地址';
+      $('sumKeyValue').textContent = peer.value.trim() || '还没填';
+      $('sumKeyValue').className = 'mono-lg';
+    }
+  }
+
+  /* ---------------- 校验 ---------------- */
+  function validateStep(n) {
+    if (n === 1) {
+      if (!role) {
+        setErr($('roleErr'), '先选一个角色，再点下一步。');
+        var first = document.querySelector('.role__input');
+        if (first) { first.focus(); }
+        return false;
+      }
+      setErr($('roleErr'), '');
+      return true;
+    }
+
+    if (n === 2) {
+      if (role === 'controlled') {
+        var p = pwd.value;
+        if (!p) { return failPwd('请先设一个访问密码。'); }
+        if (p.length < 8) { return failPwd('密码至少 8 位。太短容易被猜到。'); }
+        $('pwdMsg').classList.remove('fmsg--error');
+        $('pwdMsg').textContent = '控制端连接时要输入这个密码。至少 8 位，别用 12345678 这种。';
+        pwd.removeAttribute('aria-invalid');
+        return true;
+      }
+
+      var v = peer.value.trim();
+      if (!v) { return failPeer('请填另一台电脑的地址。'); }
+      var parts = v.split('.');
+      var ok = parts.length === 4 && parts.every(function (x) {
+        return /^\d{1,3}$/.test(x) && Number(x) <= 255;
+      });
+      if (!ok) { return failPeer('地址要像 192.168.1.20 这样，4 段数字。'); }
+      peer.removeAttribute('aria-invalid');
+      $('peerMsg').classList.remove('fmsg--error');
+      $('peerMsg').textContent = '在另一台电脑的窗口标题下面能看到它的地址。';
+      return true;
+    }
+
+    return true;
+  }
+
+  function failPeer(msg) {
+    peer.setAttribute('aria-invalid', 'true');
+    $('peerMsg').classList.add('fmsg--error');
+    $('peerMsg').textContent = msg;
+    peer.focus();
+    return false;
+  }
+  function failPwd(msg) {
+    pwd.setAttribute('aria-invalid', 'true');
+    $('pwdMsg').classList.add('fmsg--error');
+    $('pwdMsg').textContent = msg;
+    pwd.focus();
+    return false;
+  }
+
+  /* ---------------- 导航 ---------------- */
+  function go(n, moveFocus) {
+    step = Math.min(3, Math.max(1, n));
+    render(moveFocus);
+  }
+
+  function next() {
+    if (!validateStep(step)) { return; }
+    if (step < 3) { go(step + 1, true); return; }
+    start();
+  }
+
+  function start() {
+    clearTimeout(navTimer);
+    nextBtn.disabled = true;
+    prevBtn.disabled = true;
+    skipBtn.disabled = true;
+    nextBtn.classList.add('btn--busy');
+    nextBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>正在启动…';
+    announce('正在启动 KVM');
+    navTimer = setTimeout(function () {
+      location.href = 'main-window.html?state=starting&auto=1'
+        + (role ? '&role=' + role : '')
+        + '&hk=' + encodeURIComponent(hotkey.join('+'));
+    }, 900);
+  }
+
+  $('editSumKey').addEventListener('click', function () {
+    if (capturing) { stopSumCapture(true); }
+    else { beginSumCapture(); }
+  });
+
+  nextBtn.addEventListener('click', next);
+  prevBtn.addEventListener('click', function () { go(step - 1, true); });
+
+  /* 评审工具条：跳步（第 2 步起需要角色，没有就默认控制端，纯评审用） */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-set-step]'), function (b) {
+    b.addEventListener('click', function () {
+      var n = Number(b.dataset.setStep);
+      if (n > 1 && !role) {
+        role = 'controller';
+        document.querySelector('.role__input[value="controller"]').checked = true;
+        toast('原型：为方便看后续步骤，已默认选控制端。');
+      }
+      go(n, true);
+    });
+  });
+
+  skipBtn.addEventListener('click', function () {
+    location.href = 'main-window.html?state=idle' + (role ? '&role=' + role : '');
+  });
+
+  $('capClose').addEventListener('click', function () {
+    toast('原型：关闭窗口会退出向导。');
+    announce('关闭向导');
+  });
+
+  /* ---------------- 角色 ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll('.role__input'), function (r) {
+    r.addEventListener('change', function () {
+      if (!r.checked) { return; }
+      role = r.value;
+      setErr($('roleErr'), '');
+      render(false);
+    });
+  });
+
+  /* ---------------- 密码显示 / 复制 ---------------- */
+  $('togglePwd').addEventListener('click', function () {
+    var show = pwd.type === 'password';
+    pwd.type = show ? 'text' : 'password';
+    this.textContent = show ? '隐藏' : '显示';
+    this.setAttribute('aria-pressed', String(show));
+  });
+
+  var copyTimer = null;
+  $('copyIp').addEventListener('click', function () {
+    var btn = this;
+    var done = function () {
+      btn.textContent = '已复制';
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () { btn.textContent = '复制'; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(LOCAL_IP).then(done, function () {
+        toast('复制失败，请手动选中这个地址。');
+      });
+    } else {
+      toast('复制失败，请手动选中这个地址。');
+    }
+  });
+
+  /* ---------------- 深浅色 ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+
+  /* ---------------- 键盘 ---------------- */
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 't' || e.key === 'T') {
+      var tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input') { return; }
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+      return;
+    }
+    if (e.key === 'Enter' && e.target === peer) {
+      e.preventDefault();
+      next();
+      return;
+    }
+    if (e.key === 'Enter' && e.target === pwd) {
+      e.preventDefault();
+      next();
+      return;
+    }
+    if (e.target.tagName === 'INPUT') { return; }
+    if (e.key === 'Escape' && step > 1) {
+      go(step - 1, true);
+      return;
+    }
+    var n = Number(e.key);
+    if (n >= 1 && n <= 3 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      go(n, true);
+    }
+  });
+
+  /* ---------------- 初始化 ---------------- */
+  var params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') { applyTheme(true); }
+
+  var qRole = params.get('role');
+  if (qRole === 'controller' || qRole === 'controlled') {
+    role = qRole;
+    var input = document.querySelector('.role__input[value="' + qRole + '"]');
+    if (input) { input.checked = true; }
+  }
+  var qStep = Number(params.get('step'));
+  if (qStep >= 1 && qStep <= 3) { step = qStep; }
+  if (step > 1 && !role) {
+    role = 'controller';
+    var rc = document.querySelector('.role__input[value="controller"]');
+    if (rc) { rc.checked = true; }
+  }
+  if (params.get('ip')) { peer.value = params.get('ip'); }
+  if (params.get('pwd')) { pwd.value = params.get('pwd'); }
+
+  render(false);
+})();
+</script>
+</body>
+</html>

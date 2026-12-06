@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVM Deck · 应用映射面板原型 v0.2</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+/* ==========================================================================
+   应用映射面板 · 页面专属样式
+   ========================================================================== */
+.win--apps { height: 620px; display: flex; flex-direction: column; }
+.win--apps .win__body {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+}
+
+/* 顶部连接状态：一个小圆点 + 文字（文字才是主要信息） */
+.linkbar {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.linkbar__dot {
+  width: 8px; height: 8px; flex: none; border-radius: 50%;
+  background: var(--color-neutral);
+}
+.linkbar[data-tone="success"] .linkbar__dot { background: var(--color-success); }
+.linkbar[data-tone="info"]    .linkbar__dot { background: var(--color-primary); }
+.linkbar[data-tone="warning"] .linkbar__dot { background: var(--color-warning); }
+.linkbar__role { margin-left: auto; color: var(--color-text-tertiary); }
+
+/* 列表卡：标题行 + 说明条 + 滚动区 */
+.apps {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  overflow: hidden;
+}
+.apps__head {
+  flex: none;
+  display: flex; align-items: center; gap: var(--space-8);
+  height: 40px; padding: 0 var(--space-12);
+  border-bottom: 1px solid var(--color-border);
+}
+.apps__title {
+  margin: 0;
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-semibold);
+}
+.apps__meta {
+  margin-left: auto; padding-left: var(--space-8);
+  display: flex; align-items: center; gap: var(--space-8);
+  font-size: var(--text-12); color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.apps__meta .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+.apps__refresh { margin-left: var(--space-12); }
+
+.apps__note {
+  flex: none;
+  display: flex; align-items: flex-start; gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  background: var(--color-surface-sunken);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.apps__note svg { flex: none; margin-top: 1px; color: var(--color-text-tertiary); }
+
+/* 窗口行 */
+.applist {
+  flex: 1; min-height: 0;
+  margin: 0; padding: 0; list-style: none;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.approw {
+  display: flex; align-items: center; gap: var(--space-12);
+  min-height: 52px; padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.approw:first-child { border-top: 0; }
+.approw.is-mounted { background: var(--color-primary-tint); }
+
+.approw__ico {
+  width: 28px; height: 28px; flex: none;
+  display: grid; place-items: center;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-6);
+}
+.approw.is-mounted .approw__ico {
+  color: var(--color-primary);
+  border-color: var(--color-primary-tint-strong);
+}
+.approw__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.approw__title {
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-medium);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.approw__meta {
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.approw.is-mounted .approw__meta { color: var(--color-primary); }
+.approw__act { flex: none; min-width: 78px; }
+
+/* 骨架屏 */
+.skrow {
+  display: flex; align-items: center; gap: var(--space-12);
+  min-height: 52px; padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--color-border);
+}
+.skrow:first-child { border-top: 0; }
+.sk {
+  display: block;
+  background: var(--color-surface-hover);
+  border-radius: var(--radius-6);
+  animation: skpulse 1.4s ease-in-out infinite;
+}
+.sk--icon { width: 28px; height: 28px; flex: none; }
+.skrow__txt { flex: 1; min-width: 0; display: grid; gap: var(--space-8); }
+.sk--title { height: 10px; width: 64%; }
+.sk--meta  { height: 8px; width: 40%; }
+.sk--btn   { width: 78px; height: 28px; flex: none; }
+.skrow:nth-child(2) .sk--title { width: 52%; }
+.skrow:nth-child(3) .sk--title { width: 73%; }
+.skrow:nth-child(3) .sk--meta  { width: 34%; }
+.skrow:nth-child(4) .sk--title { width: 44%; }
+@keyframes skpulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+
+/* 空列表 / 离线：一个居中的说明块，不留白屏 */
+.statebox {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-24);
+  text-align: center;
+  overflow-y: auto;
+}
+.statebox__ico { color: var(--color-text-tertiary); }
+.statebox__ico--warn { color: var(--color-warning); }
+.statebox__title {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-14); line-height: var(--leading-14);
+  font-weight: var(--weight-semibold);
+}
+.statebox__text {
+  margin: 0; max-width: 336px;
+  font-size: var(--text-13); line-height: var(--leading-13);
+  color: var(--color-text-secondary);
+}
+.statebox__actions { display: flex; gap: var(--space-8); margin-top: var(--space-8); }
+.statebox__foot {
+  margin: var(--space-4) 0 0; max-width: 336px;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+}
+
+.win__foot {
+  flex: none;
+  margin: var(--space-12) 0 0;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary);
+}
+</style>
+</head>
+<body>
+
+<!-- ====================== 图标 ====================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="st-connected" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="7" fill="currentColor"></circle>
+      <path class="mark" d="M4.6 8.3 6.9 10.5 11.4 5.9" fill="none"
+            stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 14 14">
+      <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+      <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="7" cy="4.1" r=".8" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 12 12">
+      <path d="M2.2 6.3 4.8 8.8 9.8 3.3" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-browser" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+      <path d="M1.8 8h12.4M8 1.8c3.1 1.9 3.1 10.5 0 12.4M8 1.8c-3.1 1.9-3.1 10.5 0 12.4"
+            fill="none" stroke="currentColor" stroke-width="1.2"></path>
+    </symbol>
+    <symbol id="i-doc" viewBox="0 0 16 16">
+      <path d="M4.2 1.8h4.9L12.6 5.3v8.9H4.2z" fill="none" stroke="currentColor"
+            stroke-width="1.2" stroke-linejoin="round"></path>
+      <path d="M9.1 1.8v3.5h3.5" fill="none" stroke="currentColor"
+            stroke-width="1.2" stroke-linejoin="round"></path>
+      <path d="M6 8.4h4.4M6 10.6h4.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-note" viewBox="0 0 16 16">
+      <rect x="2.6" y="2.4" width="10.8" height="11.2" rx="1.4"
+            fill="none" stroke="currentColor" stroke-width="1.2"></rect>
+      <path d="M5 6h6M5 8.4h6M5 10.8h3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-calc" viewBox="0 0 16 16">
+      <rect x="2.8" y="2" width="10.4" height="12" rx="1.4"
+            fill="none" stroke="currentColor" stroke-width="1.2"></rect>
+      <path d="M5 4.4h6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+      <circle cx="5.4" cy="7.6" r=".9" fill="currentColor"></circle>
+      <circle cx="8" cy="7.6" r=".9" fill="currentColor"></circle>
+      <circle cx="10.6" cy="7.6" r=".9" fill="currentColor"></circle>
+      <circle cx="5.4" cy="10.4" r=".9" fill="currentColor"></circle>
+      <circle cx="8" cy="10.4" r=".9" fill="currentColor"></circle>
+      <circle cx="10.6" cy="10.4" r=".9" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-paint" viewBox="0 0 16 16">
+      <path d="M2.6 13.2c.2-1.9 1.3-3.4 3-4.2l4.6-4.3 1.9 1.9-4.4 4.5c-.9 1.7-2.4 2.5-5.1 2.1z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+      <path d="M10.2 2.6 12 4.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-window" viewBox="0 0 32 32">
+      <rect x="3" y="5.5" width="26" height="21" rx="3"
+            fill="none" stroke="currentColor" stroke-width="1.8"></rect>
+      <path d="M3 11.5h26" stroke="currentColor" stroke-width="1.8"></path>
+      <circle cx="7.4" cy="8.4" r="1" fill="currentColor"></circle>
+      <circle cx="10.8" cy="8.4" r="1" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 32 32">
+      <circle cx="16" cy="16" r="12.6" fill="none" stroke="currentColor" stroke-width="1.8"></circle>
+      <path d="M16 9.2v8.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path>
+      <circle cx="16" cy="21.6" r="1.4" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 14 14">
+      <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ====================== 评审工具条 ====================== -->
+<header class="bar">
+  <div class="bar__id">
+    <span class="bar__title">KVM Deck · 应用映射</span>
+    <span class="bar__meta">v0.3 · 第 3 轮</span>
+  </div>
+  <div class="seg" role="group" aria-label="切换面板状态">
+    <button type="button" data-set-state="loading" aria-pressed="false">加载中</button>
+    <button type="button" data-set-state="data"    aria-pressed="true">有窗口</button>
+    <button type="button" data-set-state="empty"   aria-pressed="false">空列表</button>
+    <button type="button" data-set-state="offline" aria-pressed="false">对端离线</button>
+  </div>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">
+    <svg width="14" height="14" aria-hidden="true"><use href="#i-moon"></use></svg>
+    <span>深色</span>
+  </button>
+  <span class="bar__hint">按 1–4 切状态 · T 切深浅</span>
+</header>
+
+<main class="wrap">
+  <div class="grid">
+
+    <!-- ====================== 应用映射面板 ====================== -->
+    <div class="win win--apps" id="win" data-state="data" role="region" aria-label="应用映射面板">
+
+      <div class="win__bar">
+        <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
+          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+        </svg>
+        <span class="win__name">应用映射</span>
+        <div class="win__caps">
+          <button class="capbtn capbtn--close" type="button" aria-label="关闭" id="capClose">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor" stroke-width="1"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="win__body">
+        <h1 class="win__head">应用映射</h1>
+        <p class="win__sub">把另一台电脑上开着的窗口，放到这台电脑上用。</p>
+
+        <div class="linkbar" id="linkbar" data-tone="success">
+          <span class="linkbar__dot" aria-hidden="true"></span>
+          <span id="linkText">已连接 <span class="mono">192.168.1.20</span></span>
+          <span class="linkbar__role" id="linkRole">控制端</span>
+        </div>
+
+        <section class="apps" aria-labelledby="appsTitle">
+          <div class="apps__head">
+            <h2 class="apps__title" id="appsTitle">另一台电脑上的窗口</h2>
+            <span class="apps__meta" id="appsMeta">6 个</span>
+            <button class="linkbtn apps__refresh" type="button" id="refresh">刷新</button>
+          </div>
+
+          <p class="apps__note" id="appsNote">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+            <span>一次只映射一个窗口。挂载新的会替换当前的。</span>
+          </p>
+
+          <!-- 加载中 -->
+          <ul class="applist" id="skeleton" aria-hidden="true" hidden>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+            <li class="skrow">
+              <span class="sk sk--icon"></span>
+              <span class="skrow__txt"><span class="sk sk--title"></span><span class="sk sk--meta"></span></span>
+              <span class="sk sk--btn"></span>
+            </li>
+          </ul>
+
+          <!-- 有数据 -->
+          <ul class="applist" id="appList" aria-label="可映射的窗口" hidden></ul>
+
+          <!-- 空列表 -->
+          <div class="statebox" id="emptyBox" hidden>
+            <svg class="statebox__ico" width="32" height="32" aria-hidden="true"><use href="#i-window"></use></svg>
+            <h2 class="statebox__title">另一台电脑上没有可映射的窗口</h2>
+            <p class="statebox__text">先在另一台电脑上打开要用的应用，再回来刷新。</p>
+            <div class="statebox__actions">
+              <button class="btn btn--secondary" type="button" id="refreshEmpty">刷新列表</button>
+            </div>
+            <p class="statebox__foot">系统窗口和后台运行的程序不会显示在这里。</p>
+          </div>
+
+          <!-- 对端离线 -->
+          <div class="statebox" id="offlineBox" hidden>
+            <svg class="statebox__ico statebox__ico--warn" width="32" height="32" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <h2 class="statebox__title">联系不上 192.168.1.20</h2>
+            <p class="statebox__text">另一台可能关机、休眠了，或者网络断了。</p>
+            <div class="statebox__actions">
+              <button class="btn btn--primary" type="button" id="reconnect">重新连接</button>
+              <button class="btn btn--secondary" type="button" id="later">稍后再试</button>
+            </div>
+            <p class="statebox__foot">重新连上后，这个列表会自动刷新。</p>
+          </div>
+        </section>
+
+        <p class="win__foot">列表由另一台电脑筛选：只显示可见的、非系统的窗口。</p>
+      </div>
+
+      <!-- 取消挂载确认（窗口内模态） -->
+      <div class="modal" id="confirmMount" hidden>
+        <div class="modal__scrim" id="cmScrim"></div>
+        <div class="modal__box" role="dialog" aria-modal="true"
+             aria-labelledby="cmTitle" aria-describedby="cmText">
+          <h2 class="modal__title" id="cmTitle">取消挂载？</h2>
+          <p class="modal__text" id="cmText"></p>
+          <label class="modal__check">
+            <input type="checkbox" id="cmDontAsk">
+            <span>以后不再询问，直接收起</span>
+          </label>
+          <div class="modal__actions">
+            <button class="btn btn--secondary" type="button" id="cmCancel">保持挂载</button>
+            <button class="btn btn--primary" type="button" id="cmOk">取消挂载</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====================== 评审面板 ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">应用映射面板 4 态。窗口固定 <strong>480 × 620</strong>，列表区独立滚动。
+          入口：主窗口「应用映射」按钮、托盘菜单、<span class="mono-xs">Ctrl+Alt+M</span>。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">每行有什么</h3>
+        <ul class="specs">
+          <li><b>图标</b><span>应用窗口图标位，28 × 28</span></li>
+          <li><b>标题</b><span>窗口标题，过长省略（悬停可看全）</span></li>
+          <li><b>副行</b><span>进程名 · PID</span></li>
+          <li><b>按钮</b><span>挂载 / 已挂载（两种态）</span></li>
+        </ul>
+        <p class="sec__body">同名窗口把 PID 提到标题里：<span class="mono-xs">无标题 - Google Chrome (PID 1204)</span>，否则两个「无标题」无法区分。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">设计决定</h3>
+        <ul class="notes">
+          <li><strong>一次只映射一个窗口</strong>：第一版单窗口，挂载新的自动替换，并在列表上方明说，避免用户以为能同时挂多个。</li>
+          <li><strong>不画过滤开关</strong>：过滤在另一台电脑上做，界面只解释「系统窗口不显示」，不给用户一个按了没用的开关。</li>
+          <li><strong>空列表 ≠ 离线</strong>：空列表是对端正常但没窗口，给「先打开应用」；离线是联系不上，给「重新连接」。两种用户动作完全不同，不能共用一句「暂无数据」。</li>
+          <li><strong>加载用骨架屏</strong>：保持行高和按钮位置，列表出来时不跳动。</li>
+          <li><strong>已挂载写三处</strong>：按钮文字「已挂载」+ 整行浅色底 + 副行写「正在这台电脑上显示」，不靠颜色单独区分。</li>
+          <li><strong>切换要看起来快</strong>：点另一行后立刻出现「取消中 / 挂载中」，完成后才换状态，不让按钮像没反应；期间拦住重复点击。</li>
+          <li><strong>取消挂载要确认</strong>：它是可恢复的操作，但会让用户正在看的窗口突然消失，所以给一次确认，并提供「以后不再询问」。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">已按你的答复改</h3>
+        <ul class="specs">
+          <li><b>名称</b><span>定为「应用映射」，不再用「远程应用」</span></li>
+          <li><b>单窗口</b><span>接受替换，但要切换快：全程约 0.3s，且有进行中反馈</span></li>
+          <li><b>取消挂载</b><span>二次确认 + 「以后不再询问」</span></li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">还差一处承接</h3>
+        <p class="sec__body">「以后不再询问」现在存在本机。产品里需要一个<strong>设置 › 应用映射</strong>的开关把它改回来，否则用户勾了就再也找不到。这一步等设置页定稿再补。</p>
+        <button class="linkbtn" type="button" id="restoreAsk">恢复询问（原型用）</button>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">怎么试</h3>
+        <ul class="notes">
+          <li>点列表里的<strong>挂载</strong>：先看到「挂载中 / 取消中」，约 0.3s 后完成替换。</li>
+          <li>点<strong>已挂载</strong>：弹确认框；勾「以后不再询问」后，下次直接收起。</li>
+          <li>点<strong>刷新</strong>：走一遍加载 → 回到原结果。</li>
+          <li>「对端离线」里点<strong>重新连接</strong>：模拟重连后回到列表。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="pagefoot">
+    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>app-panel · 480 × 620 · tokens.css + components.css · v0.3</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<style>
+/* 已挂载按钮里的勾跟随按钮文字色 */
+.approw__act .mark { stroke: currentColor; }
+/* 挂载/取消中：保留焦点，只拦重复点击，不靠变淡表达 */
+.approw__act[aria-disabled="true"] {
+  color: var(--color-text-secondary);
+  background: var(--color-surface-sunken);
+  border-color: var(--color-border);
+  cursor: progress;
+}
+.approw__act .spinner { width: 10px; height: 10px; border-width: 1.5px; margin-right: var(--space-4); vertical-align: -1px; }
+</style>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var IP = '192.168.1.20';
+  var ROLE = { controller: '控制端', controlled: '被控端' };
+  var role = 'controller';
+
+  /* 原型数据：窗口清单由后端给，这里只演示渲染 */
+  var APPS = [
+    { id: 1, title: '无标题 - Google Chrome', proc: 'chrome.exe',          pid: 1204, icon: 'i-browser' },
+    { id: 2, title: '无标题 - Google Chrome', proc: 'chrome.exe',          pid: 2388, icon: 'i-browser' },
+    { id: 3, title: '季度总结.docx - Word',   proc: 'winword.exe',         pid: 5512, icon: 'i-doc' },
+    { id: 4, title: '未命名 - 记事本',        proc: 'notepad.exe',         pid: 8842, icon: 'i-note' },
+    { id: 5, title: '计算器',                 proc: 'calculatorapp.exe',   pid: 6610, icon: 'i-calc' },
+    { id: 6, title: '无标题 - 画图',          proc: 'mspaint.exe',         pid: 9032, icon: 'i-paint' }
+  ];
+
+  var state = { name: 'data', mounted: 3, reconnecting: false, timer: null, busy: false, pending: null };
+  var NO_ASK = 'kvmdeck.appmap.noUnmountConfirm';
+  var lastFocus = null;
+  var toastTimer = null;
+
+  var win = $('win');
+  var list = $('appList');
+  var skeleton = $('skeleton');
+  var emptyBox = $('emptyBox');
+  var offlineBox = $('offlineBox');
+  var appsNote = $('appsNote');
+  var appsMeta = $('appsMeta');
+  var refreshBtn = $('refresh');
+  var linkbar = $('linkbar');
+  var linkText = $('linkText');
+
+  /* ---------------- 小工具 ---------------- */
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
+  }
+  function announce(msg) { $('live').textContent = msg; }
+  function appById(id) {
+    for (var i = 0; i < APPS.length; i++) { if (APPS[i].id === id) { return APPS[i]; } }
+    return null;
+  }
+  function dupTitleOf(a) {
+    var n = 0;
+    APPS.forEach(function (x) { if (x.title === a.title) { n += 1; } });
+    return n > 1 ? a.title + ' (PID ' + a.pid + ')' : a.title;
+  }
+
+  /* ---------------- 列表 ---------------- */
+  function buildList() {
+    list.textContent = '';
+    APPS.forEach(function (a) {
+      var li = document.createElement('li');
+      li.className = 'approw';
+      li.dataset.id = String(a.id);
+
+      var ico = document.createElement('span');
+      ico.className = 'approw__ico';
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('aria-hidden', 'true');
+      var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#' + a.icon);
+      svg.appendChild(use);
+      ico.appendChild(svg);
+
+      var main = document.createElement('span');
+      main.className = 'approw__main';
+      var title = document.createElement('span');
+      title.className = 'approw__title';
+      title.textContent = dupTitleOf(a);
+      title.title = dupTitleOf(a);
+      var meta = document.createElement('span');
+      meta.className = 'approw__meta';
+      meta.textContent = a.proc;
+      meta.title = a.proc + ' · PID ' + a.pid;
+      main.appendChild(title);
+      main.appendChild(meta);
+
+      var act = document.createElement('button');
+      act.type = 'button';
+      act.className = 'btn btn--sm btn--secondary approw__act';
+      act.dataset.mount = String(a.id);
+      act.setAttribute('aria-pressed', 'false');
+
+      li.appendChild(ico);
+      li.appendChild(main);
+      li.appendChild(act);
+      list.appendChild(li);
+    });
+    syncMounted();
+  }
+
+  function syncMounted() {
+    Array.prototype.forEach.call(list.children, function (li) {
+      var id = Number(li.dataset.id);
+      var a = appById(id);
+      var on = state.mounted === id;
+      var btn = li.querySelector('.approw__act');
+      var meta = li.querySelector('.approw__meta');
+
+      li.classList.toggle('is-mounted', on);
+      btn.className = 'btn btn--sm approw__act ' + (on ? 'btn--toggle-on' : 'btn--secondary');
+      btn.removeAttribute('aria-disabled');
+      btn.setAttribute('aria-pressed', String(on));
+      btn.setAttribute('aria-label', (on ? '取消挂载：' : '挂载：') + dupTitleOf(a));
+      btn.title = on ? '点击取消挂载' : '';
+
+      btn.textContent = '';
+      if (on) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '12');
+        svg.setAttribute('height', '12');
+        svg.setAttribute('aria-hidden', 'true');
+        var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', '#i-check');
+        svg.appendChild(use);
+        btn.appendChild(svg);
+        btn.appendChild(document.createTextNode('已挂载'));
+      } else {
+        btn.appendChild(document.createTextNode('挂载'));
+      }
+
+      meta.textContent = on ? '正在这台电脑上显示' : a.proc;
+    });
+
+    var on = state.mounted ? appById(state.mounted) : null;
+    $('appsMeta').textContent = (state.name === 'data' || state.name === 'empty' || state.name === 'offline')
+      ? APPS.length + ' 个' + (on ? ' · 已挂载 1 个' : '')
+      : '';
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    var name = state.name;
+    win.dataset.state = name;
+
+    // 工具条
+    Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.setState === name));
+    });
+
+    // 连接条
+    if (name === 'offline') {
+      linkbar.dataset.tone = 'warning';
+      linkText.textContent = '未连接 ' + IP;
+    } else if (name === 'loading' && state.reconnecting) {
+      linkbar.dataset.tone = 'info';
+      linkText.textContent = '正在重新连接 ' + IP;
+    } else {
+      linkbar.dataset.tone = 'success';
+      linkText.innerHTML = '已连接 <span class="mono">' + IP + '</span>';
+    }
+
+    // 列表区
+    document.querySelector('.apps').setAttribute('aria-busy', String(name === 'loading'));
+    skeleton.hidden = name !== 'loading';
+    list.hidden = name !== 'data';
+    emptyBox.hidden = name !== 'empty';
+    offlineBox.hidden = name !== 'offline';
+    appsNote.hidden = name !== 'data';
+
+    // 列表头
+    if (name === 'loading') {
+      appsMeta.textContent = '';
+      var sp = document.createElement('span');
+      sp.className = 'spinner';
+      sp.setAttribute('aria-hidden', 'true');
+      appsMeta.appendChild(sp);
+      appsMeta.appendChild(document.createTextNode(state.reconnecting ? '正在重连…' : '正在读取…'));
+      refreshBtn.hidden = true;
+    } else {
+      refreshBtn.hidden = name !== 'data';
+      if (name === 'empty') {
+        appsMeta.textContent = '0 个';
+      } else if (name === 'offline') {
+        appsMeta.textContent = '';
+      } else {
+        syncMounted();
+      }
+    }
+
+    if (name === 'data') {
+      announce('找到 ' + APPS.length + ' 个可映射的窗口');
+    } else if (name === 'empty') {
+      announce('另一台电脑上没有可映射的窗口');
+    } else if (name === 'offline') {
+      announce('联系不上 ' + IP);
+    } else if (name === 'loading') {
+      announce(state.reconnecting ? '正在重新连接' : '正在读取窗口列表');
+    }
+  }
+
+  function clearTimer() {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+
+  function goto(name) {
+    clearTimer();
+    state.busy = false;
+    cm.hidden = true;
+    state.pending = null;
+    state.name = name;
+    state.reconnecting = false;
+    render();
+  }
+
+  /* ---------------- 刷新 / 重连 ---------------- */
+  function refresh() {
+    if (state.name === 'loading') { return; }
+    var wasEmpty = state.name === 'empty';
+    state.name = 'loading';
+    state.reconnecting = false;
+    render();
+    state.timer = setTimeout(function () {
+      state.name = wasEmpty ? 'empty' : 'data';
+      render();
+      toast(wasEmpty ? '还是没有可映射的窗口。先在另一台电脑上打开应用。' : '列表已更新。');
+    }, 1100);
+  }
+
+  function reconnect() {
+    state.name = 'loading';
+    state.reconnecting = true;
+    render();
+    state.timer = setTimeout(function () {
+      state.reconnecting = false;
+      state.name = 'data';
+      render();
+      toast('重新连上了。');
+    }, 1500);
+  }
+
+  /* ---------------- 挂载 / 取消挂载 ---------------- */
+  var rowOf = function (id) {
+    return list.querySelector('.approw[data-id="' + id + '"]');
+  };
+
+  /* 处理中只改这一行的按钮，不动整表，避免行位置跳动 */
+  function setBusy(id, text) {
+    var li = rowOf(id);
+    if (!li) { return; }
+    var btn = li.querySelector('.approw__act');
+    btn.setAttribute('aria-disabled', 'true');
+    btn.textContent = '';
+    var sp = document.createElement('span');
+    sp.className = 'spinner';
+    sp.setAttribute('aria-hidden', 'true');
+    btn.appendChild(sp);
+    btn.appendChild(document.createTextNode(text));
+  }
+
+  function noAsk() {
+    try { return localStorage.getItem(NO_ASK) === '1'; } catch (e) { return false; }
+  }
+  function setNoAsk(v) {
+    try {
+      if (v) { localStorage.setItem(NO_ASK, '1'); }
+      else { localStorage.removeItem(NO_ASK); }
+    } catch (e) { /* 原型不阻断 */ }
+  }
+
+  function mount(id) {
+    if (state.busy) { return; }
+    var a = appById(id);
+    var prev = state.mounted;
+    state.busy = true;
+
+    if (prev) { setBusy(prev, '取消中'); }
+    setBusy(id, '挂载中');
+    announce(prev ? '正在把「' + dupTitleOf(a) + '」换过来' : '正在挂载「' + dupTitleOf(a) + '」');
+
+    setTimeout(function () {
+      state.busy = false;
+      state.mounted = id;
+      syncMounted();
+      toast(prev
+        ? '已换成「' + dupTitleOf(a) + '」。一次只映射一个窗口。'
+        : '已挂载「' + dupTitleOf(a) + '」。它现在出现在这台电脑上。');
+    }, 320);
+  }
+
+  function unmountNow(id) {
+    if (state.busy) { return; }
+    var a = appById(id);
+    state.busy = true;
+    setBusy(id, '取消中');
+    setTimeout(function () {
+      state.busy = false;
+      state.mounted = null;
+      syncMounted();
+      toast('已取消挂载，「' + dupTitleOf(a) + '」回到另一台的屏幕上。');
+    }, 260);
+  }
+
+  var cm = $('confirmMount');
+
+  function openConfirm(id, fromBtn) {
+    state.pending = id;
+    lastFocus = fromBtn;
+    $('cmText').textContent = '「' + dupTitleOf(appById(id)) +
+      '」会从这台电脑收起，回到另一台自己的屏幕上。';
+    $('cmDontAsk').checked = false;
+    cm.hidden = false;
+    $('cmCancel').focus();
+    announce('请确认是否取消挂载');
+  }
+
+  function closeConfirm(back) {
+    cm.hidden = true;
+    state.pending = null;
+    if (back && lastFocus) { lastFocus.focus(); }
+  }
+
+  $('cmCancel').addEventListener('click', function () { closeConfirm(true); });
+  $('cmScrim').addEventListener('click', function () { closeConfirm(true); });
+  $('cmOk').addEventListener('click', function () {
+    var id = state.pending;
+    if (!id) { return; }
+    if ($('cmDontAsk').checked) { setNoAsk(true); }
+    closeConfirm(true);
+    unmountNow(id);
+  });
+
+  /* 焦点锁在对话框内；Esc 等于「保持挂载」 */
+  document.addEventListener('keydown', function (e) {
+    if (cm.hidden) { return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeConfirm(true);
+      return;
+    }
+    if (e.key !== 'Tab') { return; }
+    var f = [$('cmDontAsk'), $('cmCancel'), $('cmOk')];
+    var i = f.indexOf(document.activeElement);
+    if (i < 0) { return; }
+    e.preventDefault();
+    var n = (i + (e.shiftKey ? -1 : 1) + f.length) % f.length;
+    f[n].focus();
+  });
+
+  list.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-mount]');
+    if (!btn || state.busy) { return; }
+    var id = Number(btn.dataset.mount);
+
+    if (state.mounted === id) {
+      if (noAsk()) { unmountNow(id); }
+      else { openConfirm(id, btn); }
+    } else {
+      mount(id);
+    }
+  });
+
+  /* ---------------- 按钮 ---------------- */
+  $('restoreAsk').addEventListener('click', function () {
+    setNoAsk(false);
+    toast('已经恢复：下次点「已挂载」会先问一句。');
+    announce('已恢复取消挂载的询问');
+  });
+
+  $('capClose').addEventListener('click', function () {
+    toast('原型：关闭按钮会收起这个面板。');
+    announce('面板会关闭');
+  });
+
+  refreshBtn.addEventListener('click', refresh);
+  $('refreshEmpty').addEventListener('click', refresh);
+  $('reconnect').addEventListener('click', reconnect);
+  $('later').addEventListener('click', function () {
+    toast('原型：这里会收起面板，连接保持不变。');
+    announce('面板会收起');
+  });
+
+  /* ---------------- 状态切换 ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
+    b.addEventListener('click', function () { goto(b.dataset.setState); });
+  });
+
+  /* ---------------- 深浅色 ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+
+  /* ---------------- 键盘 ---------------- */
+  var ORDER = ['loading', 'data', 'empty', 'offline'];
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      toast('原型：按 Esc 会关闭面板。');
+      announce('面板会关闭');
+      return;
+    }
+    if (e.key === 't' || e.key === 'T') {
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+      return;
+    }
+    var n = Number(e.key);
+    if (n >= 1 && n <= 4 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      goto(ORDER[n - 1]);
+    }
+  });
+
+  /* ---------------- 初始化 ---------------- */
+  var params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') { applyTheme(true); }
+  if (params.get('role') === 'controlled') {
+    role = 'controlled';
+    $('linkRole').textContent = ROLE[role];
+  } else {
+    $('linkRole').textContent = ROLE[role];
+  }
+  var qState = params.get('state');
+  if (qState && ORDER.indexOf(qState) >= 0) { state.name = qState; }
+  if (params.get('mounted') === 'none') { state.mounted = null; }
+
+  buildList();
+  render();
+})();
+</script>
+</body>
+</html>

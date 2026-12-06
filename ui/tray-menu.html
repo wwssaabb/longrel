@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVM Deck · 托盘菜单原型 v0.2</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+/* ==========================================================================
+   托盘菜单 · 页面专属样式
+   ========================================================================== */
+.grid--tray { grid-template-columns: 560px 340px; }
+@media (max-width: 1120px) {
+  .grid--tray { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+}
+
+/* 桌面 + 任务栏（静态模拟，不用真实托盘 API） */
+.desk {
+  position: relative;
+  width: 560px; height: 480px;
+  overflow: hidden;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-8);
+}
+.taskbar {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: var(--space-8);
+  height: 48px; padding: 0 var(--space-8);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+.trayico {
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  color: var(--color-text-secondary);
+}
+.traybtn {
+  position: relative;
+  width: 32px; height: 32px;
+  display: grid; place-items: center;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.traybtn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.traybtn[aria-expanded="true"] {
+  color: var(--color-primary);
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary-tint-strong);
+}
+.traybtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.traybtn__dot {
+  position: absolute; right: 3px; bottom: 3px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--color-neutral);
+  border: 1px solid var(--color-surface);
+}
+[data-tone="success"] .traybtn__dot { background: var(--color-success); }
+[data-tone="info"]    .traybtn__dot { background: var(--color-primary); }
+[data-tone="warning"] .traybtn__dot { background: var(--color-warning); }
+
+.clock {
+  margin-left: var(--space-4);
+  padding-left: var(--space-4);
+  text-align: right;
+  font-size: var(--text-12); line-height: 14px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* 弹出菜单 */
+.menu {
+  position: absolute;
+  right: var(--space-8); bottom: 56px;
+  width: 288px;
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-8);
+  z-index: 5;
+}
+.menu__head {
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: var(--space-8);
+}
+.menu__glyph { flex: none; color: var(--color-primary); }
+.menu__name {
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-semibold);
+}
+.menu__status {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin-top: 2px;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.menu__dot {
+  width: 6px; height: 6px; flex: none; border-radius: 50%;
+  background: var(--color-neutral);
+}
+.menu[data-tone="success"] .menu__dot { background: var(--color-success); }
+.menu[data-tone="info"]    .menu__dot { background: var(--color-primary); }
+.menu[data-tone="warning"] .menu__dot { background: var(--color-warning); }
+
+.msep {
+  height: 1px; margin: var(--space-4) var(--space-8);
+  background: var(--color-border);
+}
+.mi {
+  display: flex; align-items: center; gap: var(--space-8);
+  width: 100%; height: 32px; padding: 0 var(--space-8);
+  font-family: inherit; font-size: var(--text-13); line-height: var(--leading-13);
+  color: var(--color-text); text-align: left; text-decoration: none;
+  background: transparent; border: 0; border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.mi:hover { background: var(--color-surface-hover); }
+.mi:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.mi svg { flex: none; color: var(--color-text-secondary); }
+.mi__hint {
+  margin-left: auto; padding-left: var(--space-8);
+  font-size: var(--text-12); color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.mi[aria-disabled="true"] { color: var(--color-text-disabled); cursor: not-allowed; }
+.mi[aria-disabled="true"] svg { color: var(--color-text-disabled); }
+.mi[aria-disabled="true"]:hover { background: transparent; }
+.mi .spinner { width: 12px; height: 12px; }
+
+.pagefoot--tray { width: calc(560px + 24px + 340px); }
+</style>
+</head>
+<body>
+
+<!-- ====================== 图标 ====================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-brand" viewBox="0 0 16 16">
+      <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
+      <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+    </symbol>
+    <symbol id="i-window" viewBox="0 0 16 16">
+      <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M1.6 5.8h12.8" stroke="currentColor" stroke-width="1.3"></path>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 16 16">
+      <path d="M5.2 3.4 12.4 8l-7.2 4.6z" fill="currentColor"></path>
+    </symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16">
+      <rect x="4.4" y="4.4" width="7.2" height="7.2" rx="1.4" fill="currentColor"></rect>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16">
+      <path d="M13.2 8A5.2 5.2 0 1 1 11 3.7" fill="none" stroke="currentColor"
+            stroke-width="1.4" stroke-linecap="round"></path>
+      <path d="M13.4 2.6v3.2h-3.2" fill="none" stroke="currentColor"
+            stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-apps" viewBox="0 0 16 16">
+      <rect x="1.8" y="2.6" width="8.4" height="6.4" rx="1.2"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M5.8 12.2h8.4V5.8" fill="none" stroke="currentColor"
+            stroke-width="1.3" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-settings" viewBox="0 0 16 16">
+      <path d="M2 5.2h12M2 10.8h12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="6.2" cy="5.2" r="1.9" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.3"></circle>
+      <circle cx="10" cy="10.8" r="1.9" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.3"></circle>
+    </symbol>
+    <symbol id="i-logs" viewBox="0 0 16 16">
+      <path d="M4.2 1.8h4.9L12.6 5.3v8.9H4.2z" fill="none" stroke="currentColor"
+            stroke-width="1.2" stroke-linejoin="round"></path>
+      <path d="M9.1 1.8v3.5h3.5" fill="none" stroke="currentColor"
+            stroke-width="1.2" stroke-linejoin="round"></path>
+      <path d="M6 8.6h4.4M6 10.8h4.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-exit" viewBox="0 0 16 16">
+      <path d="M9.4 2.4H3.2v11.2h6.2" fill="none" stroke="currentColor"
+            stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+      <path d="M8.2 8h5.6M11.2 5.4 13.8 8l-2.6 2.6" fill="none" stroke="currentColor"
+            stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-wifi" viewBox="0 0 16 16">
+      <path d="M2.4 6.2a8 8 0 0 1 11.2 0M4.6 8.6a5 5 0 0 1 6.8 0" fill="none"
+            stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="8" cy="11.6" r="1.1" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-volume" viewBox="0 0 16 16">
+      <path d="M3 6.2h2.6L9.2 3.6v8.8L5.6 9.8H3z" fill="none" stroke="currentColor"
+            stroke-width="1.3" stroke-linejoin="round"></path>
+      <path d="M11.4 6.2a3 3 0 0 1 0 3.6" fill="none" stroke="currentColor"
+            stroke-width="1.3" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 14 14">
+      <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ====================== 评审工具条 ====================== -->
+<header class="bar">
+  <div class="bar__id">
+    <span class="bar__title">KVM Deck · 托盘菜单</span>
+    <span class="bar__meta">v0.3 · 第 3 轮</span>
+  </div>
+  <div class="seg" role="group" aria-label="切换连接状态">
+    <button type="button" data-set-state="idle" aria-pressed="false">未启动</button>
+    <button type="button" data-set-state="connected" aria-pressed="true">已连接</button>
+    <button type="button" data-set-state="offline" aria-pressed="false">对端离线</button>
+  </div>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">
+    <svg width="14" height="14" aria-hidden="true"><use href="#i-moon"></use></svg>
+    <span>深色</span>
+  </button>
+  <span class="bar__hint">按 1–3 切状态 · T 切深浅</span>
+</header>
+
+<main class="wrap">
+  <div class="grid grid--tray">
+
+    <!-- ====================== 桌面 + 任务栏 + 菜单 ====================== -->
+    <div class="desk" id="desk" data-tone="success" role="region" aria-label="托盘菜单模拟">
+      <div class="menu" id="menu" data-tone="success" role="menu" aria-label="KVM Deck 菜单">
+        <div class="menu__head">
+          <svg class="menu__glyph" width="20" height="20" aria-hidden="true"><use href="#i-brand"></use></svg>
+          <div>
+            <div class="menu__name">KVM Deck</div>
+            <div class="menu__status">
+              <span class="menu__dot" aria-hidden="true"></span>
+              <span id="menuStatus">已连接 192.168.1.20</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="msep" aria-hidden="true"></div>
+
+        <a class="mi" role="menuitem" id="openMain" href="main-window.html?state=connected">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-window"></use></svg>
+          打开主窗口
+        </a>
+        <button class="mi" type="button" role="menuitem" id="toggleConn" data-act="toggle">
+          <svg width="16" height="16" aria-hidden="true"><use id="toggleIcon" href="#i-stop"></use></svg>
+          <span id="toggleLabel">停止连接</span>
+        </button>
+        <button class="mi" type="button" role="menuitem" id="openApps" data-act="apps">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-apps"></use></svg>
+          应用映射
+          <span class="mi__hint" id="appsHint">已挂载 1 个</span>
+        </button>
+
+        <div class="msep" aria-hidden="true"></div>
+
+        <button class="mi" type="button" role="menuitem" data-act="settings">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-settings"></use></svg>
+          设置
+        </button>
+        <button class="mi" type="button" role="menuitem" data-act="logs">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-logs"></use></svg>
+          查看日志
+        </button>
+
+        <div class="msep" aria-hidden="true"></div>
+
+        <button class="mi" type="button" role="menuitem" data-act="quit">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-exit"></use></svg>
+          退出 KVM Deck
+        </button>
+      </div>
+
+      <div class="taskbar">
+        <span class="trayico" aria-hidden="true">
+          <svg width="16" height="16"><use href="#i-wifi"></use></svg>
+        </span>
+        <span class="trayico" aria-hidden="true">
+          <svg width="16" height="16"><use href="#i-volume"></use></svg>
+        </span>
+        <button class="traybtn" type="button" id="trayBtn"
+                aria-haspopup="menu" aria-controls="menu" aria-expanded="true"
+                aria-label="KVM Deck 托盘图标">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-brand"></use></svg>
+          <span class="traybtn__dot" aria-hidden="true"></span>
+        </button>
+        <span class="clock">08:46<br>2026/12/6</span>
+      </div>
+    </div>
+
+    <!-- ====================== 评审面板 ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">托盘菜单静态模拟（<strong>288px 宽</strong>），下方是任务栏与托盘图标。真实系统托盘 API 后续接。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">菜单结构</h3>
+        <ul class="specs">
+          <li><b>头部</b><span>产品名 + 当前连接状态（图标 + 文字）</span></li>
+          <li><b>第一组</b><span>打开主窗口 / 启动或停止或重连 / 应用映射</span></li>
+          <li><b>第二组</b><span>设置 / 查看日志</span></li>
+          <li><b>最后一组</b><span>退出（单独放底部，防误触）</span></li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">设计决定</h3>
+        <ul class="notes">
+          <li><strong>第一项随状态变</strong>：未启动显示「启动 KVM」、已连接显示「停止连接」、离线显示「重新连接」。不把启动和停止并排放，避免误点。</li>
+          <li><strong>没连上就置灰「应用映射」</strong>：拉不到窗口列表，点开只会是空面板。置灰并保留点击提示，比无声禁用清楚。</li>
+          <li><strong>状态写文字 + 图标小圆点</strong>：菜单头部写「已连接 192.168.1.20」，托盘图标只做辅助提示，不让人靠小点猜。</li>
+          <li><strong>加了「打开主窗口」</strong>：原列表没有回主窗口的入口，双击托盘图标不可发现。不需要可删。</li>
+          <li><strong>启动中留在菜单里</strong>：点了启动菜单不关，第一项变「正在启动…」，用户能看到动作有反应。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">待你确认</h3>
+        <ul class="notes">
+          <li>「打开主窗口」要不要保留？（brief 原列表没有）</li>
+          <li>「查看日志」对普通用户是否太技术？可改成「打开日志文件夹」。</li>
+          <li>托盘图标单击弹菜单、双击打开主窗口，这个 Windows 惯例要不要沿用？</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">怎么试</h3>
+        <ul class="notes">
+          <li>点托盘图标：菜单收起 / 展开。</li>
+          <li>菜单里按<strong>上下方向键</strong>移动，<strong>回车</strong>执行，<strong>Esc</strong> 收起。</li>
+          <li>切到「未启动」再点「应用映射」：看禁用提示。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="pagefoot pagefoot--tray">
+    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>tray-menu · 桌面示意 560 × 480 · 菜单 288 宽</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var IP = '192.168.1.20';
+  var mounted = 1;
+
+  var state = { name: 'connected', timer: null };
+  var toastTimer = null;
+
+  var desk = $('desk');
+  var menu = $('menu');
+  var trayBtn = $('trayBtn');
+  var toggleBtn = $('toggleConn');
+  var appsBtn = $('openApps');
+  var appsHint = $('appsHint');
+  var menuStatus = $('menuStatus');
+
+  /* 与快捷键设置页读同一份配置；读不到就显示默认 */
+  function panelHint() {
+    try {
+      var s = JSON.parse(localStorage.getItem('kvmdeck.hotkeys') || 'null');
+      if (s && Array.isArray(s.panel) && s.panel.length >= 2) { return s.panel.join('+'); }
+    } catch (e) { /* 忽略 */ }
+    return 'Ctrl+Alt+M';
+  }
+
+  var COPY = {
+    idle: {
+      tone: 'neutral',
+      status: '未启动 · 还没连',
+      action: { label: '启动 KVM', icon: 'i-play' }
+    },
+    starting: {
+      tone: 'info',
+      status: '正在连接 ' + IP,
+      action: { label: '正在启动…', icon: 'i-play', busy: true }
+    },
+    connected: {
+      tone: 'success',
+      status: '已连接 ' + IP,
+      action: { label: '停止连接', icon: 'i-stop' }
+    },
+    offline: {
+      tone: 'warning',
+      status: '对端离线 · ' + IP,
+      action: { label: '重新连接', icon: 'i-refresh' }
+    }
+  };
+
+  /* ---------------- 小工具 ---------------- */
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
+  }
+  function announce(msg) { $('live').textContent = msg; }
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    var cfg = COPY[state.name];
+    var hadFocus = document.activeElement === toggleBtn;
+
+    desk.dataset.tone = cfg.tone;
+    menu.dataset.tone = cfg.tone;
+    menuStatus.textContent = cfg.status;
+
+    // 第一项：启动 / 停止 / 重新连接（每次重建，保证图标与文案同步）
+    toggleBtn.textContent = '';
+    if (cfg.action.busy) {
+      var sp = document.createElement('span');
+      sp.className = 'spinner';
+      sp.setAttribute('aria-hidden', 'true');
+      toggleBtn.appendChild(sp);
+    } else {
+      var sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      sv.setAttribute('width', '16');
+      sv.setAttribute('height', '16');
+      sv.setAttribute('aria-hidden', 'true');
+      var us = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      us.setAttribute('href', '#' + cfg.action.icon);
+      sv.appendChild(us);
+      toggleBtn.appendChild(sv);
+    }
+    var lbl = document.createElement('span');
+    lbl.textContent = cfg.action.label;
+    toggleBtn.appendChild(lbl);
+
+    toggleBtn.setAttribute('aria-disabled', String(!!cfg.action.busy));
+
+    // 应用映射：只有连上才能用
+    var canApps = state.name === 'connected';
+    appsBtn.setAttribute('aria-disabled', String(!canApps));
+    appsHint.textContent = canApps && mounted ? '已挂载 ' + mounted + ' 个' : panelHint();
+
+    // 打开主窗口时带上同一状态
+    $('openMain').setAttribute('href',
+      'main-window.html?state=' + state.name + (state.name === 'starting' ? '&auto=1' : ''));
+
+    // 工具条
+    Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.setState === state.name));
+    });
+
+    if (hadFocus) { toggleBtn.focus(); }
+  }
+
+  function clearTimer() { clearTimeout(state.timer); state.timer = null; }
+
+  function goto(name) {
+    clearTimer();
+    state.name = name;
+    render();
+  }
+
+  /* ---------------- 菜单开合 ---------------- */
+  function menuItems() {
+    return Array.prototype.filter.call(menu.querySelectorAll('.mi'), function (el) {
+      return el.getAttribute('aria-disabled') !== 'true';
+    });
+  }
+
+  function openMenu() {
+    menu.hidden = false;
+    trayBtn.setAttribute('aria-expanded', 'true');
+    var items = menuItems();
+    if (items.length) { items[0].focus(); }
+    announce('菜单已展开');
+  }
+
+  function closeMenu(focusTray) {
+    menu.hidden = true;
+    trayBtn.setAttribute('aria-expanded', 'false');
+    if (focusTray) { trayBtn.focus(); }
+    announce('菜单已收起');
+  }
+
+  trayBtn.addEventListener('click', function () {
+    if (menu.hidden) { openMenu(); } else { closeMenu(true); }
+  });
+
+  /* ---------------- 菜单动作 ---------------- */
+  toggleBtn.addEventListener('click', function () {
+    if (state.name === 'starting') { return; }
+
+    if (state.name === 'connected') {
+      goto('idle');
+      toast('已停止连接。');
+      return;
+    }
+
+    var wasOffline = state.name === 'offline';
+    goto('starting');
+    toast(wasOffline ? '正在重新连接…' : '正在启动…');
+    state.timer = setTimeout(function () {
+      state.name = 'connected';
+      render();
+      toast(wasOffline ? '重新连上了。' : '已连接 ' + IP + '。');
+    }, 1200);
+  });
+
+  appsBtn.addEventListener('click', function () {
+    if (state.name !== 'connected') {
+      toast('连上另一台之后，才能打开应用映射。');
+      return;
+    }
+    location.href = 'app-panel.html?state=data';
+  });
+
+  menu.addEventListener('click', function (e) {
+    var item = e.target.closest('[data-act]');
+    if (!item) { return; }
+    var act = item.dataset.act;
+    if (act === 'settings') {
+      closeMenu(true);
+      toast('原型：设置页在后续轮次交付。');
+    } else if (act === 'logs') {
+      closeMenu(true);
+      toast('原型：会在资源管理器里打开日志文件夹。');
+    } else if (act === 'quit') {
+      closeMenu(true);
+      toast('已退出 KVM Deck（原型）。');
+    }
+  });
+
+  /* ---------------- 菜单键盘 ---------------- */
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (!menu.hidden) { closeMenu(true); }
+      return;
+    }
+    if (menu.hidden) { return; }
+
+    var items = menuItems();
+    var i = items.indexOf(document.activeElement);
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(i + 1 + items.length) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === 'Tab') {
+      closeMenu(false);
+    }
+
+    var n = Number(e.key);
+    if (n >= 1 && n <= 3 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      goto(['idle', 'connected', 'offline'][n - 1]);
+    }
+  });
+
+  /* 点菜单外收起 */
+  document.addEventListener('click', function (e) {
+    if (menu.hidden) { return; }
+    if (menu.contains(e.target) || trayBtn.contains(e.target)) { return; }
+    closeMenu(false);
+  });
+
+  /* ---------------- 深浅色 ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 't' || e.key === 'T') {
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+    }
+  });
+
+  /* ---------------- 初始化 ---------------- */
+  var params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') { applyTheme(true); }
+  if (params.get('state') === 'idle' || params.get('state') === 'offline') {
+    state.name = params.get('state');
+  }
+  if (params.get('mounted') === 'none') { mounted = 0; }
+  if (params.get('menu') === 'closed') { menu.hidden = true; trayBtn.setAttribute('aria-expanded', 'false'); }
+
+  render();
+})();
+</script>
+</body>
+</html>

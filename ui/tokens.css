@@ -1,0 +1,154 @@
+/* ==========================================================================
+   KVM Deck · 设计令牌 (Design Tokens)  v0.2 · 2026-12-06
+   --------------------------------------------------------------------------
+   用法：<link rel="stylesheet" href="tokens.css">
+   规则（本文件是唯一色值来源）：
+     1. 组件只引用变量，不写死颜色 / 字号 / 间距 / 圆角
+     2. 字号仅 12 / 13 / 14 / 16 四档；圆角仅 6 / 8 / 12 三档；
+        间距仅 4 / 8 / 12 / 16 / 24 五档（4px 栅格）
+     3. 浅色为主；深色已预留，给 <html data-theme="dark"> 即可整体切换
+     4. 状态色分两层：--color-success 等用于文字/图标（4.5:1 可读），
+        --color-*-tint 用于状态区底色（上面放 --color-text-secondary 仍 ≥ 4.5:1）
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ---------------- 颜色 · 表面 ---------------- */
+  --color-bg: #f3f3f3;              /* 窗口底色 */
+  --color-surface: #ffffff;         /* 卡片 / 输入框 / 状态区 */
+  --color-surface-sunken: #f7f7f7;  /* 凹陷底 / 禁用底 */
+  --color-surface-hover: #ececec;   /* 悬停底 */
+
+  /* ---------------- 颜色 · 描边 ---------------- */
+  --color-border: #e3e3e3;          /* 常规分隔线（发丝线） */
+  --color-border-strong: #c8c8c8;   /* 控件描边 */
+  --color-border-hover: #a9a9a9;    /* 控件悬停描边 */
+
+  /* ---------------- 颜色 · 文字 ---------------- */
+  --color-text: #1b1b1b;            /* 白底 17.2:1 */
+  --color-text-secondary: #5c5c5c;  /* 白底 6.7:1 */
+  --color-text-tertiary: #767676;   /* 白底 4.5:1（占位符下限） */
+  --color-text-disabled: #8c8c8c;   /* 仅用于禁用态 */
+  --color-text-inverse: #ffffff;
+
+  /* ---------------- 颜色 · 主色 ---------------- */
+  --color-primary: #0f6cbd;         /* 白底 5.4:1，可当文字色 */
+  --color-primary-hover: #0c5a9e;
+  --color-primary-active: #0a4b85;
+  --color-primary-tint: #ebf3fa;    /* 选中卡 / 信息状态底 */
+  --color-primary-tint-strong: #d3e5f6;
+  --color-on-primary: #ffffff;      /* 主色底上的文字：5.4:1 */
+
+  /* ---------------- 颜色 · 状态 ---------------- */
+  --color-success: #107c10;         /* 白底 5.4:1 */
+  --color-success-tint: #eaf6ea;
+  --color-warning: #8a5300;         /* 琥珀底 5.7:1 */
+  --color-warning-tint: #fff4ce;
+  --color-danger: #c42b1c;          /* 白底 5.7:1 */
+  --color-danger-tint: #fde7e9;
+  --color-neutral: #5c5c5c;
+  --color-neutral-tint: #f4f4f4;
+  --color-on-status: #ffffff;       /* 实心状态图标里的勾 / 叉 / 叹号 */
+
+  /* ---------------- 颜色 · 焦点 ---------------- */
+  --color-focus: #0f6cbd;
+
+  /* ---------------- 颜色 · 遮罩 ---------------- */
+  --color-scrim: rgba(0, 0, 0, 0.32);  /* 对话框背后的压暗层（不吃主题文字色） */
+
+  /* ---------------- 字体 ---------------- */
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+               system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+
+  /* ---------------- 字号 · 仅四档 ---------------- */
+  --text-12: 12px;
+  --text-13: 13px;
+  --text-14: 14px;
+  --text-16: 16px;
+
+  --leading-12: 16px;
+  --leading-13: 18px;
+  --leading-14: 20px;
+  --leading-16: 22px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* ---------------- 间距 · 仅五档（4px 栅格） ---------------- */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+
+  /* ---------------- 圆角 · 仅三档 ---------------- */
+  --radius-6: 6px;
+  --radius-8: 8px;
+  --radius-12: 12px;
+
+  /* ---------------- 尺寸 ---------------- */
+  --border-width: 1px;
+  --titlebar-height: 34px;
+  --control-height: 36px;
+  --control-height-sm: 28px;
+  --window-width: 480px;
+
+  /* ---------------- 动效 ---------------- */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+/* ==========================================================================
+   深色主题（结构预留，本轮不出深色界面）
+   切换方式：document.documentElement.dataset.theme = "dark"
+   ========================================================================== */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg: #1c1c1c;
+  --color-surface: #272727;
+  --color-surface-sunken: #202020;
+  --color-surface-hover: #313131;
+
+  --color-border: #3a3a3a;
+  --color-border-strong: #4e4e4e;
+  --color-border-hover: #666666;
+
+  --color-text: #f2f2f2;            /* 表面 13:1 */
+  --color-text-secondary: #b4b4b4;  /* 表面 7.1:1 */
+  --color-text-tertiary: #8f8f8f;   /* 表面 4.7:1 */
+  --color-text-disabled: #6e6e6e;
+  --color-text-inverse: #141414;
+
+  --color-primary: #4fa3e3;         /* 表面 5.4:1，可当文字色 */
+  --color-primary-hover: #6cb6ec;
+  --color-primary-active: #3e92d2;
+  --color-primary-tint: #12293a;
+  --color-primary-tint-strong: #1b3b53;
+  --color-on-primary: #08131b;
+
+  --color-success: #6ccb6c;         /* 表面 7.7:1 */
+  --color-success-tint: #17301b;
+  --color-warning: #f0b85a;
+  --color-warning-tint: #322a15;
+  --color-danger: #ff8a80;
+  --color-danger-tint: #35191a;
+  --color-neutral: #b4b4b4;
+  --color-neutral-tint: #262626;
+  --color-on-status: #141414;
+
+  --color-focus: #6cb6ec;
+  --color-scrim: rgba(0, 0, 0, 0.7);
+}
+
+/* 尊重系统"减少动态效果"设置 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+}

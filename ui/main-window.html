@@ -1,0 +1,1395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVM Deck · 主窗口原型 v0.2</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+/* ==========================================================================
+   0. 画布（仅原型评审用，不随产品发布）
+   ========================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: #e7e7e7;                 /* 评审画布专属，产品不引用 */
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-14);
+  line-height: var(--leading-14);
+  -webkit-font-smoothing: antialiased;
+}
+[data-theme="dark"] body { background: #141414; }  /* 评审画布专属 */
+
+.mono { font-family: var(--font-mono); font-size: var(--text-12); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ---------- 顶部评审工具条 ---------- */
+.bar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-16);
+  row-gap: var(--space-8);
+  padding: var(--space-12) var(--space-24);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+.bar__id { display: flex; align-items: baseline; gap: var(--space-8); }
+.bar__title { font-size: var(--text-14); font-weight: var(--weight-semibold); }
+.bar__meta { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.bar__hint { font-size: var(--text-12); color: var(--color-text-tertiary); white-space: nowrap; }
+
+.seg {
+  display: inline-flex; gap: 2px; margin-left: auto;
+  padding: 2px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+}
+.seg button {
+  height: 26px; padding: 0 var(--space-12);
+  border: 0; border-radius: var(--radius-6);
+  background: transparent; cursor: pointer;
+  font: inherit; font-size: var(--text-12); color: var(--color-text-secondary);
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
+}
+.seg button:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.seg button[aria-pressed="true"] {
+  background: var(--color-primary); color: var(--color-on-primary);
+  font-weight: var(--weight-medium);
+}
+.seg button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+/* 深浅色切换（评审工具，不随产品发布） */
+.themebtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 var(--space-12);
+  font: inherit; font-size: var(--text-12);
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.themebtn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.themebtn[aria-pressed="true"] {
+  color: var(--color-primary);
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary);
+}
+.themebtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+/* ---------- 版面 ---------- */
+.wrap { padding: var(--space-24); }
+.grid {
+  display: grid;
+  grid-template-columns: var(--window-width) 340px;
+  gap: var(--space-24);
+  justify-content: center;
+  align-items: start;
+}
+@media (max-width: 1060px) {
+  .grid { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+}
+
+/* ==========================================================================
+   1. 窗口外壳（Tauri 自定义标题栏的视觉稿）
+   ========================================================================== */
+.win {
+  width: var(--window-width);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-8);
+  overflow: hidden;
+}
+.win__bar {
+  display: flex; align-items: center; gap: var(--space-8);
+  height: var(--titlebar-height);
+  padding-left: var(--space-12);
+  border-bottom: 1px solid var(--color-border);
+}
+.win__glyph { color: var(--color-primary); flex: none; display: block; }
+.win__name {
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.win__caps { margin-left: auto; display: flex; align-self: stretch; }
+.capbtn {
+  width: 44px; display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--color-text-secondary);
+  cursor: pointer; transition: background-color var(--dur-fast);
+}
+.capbtn:hover { background: var(--color-surface-hover); }
+.capbtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.capbtn--close:hover { background: var(--color-danger); color: var(--color-on-primary); }
+
+.win__body { padding: var(--space-24); }
+.win__head {
+  margin: 0 0 var(--space-16);
+  font-size: var(--text-16); line-height: var(--leading-16);
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------- 通用：字段标签 / 提示 / 错误 ---------- */
+.flabel {
+  display: block; margin: 0 0 var(--space-8);
+  font-size: var(--text-13); line-height: var(--leading-13);
+  font-weight: var(--weight-semibold);
+}
+.hint {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 0; font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.hint svg { flex: none; margin-top: 1px; color: var(--color-text-tertiary); }
+.fmsg {
+  margin: 6px 0 0;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.fmsg--error { color: var(--color-danger); }
+.fmsg--hotkey .linkbtn { margin-left: var(--space-4); }
+.linkbtn {
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: var(--text-12); color: var(--color-primary);
+  text-decoration: underline; text-underline-offset: 2px;
+  cursor: pointer;
+}
+.linkbtn:hover { color: var(--color-primary-hover); }
+.linkbtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: 2px; }
+.linkbtn:disabled { color: var(--color-text-disabled); cursor: not-allowed; text-decoration: none; }
+
+/* ==========================================================================
+   2. 角色选择
+   ========================================================================== */
+.roles { display: grid; gap: var(--space-8); margin: 0 0 var(--space-24); }
+.roles .flabel { margin: 0; }
+.roles .hint { margin: 0 0 var(--space-4); }
+
+.role { display: block; cursor: pointer; }
+.role__input {
+  position: absolute; width: 1px; height: 1px;
+  opacity: 0; pointer-events: none;
+}
+.role__box {
+  display: flex; align-items: center; gap: var(--space-12);
+  padding: 10px var(--space-12);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  transition: border-color var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+.role:hover .role__box { border-color: var(--color-border-strong); }
+.role__input:checked + .role__box {
+  border-color: var(--color-primary);
+  background: var(--color-primary-tint);
+}
+.role__input:focus-visible + .role__box {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.role__ico { flex: none; color: var(--color-text-secondary); }
+.role__input:checked + .role__box .role__ico { color: var(--color-primary); }
+
+.role__txt { display: grid; gap: 2px; min-width: 0; }
+.role__name {
+  font-size: var(--text-14); line-height: var(--leading-14);
+  font-weight: var(--weight-semibold);
+}
+.role__name em {
+  margin-left: 6px;
+  font-style: normal; font-weight: var(--weight-regular);
+  font-size: var(--text-12); color: var(--color-text-secondary);
+}
+.role__desc {
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+}
+.role__radio {
+  flex: none; width: 16px; height: 16px; margin-left: auto;
+  position: relative;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+}
+.role__input:checked + .role__box .role__radio { border-color: var(--color-primary); }
+.role__input:checked + .role__box .role__radio::after {
+  content: ""; position: absolute; inset: 3px;
+  background: var(--color-primary); border-radius: 50%;
+}
+
+/* ==========================================================================
+   3. 地址 / 热键
+   ========================================================================== */
+.field { margin: 0 0 var(--space-16); }
+.field--last { margin-bottom: var(--space-24); }
+
+.input {
+  width: 100%; height: var(--control-height);
+  padding: 0 var(--space-12);
+  font-family: inherit; font-size: var(--text-14);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+  transition: border-color var(--dur-fast), background-color var(--dur-fast);
+}
+.input::placeholder { color: var(--color-text-tertiary); }
+.input:hover:not(:disabled) { border-color: var(--color-border-hover); }
+.input:focus {
+  border-color: var(--color-primary);
+  outline: 1px solid var(--color-focus);
+  outline-offset: 0;
+}
+.input:disabled {
+  color: var(--color-text-disabled);
+  background: var(--color-surface-sunken);
+  border-color: var(--color-border);
+}
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.input[aria-invalid="true"]:focus { outline-color: var(--color-danger); }
+
+.hotkey {
+  display: flex; align-items: center; gap: var(--space-8);
+  height: var(--control-height);
+  padding: 0 var(--space-8) 0 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+}
+.hotkey.is-capturing {
+  border-color: var(--color-primary);
+  outline: 1px solid var(--color-focus);
+}
+.hotkey__keys { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 22px; padding: 0 6px;
+  font-size: var(--text-12); line-height: 1;
+  color: var(--color-text);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-6);
+}
+.kbd-plus { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.capture-text { font-size: var(--text-12); color: var(--color-primary); }
+.hotkey .linkbtn { margin-left: auto; }
+
+.is-locked { opacity: .55; pointer-events: none; }
+
+/* ==========================================================================
+   4. 按钮
+   ========================================================================== */
+.actions { display: flex; gap: var(--space-8); margin: 0 0 var(--space-24); }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-8);
+  height: var(--control-height); padding: 0 var(--space-16);
+  font-family: inherit; font-size: var(--text-14);
+  font-weight: var(--weight-semibold);
+  border: 1px solid transparent; border-radius: var(--radius-6);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
+}
+.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.btn--primary { background: var(--color-primary); color: var(--color-on-primary); }
+.btn--primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+.btn--primary:active:not(:disabled) { background: var(--color-primary-active); }
+.btn--secondary {
+  background: var(--color-surface); color: var(--color-text);
+  border-color: var(--color-border-strong);
+}
+.btn--secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn:disabled {
+  background: var(--color-surface-sunken);
+  border-color: var(--color-border);
+  color: var(--color-text-disabled);
+  cursor: not-allowed;
+}
+.btn--busy:disabled {
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary-tint-strong);
+  color: var(--color-primary);
+  cursor: progress;
+}
+.actions .btn--primary,
+.actions .btn--busy { flex: 1; }
+.actions .btn--secondary { min-width: 108px; }
+
+.spinner {
+  width: 12px; height: 12px; flex: none;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ==========================================================================
+   5. 连接状态区（5 态）
+   ========================================================================== */
+.status {
+  --tone: var(--color-neutral);
+  --tone-bg: var(--color-neutral-tint);
+  display: grid; gap: var(--space-8);
+  min-height: 96px; align-content: start;
+  padding: var(--space-12);
+  background: var(--tone-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  transition: background-color var(--dur-base) var(--ease-out);
+}
+.status[data-tone="info"]    { --tone: var(--color-primary); --tone-bg: var(--color-primary-tint); }
+.status[data-tone="success"] { --tone: var(--color-success); --tone-bg: var(--color-success-tint); }
+.status[data-tone="warning"] { --tone: var(--color-warning); --tone-bg: var(--color-warning-tint); }
+.status[data-tone="danger"]  { --tone: var(--color-danger);  --tone-bg: var(--color-danger-tint); }
+
+.status__head { display: flex; align-items: center; gap: var(--space-8); }
+.status__icon { width: 16px; height: 16px; flex: none; color: var(--tone); transform-origin: center; }
+.status[data-tone="info"] .status__icon { animation: spin 1.2s linear infinite; }
+.status__label {
+  margin: 0;
+  font-size: var(--text-14); line-height: var(--leading-14);
+  font-weight: var(--weight-semibold); color: var(--tone);
+}
+.status__meta {
+  margin-left: auto; padding-left: var(--space-8);
+  min-width: 0; max-width: 58%;
+  overflow: hidden; text-overflow: ellipsis;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.status__text {
+  margin: 0;
+  font-size: var(--text-13); line-height: var(--leading-13);
+  color: var(--color-text-secondary);
+}
+
+/* 启动阶段 */
+.steps { display: flex; align-items: center; margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+.step {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  color: var(--color-text-tertiary); white-space: nowrap;
+}
+.step + .step { margin-left: 6px; }
+.step + .step::before {
+  content: ""; width: 10px; height: 1px; margin-right: 2px;
+  background: var(--color-border-strong);
+}
+.step__dot {
+  width: 12px; height: 12px; flex: none;
+  display: grid; place-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+}
+.step[data-state="current"] { color: var(--color-text); font-weight: var(--weight-medium); }
+.step[data-state="current"] .step__dot { border: 1.5px solid var(--color-primary); }
+.step[data-state="current"] .step__dot::after {
+  content: ""; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--color-primary);
+}
+.step[data-state="done"] { color: var(--color-text-secondary); }
+.step[data-state="done"] .step__dot {
+  background: var(--color-primary); border-color: var(--color-primary);
+}
+.step[data-state="done"] .step__dot::after {
+  content: ""; width: 6px; height: 3px; margin-top: -2px;
+  border-left: 1.5px solid var(--color-on-primary);
+  border-bottom: 1.5px solid var(--color-on-primary);
+  transform: rotate(-45deg);
+}
+
+.bar-line { height: 3px; margin-top: 2px; background: var(--color-border); border-radius: var(--radius-6); overflow: hidden; }
+.bar-line__fill {
+  height: 100%; width: 25%;
+  background: var(--color-primary);
+  transition: width var(--dur-base) var(--ease-out);
+}
+
+/* 排查清单（原生 details，无需 JS） */
+.disclose { margin: var(--space-4) 0 0; font-size: var(--text-12); line-height: var(--leading-12); }
+.disclose summary {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--color-primary); cursor: pointer; list-style: none;
+}
+.disclose summary::-webkit-details-marker { display: none; }
+.disclose summary::before {
+  content: ""; width: 5px; height: 5px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform var(--dur-fast);
+}
+.disclose[open] summary::before { transform: rotate(45deg); }
+.disclose summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.disclose ul { margin: var(--space-8) 0 0; padding-left: var(--space-16); color: var(--color-text-secondary); }
+.disclose li + li { margin-top: var(--space-4); }
+
+/* ==========================================================================
+   6. 评审面板
+   ========================================================================== */
+.panel {
+  display: grid; gap: var(--space-16);
+  padding: var(--space-16);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+}
+.panel__head { display: flex; align-items: baseline; gap: var(--space-8); }
+.panel__title { margin: 0; font-size: var(--text-14); font-weight: var(--weight-semibold); }
+.panel__meta { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.sec { display: grid; gap: var(--space-8); }
+.sec__title {
+  margin: 0;
+  font-size: var(--text-12); line-height: var(--leading-12);
+  font-weight: var(--weight-semibold); color: var(--color-text-tertiary);
+}
+.sec__body { margin: 0; font-size: var(--text-13); line-height: var(--leading-13); color: var(--color-text-secondary); }
+.sec__body strong { color: var(--color-text); font-weight: var(--weight-medium); }
+
+.statelist {
+  margin: 0; padding: 0; list-style: none;
+  border: 1px solid var(--color-border); border-radius: var(--radius-6);
+  overflow: hidden;
+}
+.statelist li {
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: 7px var(--space-12);
+  font-size: var(--text-12); line-height: var(--leading-12);
+  border-top: 1px solid var(--color-border);
+}
+.statelist li:first-child { border-top: 0; }
+.statelist li.is-current { background: var(--color-surface-sunken); }
+.statelist li.is-current .st-name { color: var(--color-primary); }
+.st-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone, var(--color-neutral)); }
+.st-name { flex: none; width: 56px; font-weight: var(--weight-semibold); color: var(--color-text); }
+.st-when { color: var(--color-text-secondary); }
+.tone-neutral { --tone: var(--color-neutral); }
+.tone-info    { --tone: var(--color-primary); }
+.tone-success { --tone: var(--color-success); }
+.tone-warning { --tone: var(--color-warning); }
+.tone-danger  { --tone: var(--color-danger); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  height: var(--control-height-sm); padding: 0 10px;
+  font-family: inherit; font-size: var(--text-12);
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.chip:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.chip[aria-pressed="true"] {
+  color: var(--color-primary); border-color: var(--color-primary);
+  background: var(--color-primary-tint);
+  font-weight: var(--weight-medium);
+}
+.chip:disabled { color: var(--color-text-disabled); border-color: var(--color-border); background: var(--color-surface-sunken); cursor: not-allowed; }
+.chip:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+.notes { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-8); }
+.notes li {
+  position: relative; padding-left: var(--space-12);
+  font-size: var(--text-13); line-height: var(--leading-13);
+  color: var(--color-text-secondary);
+}
+.notes li::before {
+  content: ""; position: absolute; left: 2px; top: 6px;
+  width: 4px; height: 4px; border-radius: 50%;
+  background: var(--color-border-strong);
+}
+.notes strong { color: var(--color-text); font-weight: var(--weight-medium); }
+
+/* ==========================================================================
+   7. 状态切换示意
+   ========================================================================== */
+.dgcard {
+  width: calc(var(--window-width) + 24px + 340px);
+  max-width: 100%;
+  margin: var(--space-24) auto 0;
+  padding: var(--space-16);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+}
+.dgcard__head { display: flex; align-items: baseline; gap: var(--space-8); margin-bottom: var(--space-12); }
+.dgcard__title { margin: 0; font-size: var(--text-13); font-weight: var(--weight-semibold); }
+.dgcard__meta { font-size: var(--text-12); color: var(--color-text-tertiary); }
+.dg { display: block; width: 100%; height: auto; font-family: var(--font-sans); }
+.dg-node { fill: var(--color-surface); stroke: var(--color-border-strong); stroke-width: 1; }
+.dg-node--neutral { stroke: var(--color-border-strong); }
+.dg-node--info    { stroke: var(--color-primary); }
+.dg-node--success { stroke: var(--color-success); }
+.dg-node--danger  { stroke: var(--color-danger); }
+.dg-node--warning { stroke: var(--color-warning); }
+.dg-node.is-current { stroke-width: 2; }
+.dg-node--info.is-current    { fill: var(--color-primary-tint); }
+.dg-node--success.is-current { fill: var(--color-success-tint); }
+.dg-node--danger.is-current  { fill: var(--color-danger-tint); }
+.dg-node--warning.is-current { fill: var(--color-warning-tint); }
+.dg-node--neutral.is-current { fill: var(--color-neutral-tint); }
+.dg-text { font-size: 14px; font-weight: 600; fill: var(--color-text); }
+.dg-edge { fill: none; stroke: var(--color-border-hover); stroke-width: 1.2; }
+.dg-edge--dash { stroke-dasharray: 4 4; }
+.dg-arrowhead { fill: var(--color-border-hover); }
+.dg-label {
+  font-size: 12px; fill: var(--color-text-secondary);
+  paint-order: stroke; stroke: var(--color-surface); stroke-width: 3px; stroke-linejoin: round;
+}
+.dg-legend { margin: var(--space-8) 0 0; padding-left: var(--space-16); font-size: var(--text-12); line-height: var(--leading-12); color: var(--color-text-secondary); }
+.dg-legend li + li { margin-top: var(--space-4); }
+
+/* ---------- 原型提示（仅评审用） ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: var(--space-24); transform: translateX(-50%);
+  padding: 10px var(--space-16);
+  background: var(--color-text); color: var(--color-text-inverse);
+  border-radius: var(--radius-8);
+  font-size: var(--text-12);
+}
+
+.pagefoot {
+  margin: var(--space-24) auto 0;
+  width: calc(var(--window-width) + 24px + 340px);
+  max-width: 100%;
+  font-size: var(--text-12); color: var(--color-text-tertiary);
+  display: flex; justify-content: space-between; gap: var(--space-16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .status[data-tone="info"] .status__icon { animation: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- ====================== SVG 图标（状态图标 / 界面图标） ====================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="st-idle" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.7"></circle>
+    </symbol>
+    <symbol id="st-starting" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linecap="round" stroke-dasharray="24 14"></circle>
+    </symbol>
+    <symbol id="st-connected" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="7" fill="currentColor"></circle>
+      <path class="mark" d="M4.6 8.3 6.9 10.5 11.4 5.9" fill="none"
+            stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="st-failed" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="7" fill="currentColor"></circle>
+      <path class="mark" d="M5.7 5.7 10.3 10.3 M10.3 5.7 5.7 10.3"
+            fill="none" stroke-width="1.7" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="st-offline" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="7" fill="currentColor"></circle>
+      <path class="mark" d="M8 4.4v4.3" fill="none" stroke-width="1.7" stroke-linecap="round"></path>
+      <circle class="mark-fill" cx="8" cy="11.5" r="1"></circle>
+    </symbol>
+
+    <symbol id="i-info" viewBox="0 0 14 14">
+      <circle cx="7" cy="7" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"></circle>
+      <path d="M7 6.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <circle cx="7" cy="4.1" r=".8" fill="currentColor"></circle>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 14 14">
+      <path d="M11.4 8.6A5.2 5.2 0 0 1 5.4 2.6a5.4 5.4 0 1 0 6 6z"
+            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+    </symbol>
+    <symbol id="i-controller" viewBox="0 0 20 20">
+      <rect x="1.8" y="6.2" width="16.4" height="9.2" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M4.8 9.2h1.6M8.2 9.2h1.6M11.6 9.2h1.6M4.8 12.2h8.4"
+            stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+    </symbol>
+    <symbol id="i-controlled" viewBox="0 0 20 20">
+      <rect x="1.8" y="3.4" width="16.4" height="10.4" rx="1.6"
+            fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+      <path d="M7 17h6M10 13.8V17" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+      <path d="M11.2 5.9v4.6l1.5-1.3 1.1 2.4 1.2-.6-1.1-2.4 1.9-.2z"
+            fill="currentColor" opacity=".85"></path>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ====================== 顶部评审工具条 ====================== -->
+<header class="bar">
+  <div class="bar__id">
+    <span class="bar__title">KVM Deck · 主窗口原型</span>
+    <span class="bar__meta">v0.3 · 第 3 轮（热键入口）</span>
+  </div>
+  <div class="seg" role="group" aria-label="切换界面状态">
+    <button type="button" data-set-state="idle"      aria-pressed="true">未启动</button>
+    <button type="button" data-set-state="starting"  aria-pressed="false">启动中</button>
+    <button type="button" data-set-state="connected" aria-pressed="false">已连接</button>
+    <button type="button" data-set-state="failed"    aria-pressed="false">连接失败</button>
+    <button type="button" data-set-state="offline"   aria-pressed="false">对端离线</button>
+  </div>
+  <button class="themebtn" type="button" id="themeBtn" aria-pressed="false">
+    <svg width="14" height="14" aria-hidden="true"><use href="#i-moon"></use></svg>
+    <span>深色</span>
+  </button>
+  <span class="bar__hint">按 1–5 切状态 · T 切深浅</span>
+</header>
+
+<main class="wrap">
+  <div class="grid">
+
+    <!-- ====================== 主窗口 ====================== -->
+    <div class="win" id="win" data-state="idle" role="region" aria-label="KVM Deck 主窗口">
+
+      <div class="win__bar">
+        <svg class="win__glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="1" y="2" width="14" height="5" rx="1.5" fill="currentColor" opacity=".9"></rect>
+          <rect x="1" y="9" width="14" height="5" rx="1.5" fill="currentColor" opacity=".4"></rect>
+        </svg>
+        <span class="win__name">KVM Deck</span>
+        <div class="win__caps">
+          <button class="capbtn" type="button" aria-label="最小化">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M0 5h10" stroke="currentColor" stroke-width="1"></path>
+            </svg>
+          </button>
+          <button class="capbtn" type="button" aria-label="最大化">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"></rect>
+            </svg>
+          </button>
+          <button class="capbtn capbtn--close" type="button" aria-label="关闭">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor" stroke-width="1"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="win__body">
+        <h1 class="win__head">连接另一台电脑</h1>
+
+        <!-- 角色 -->
+        <section class="roles" id="roles" aria-labelledby="roleLabel">
+          <span class="flabel" id="roleLabel">这台电脑的角色</span>
+          <p class="hint">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-info"></use></svg>
+            <span>两台都要装：一台选「控制端」，另一台选「被控端」。</span>
+          </p>
+
+          <label class="role">
+            <input class="role__input" type="radio" name="role" value="controller" checked>
+            <span class="role__box">
+              <svg class="role__ico" width="20" height="20" aria-hidden="true"><use href="#i-controller"></use></svg>
+              <span class="role__txt">
+                <span class="role__name">控制端 <em>我来操作另一台</em></span>
+                <span class="role__desc">用这台电脑的键鼠，控制另一台。</span>
+              </span>
+              <span class="role__radio" aria-hidden="true"></span>
+            </span>
+          </label>
+
+          <label class="role">
+            <input class="role__input" type="radio" name="role" value="controlled">
+            <span class="role__box">
+              <svg class="role__ico" width="20" height="20" aria-hidden="true"><use href="#i-controlled"></use></svg>
+              <span class="role__txt">
+                <span class="role__name">被控端 <em>让对方操作这台</em></span>
+                <span class="role__desc">另一台电脑的键鼠，可以控制这台。</span>
+              </span>
+              <span class="role__radio" aria-hidden="true"></span>
+            </span>
+          </label>
+        </section>
+
+        <!-- 地址 -->
+        <section class="field" id="peerField">
+          <label class="flabel" for="peer">另一台电脑的地址</label>
+          <input class="input" id="peer" type="text" inputmode="decimal" autocomplete="off"
+                 spellcheck="false" placeholder="例如 192.168.1.20" value="192.168.1.20"
+                 aria-describedby="peerMsg">
+          <p class="fmsg" id="peerMsg" aria-live="polite">
+            <span id="peerHelp">本机地址 <span class="mono" id="localIp">192.168.1.20</span> · 填到另一台上
+              <button class="linkbtn" type="button" id="copyIp">复制</button>
+            </span>
+            <span id="peerError" hidden></span>
+          </p>
+        </section>
+
+        <!-- 热键 -->
+        <section class="field field--last" id="hotkeyField">
+          <span class="flabel">切换热键</span>
+          <div class="hotkey" id="hotkey">
+            <span class="hotkey__keys" id="hotkeyKeys">
+              <kbd class="kbd">Ctrl</kbd><span class="kbd-plus">+</span>
+              <kbd class="kbd">Alt</kbd><span class="kbd-plus">+</span>
+              <kbd class="kbd">滚轮</kbd>
+            </span>
+            <button class="linkbtn" type="button" id="editHotkey">修改</button>
+          </div>
+          <p class="fmsg fmsg--hotkey">同时按住这几键切换控制权。<a class="linkbtn" href="hotkey-settings.html">全部快捷键</a></p>
+        </section>
+
+        <!-- 操作 -->
+        <div class="actions">
+          <button class="btn btn--primary" type="button" id="btnPrimary">启动 KVM</button>
+          <button class="btn btn--secondary" type="button" id="btnSecondary" disabled
+                  aria-describedby="mapAvailability">应用映射</button>
+          <p class="sr-only" id="mapAvailability">连接成功后才能映射应用</p>
+        </div>
+
+        <!-- 状态 -->
+        <section class="status" id="status" data-tone="neutral" aria-live="polite" aria-atomic="true">
+          <div class="status__head">
+            <svg class="status__icon" id="statusIcon" aria-hidden="true"><use id="statusIconUse" href="#st-idle"></use></svg>
+            <h2 class="status__label" id="statusLabel">未启动</h2>
+            <span class="status__meta" id="statusMeta">192.168.1.20 · 控制端</span>
+          </div>
+          <p class="status__text" id="statusText">填好地址，点「启动 KVM」开始连接。</p>
+
+          <ol class="steps" id="steps" hidden>
+            <li class="step" data-step="1"><span class="step__dot" aria-hidden="true"></span><span class="step__name">配置连接</span></li>
+            <li class="step" data-step="2"><span class="step__dot" aria-hidden="true"></span><span class="step__name">放行防火墙</span></li>
+            <li class="step" data-step="3"><span class="step__dot" aria-hidden="true"></span><span class="step__name">启动服务</span></li>
+            <li class="step" data-step="4"><span class="step__dot" aria-hidden="true"></span><span class="step__name">就绪</span></li>
+          </ol>
+          <div class="bar-line" id="progress" hidden><div class="bar-line__fill" id="progressFill"></div></div>
+
+          <details class="disclose" id="disclose" hidden>
+            <summary>怎么排查？</summary>
+            <ul>
+              <li>地址是不是另一台电脑的？两台电脑的地址不要填反。</li>
+              <li>另一台电脑开着吗？KVM Deck 打开了吗？</li>
+              <li>第一次连接时，系统弹窗要点「允许」。</li>
+            </ul>
+          </details>
+        </section>
+      </div>
+    </div>
+
+    <!-- ====================== 评审面板（不随产品发布） ====================== -->
+    <aside class="panel" aria-label="原型评审面板">
+      <div class="panel__head">
+        <h2 class="panel__title">评审面板</h2>
+        <span class="panel__meta">不随产品发布</span>
+      </div>
+
+      <section class="sec">
+        <h3 class="sec__title">本轮交付</h3>
+        <p class="sec__body">只改两处：<strong>已连接文案跟随热键</strong>（P1）、<strong>对端离线可直接改地址</strong>（P2）；
+          另加评审用的深浅色切换。其余按 brief 未动。<br>
+          应用映射面板、向导、托盘菜单见 <span class="mono">app-panel.html / wizard.html / tray-menu.html</span>。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">状态一览</h3>
+        <ul class="statelist" id="statelist">
+          <li data-row-state="idle"><span class="st-dot tone-neutral"></span><span class="st-name">未启动</span><span class="st-when">刚打开，还没连</span></li>
+          <li data-row-state="starting"><span class="st-dot tone-info"></span><span class="st-name">启动中</span><span class="st-when">点了启动，正在起后台</span></li>
+          <li data-row-state="connected"><span class="st-dot tone-success"></span><span class="st-name">已连接</span><span class="st-when">两边通了，热键可切换</span></li>
+          <li data-row-state="failed"><span class="st-dot tone-danger"></span><span class="st-name">连接失败</span><span class="st-when">试过，但连不上</span></li>
+          <li data-row-state="offline"><span class="st-dot tone-warning"></span><span class="st-name">对端离线</span><span class="st-when">连过，后来断了</span></li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">启动阶段（仅「启动中」可点）</h3>
+        <div class="chips" id="stageChips">
+          <button class="chip" type="button" data-stage="1">1 配置连接</button>
+          <button class="chip" type="button" data-stage="2">2 放行防火墙</button>
+          <button class="chip" type="button" data-stage="3">3 启动服务</button>
+          <button class="chip" type="button" data-stage="4">4 就绪</button>
+        </div>
+        <p class="sec__body">点窗口里的「启动 KVM」会走一遍真实时序；点上面的阶段可停在某一步看文案。</p>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">设计决定</h3>
+        <ul class="notes">
+          <li><strong>角色不靠术语</strong>：把「控制端 / 被控端」翻译成「我来操作另一台 / 让对方操作这台」，并明说两台都要装一方一个，减少选错。</li>
+          <li><strong>地址不猜</strong>：地址栏下面直接给本机地址和「复制」，解决「到底填谁的 IP」。</li>
+          <li><strong>启动可见</strong>：四阶段 + 进度条；防火墙那步明说「点允许」，否则用户会以为卡死。</li>
+          <li><strong>状态三重区分</strong>：图标形状（圈 / 弧 / 勾 / 叉 / 叹号）+ 文字 + 底色，不只靠颜色。</li>
+          <li><strong>失败不甩锅输入框</strong>：连接失败不把地址标红（原因可能在对端或防火墙），改为可执行的排查清单。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">已按第二轮简报拍板</h3>
+        <ul class="notes">
+          <li>已连接主按钮保留<strong>「停止连接」</strong>。</li>
+          <li>热键文案保留<strong>「滚轮」</strong>，不用 Scroll。</li>
+          <li>连接失败态<strong>「应用映射」保持禁用</strong>（连不上拉不到窗口列表）。</li>
+          <li>产品名仍为占位 <strong>KVM Deck</strong>，定名后全局替换。</li>
+        </ul>
+      </section>
+
+      <section class="sec">
+        <h3 class="sec__title">P1 / P2 怎么验</h3>
+        <ul class="notes">
+          <li>把热键改成 <span class="mono">Ctrl + Shift + A</span>，再切「已连接」：状态文案跟着变。</li>
+          <li>切「对端离线」：地址框可直接改，点「重新连接」用新地址。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <!-- ====================== 状态切换示意 ====================== -->
+  <section class="dgcard" aria-label="状态切换示意">
+    <div class="dgcard__head">
+      <h2 class="dgcard__title">状态切换示意</h2>
+      <span class="dgcard__meta">只画主路径；回退动作见下方说明</span>
+    </div>
+    <svg class="dg" viewBox="0 0 760 200" role="img" aria-label="主窗口状态流转：未启动经启动进入启动中，启动中成功后到已连接、失败后到连接失败，已连接掉线后到对端离线">
+      <defs>
+        <marker id="arw" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+          <path class="dg-arrowhead" d="M0 1 6 4 0 7z"></path>
+        </marker>
+      </defs>
+
+      <rect class="dg-node dg-node--neutral" data-node-state="idle"      x="16"  y="32" width="160" height="44" rx="8"></rect>
+      <rect class="dg-node dg-node--info"    data-node-state="starting"  x="260" y="32" width="160" height="44" rx="8"></rect>
+      <rect class="dg-node dg-node--success" data-node-state="connected" x="504" y="32" width="160" height="44" rx="8"></rect>
+      <rect class="dg-node dg-node--danger"  data-node-state="failed"    x="260" y="128" width="160" height="44" rx="8"></rect>
+      <rect class="dg-node dg-node--warning" data-node-state="offline"   x="504" y="128" width="160" height="44" rx="8"></rect>
+
+      <text class="dg-text" x="96"  y="59" text-anchor="middle">未启动</text>
+      <text class="dg-text" x="340" y="59" text-anchor="middle">启动中</text>
+      <text class="dg-text" x="584" y="59" text-anchor="middle">已连接</text>
+      <text class="dg-text" x="340" y="155" text-anchor="middle">连接失败</text>
+      <text class="dg-text" x="584" y="155" text-anchor="middle">对端离线</text>
+
+      <path class="dg-edge" d="M178 54H254" marker-end="url(#arw)"></path>
+      <text class="dg-label" x="216" y="46" text-anchor="middle">启动</text>
+
+      <path class="dg-edge" d="M422 54H498" marker-end="url(#arw)"></path>
+      <text class="dg-label" x="460" y="46" text-anchor="middle">连接成功</text>
+
+      <path class="dg-edge" d="M340 78V122" marker-end="url(#arw)"></path>
+      <text class="dg-label" x="348" y="104" text-anchor="start">连接失败</text>
+
+      <path class="dg-edge" d="M584 78V122" marker-end="url(#arw)"></path>
+      <text class="dg-label" x="592" y="104" text-anchor="start">对端掉线</text>
+
+      <path class="dg-edge dg-edge--dash" d="M300 128V82" marker-end="url(#arw)"></path>
+      <text class="dg-label" x="292" y="108" text-anchor="end">重新连接</text>
+    </svg>
+    <ul class="dg-legend">
+      <li>回退：启动中 →「取消」→ 未启动；已连接 →「停止」→ 未启动；连接失败 / 对端离线 →「重新连接」→ 启动中（图中只画失败那条，离线同样适用）。</li>
+      <li>前端只需两个字段：当前连接状态、启动阶段（1–4，仅「启动中」有意义），其余文案都由它们推导。</li>
+    </ul>
+  </section>
+
+  <footer class="pagefoot">
+    <span>KVM Deck · UI 原型 v0.3 · 2026-12-06</span>
+    <span>tokens.css v0.1 · 主窗口 480px 宽 · 第 2 轮修复 P1/P2</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<style>
+/* 状态图标里的勾 / 叉 / 叹号：跟随主题（深色底要深色描边） */
+.status__icon .mark { stroke: var(--color-on-status); }
+.status__icon .mark-fill { fill: var(--color-on-status); }
+</style>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var DEFAULT_IP = '192.168.1.20';
+  var ROLE_NAME = { controller: '控制端', controlled: '被控端' };
+
+  var STAGES = [
+    { name: '配置连接',   note: '正在准备到 {ip} 的连接…' },
+    { name: '放行防火墙', note: '如果弹出系统提示，请点「允许」，否则另一台连不进来。' },
+    { name: '启动服务',   note: '正在启动后台，等几秒…' },
+    { name: '就绪',       note: '准备就绪，正在打开控制…' }
+  ];
+
+  var COPY = {
+    idle: {
+      label: '未启动', tone: 'neutral', icon: 'st-idle',
+      text: '填好地址，点「启动 KVM」开始连接。',
+      primary: { label: '启动 KVM', kind: 'primary' },
+      secondary: { label: '应用映射', enabled: false },
+      locked: false, steps: false, disclose: false
+    },
+    starting: {
+      label: '启动中', tone: 'info', icon: 'st-starting',
+      text: STAGES[0].note,
+      primary: { label: '正在启动…', kind: 'busy' },
+      secondary: { label: '取消', enabled: true },
+      locked: true, steps: true, disclose: false
+    },
+    connected: {
+      label: '已连接', tone: 'success', icon: 'st-connected',
+      text: '已连上 {ip}。同时按住 {hotkey}，就能切换控制权。',
+      primary: { label: '停止连接', kind: 'primary', icon: 'stop' },
+      secondary: { label: '应用映射', enabled: true },
+      locked: true, steps: false, disclose: false
+    },
+    failed: {
+      label: '连接失败', tone: 'danger', icon: 'st-failed',
+      text: '连不上 {ip}。多半是地址不对，或另一台没开 KVM Deck。',
+      primary: { label: '重新连接', kind: 'primary' },
+      secondary: { label: '应用映射', enabled: false },
+      locked: false, steps: false, disclose: true
+    },
+    offline: {
+      label: '对端离线', tone: 'warning', icon: 'st-offline',
+      text: '刚才还连着，现在联系不上 {ip}。另一台可能休眠了，或网络断了。',
+      primary: { label: '重新连接', kind: 'primary' },
+      secondary: { label: '停止', enabled: true },
+      locked: false, steps: false, disclose: false
+    }
+  };
+
+  var state = { name: 'idle', stage: 1, role: 'controller' };
+  var hotkey = ['Ctrl', 'Alt', '滚轮'];
+  /* 初始值：设置页保存的 > 向导带过来的 > 默认。原型里没有后端配置，用 localStorage 兜底 */
+  try {
+    var storedHk = JSON.parse(localStorage.getItem('kvmdeck.hotkeys') || 'null');
+    if (storedHk && Array.isArray(storedHk.toggle) && storedHk.toggle.length >= 2) {
+      hotkey = storedHk.toggle;
+    }
+  } catch (e) { /* 用默认值 */ }
+  try {
+    var hkParam = new URLSearchParams(location.search).get('hk');
+    if (hkParam) {
+      var hkArr = hkParam.split('+').map(function (x) { return x.trim(); }).filter(Boolean);
+      if (hkArr.length >= 2) { hotkey = hkArr; }
+    }
+  } catch (e) { /* 忽略非法参数 */ }
+  var capturing = false;
+  var stageTimer = null;
+  var copyTimer = null;
+  var toastTimer = null;
+
+  var win = $('win');
+  var peer = $('peer');
+  var peerMsg = $('peerMsg');
+  var peerHelp = $('peerHelp');
+  var peerError = $('peerError');
+  var stagesEl = $('steps');
+  var progress = $('progress');
+  var progressFill = $('progressFill');
+  var disclose = $('disclose');
+  var status = $('status');
+  var stageChips = $('stageChips');
+
+  /* ---------------- 小工具 ---------------- */
+  function ip() {
+    return peer.value.trim() || '（还没填地址）';
+  }
+  function fill(text) {
+    return text
+      .replace(/\{ip\}/g, ip())
+      .replace(/\{hotkey\}/g, hotkey.join(' + '));
+  }
+  /* 用 DOM 构建键帽，避免把键盘事件里的字符拼进 HTML */
+  function formatHotkey(keys, mount) {
+    mount.textContent = '';
+    keys.forEach(function (k, i) {
+      if (i > 0) {
+        var plus = document.createElement('span');
+        plus.className = 'kbd-plus';
+        plus.textContent = '+';
+        mount.appendChild(plus);
+      }
+      var kbd = document.createElement('kbd');
+      kbd.className = 'kbd';
+      kbd.textContent = k;
+      mount.appendChild(kbd);
+    });
+  }
+  function showToast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 2400);
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    var cfg = COPY[state.name];
+    var text = state.name === 'starting' ? STAGES[state.stage - 1].note : cfg.text;
+
+    win.dataset.state = state.name;
+    status.dataset.tone = cfg.tone;
+
+    $('statusIconUse').setAttribute('href', '#' + cfg.icon);
+    $('statusLabel').textContent = cfg.label;
+    $('statusMeta').textContent = peer.value.trim()
+      ? peer.value.trim() + ' · ' + ROLE_NAME[state.role]
+      : ROLE_NAME[state.role] + ' · 还没填地址';
+    $('statusText').textContent = fill(text);
+
+    // 主按钮
+    var p = $('btnPrimary');
+    p.className = 'btn';
+    if (cfg.primary.kind === 'busy') {
+      p.classList.add('btn--primary', 'btn--busy');
+      p.disabled = true;
+      p.innerHTML = '<span class="spinner" aria-hidden="true"></span>' + cfg.primary.label;
+    } else {
+      p.classList.add('btn--primary');
+      p.disabled = false;
+      p.innerHTML =
+        (cfg.primary.icon === 'stop'
+          ? '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="1.5" fill="currentColor"></rect></svg>'
+          : '') + cfg.primary.label;
+    }
+
+    // 次按钮
+    var s = $('btnSecondary');
+    s.textContent = cfg.secondary.label;
+    s.disabled = !cfg.secondary.enabled;
+
+    // 锁定（启动中 / 已连接 / 离线时不可改配置）
+    $('roles').classList.toggle('is-locked', cfg.locked);
+    $('peerField').classList.toggle('is-locked', cfg.locked);
+    $('hotkeyField').classList.toggle('is-locked', cfg.locked);
+    peer.disabled = cfg.locked;
+    $('editHotkey').disabled = cfg.locked;
+    Array.prototype.forEach.call(document.querySelectorAll('.role__input'), function (el) {
+      el.disabled = cfg.locked;
+    });
+
+    // 阶段
+    stagesEl.hidden = !cfg.steps;
+    progress.hidden = !cfg.steps;
+    if (cfg.steps) {
+      Array.prototype.forEach.call(stagesEl.children, function (li) {
+        var n = Number(li.dataset.step);
+        var s2 = n < state.stage ? 'done' : (n === state.stage ? 'current' : 'todo');
+        li.dataset.state = s2;
+        if (s2 === 'current') { li.setAttribute('aria-current', 'step'); }
+        else { li.removeAttribute('aria-current'); }
+      });
+      progressFill.style.width = (state.stage * 25) + '%';
+    } else {
+      progressFill.style.width = '0%';
+    }
+
+    // 排查清单
+    disclose.hidden = !cfg.disclose;
+    if (!cfg.disclose) { disclose.open = false; }
+
+    // 工具条 / 面板 / 示意图高亮
+    Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.setState === state.name));
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-row-state]'), function (li) {
+      li.classList.toggle('is-current', li.dataset.rowState === state.name);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-node-state]'), function (n) {
+      n.classList.toggle('is-current', n.dataset.nodeState === state.name);
+    });
+    Array.prototype.forEach.call(stageChips.children, function (chip) {
+      chip.disabled = state.name !== 'starting';
+      chip.setAttribute('aria-pressed', String(state.name === 'starting' && Number(chip.dataset.stage) === state.stage));
+    });
+  }
+
+  /* ---------------- 状态流转 ---------------- */
+  function clearStageTimer() {
+    clearTimeout(stageTimer);
+    stageTimer = null;
+  }
+
+  function goto(name) {
+    clearStageTimer();
+    state.name = name;
+    state.stage = 1;
+    render();
+  }
+
+  function scheduleNext() {
+    clearStageTimer();
+    stageTimer = setTimeout(function () {
+      if (state.name !== 'starting') { return; }
+      if (state.stage < 4) {
+        state.stage += 1;
+        render();
+        scheduleNext();
+      } else {
+        state.name = 'connected';
+        state.stage = 1;
+        render();
+      }
+    }, 1600);
+  }
+
+  function startFlow() {
+    clearStageTimer();
+    state.name = 'starting';
+    state.stage = 1;
+    render();
+    scheduleNext();
+  }
+
+  /* ---------------- 地址校验 ---------------- */
+  function validate() {
+    var v = peer.value.trim();
+    if (!v) { return '请填另一台电脑的地址。'; }
+    var parts = v.split('.');
+    var ipv4 = parts.length === 4 && parts.every(function (p) {
+      return /^\d{1,3}$/.test(p) && Number(p) <= 255;
+    });
+    if (!ipv4) { return '地址要像 192.168.1.20 这样，4 段数字。'; }
+    return '';
+  }
+
+  function setError(msg) {
+    peer.setAttribute('aria-invalid', 'true');
+    peerMsg.classList.add('fmsg--error');
+    peerHelp.hidden = true;
+    peerError.hidden = false;
+    peerError.textContent = msg;
+  }
+
+  function clearError() {
+    peer.removeAttribute('aria-invalid');
+    peerMsg.classList.remove('fmsg--error');
+    peerError.hidden = true;
+    peerHelp.hidden = false;
+  }
+
+  function attemptStart() {
+    var err = validate();
+    if (err) {
+      setError(err);
+      peer.focus();
+      return;
+    }
+    clearError();
+    startFlow();
+  }
+
+  /* ---------------- 评审工具条：状态切换 ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-set-state]'), function (b) {
+    b.addEventListener('click', function () {
+      goto(b.dataset.setState);
+    });
+  });
+
+  /* ---------------- 深浅色（评审工具） ---------------- */
+  var themeBtn = $('themeBtn');
+  function applyTheme(dark) {
+    if (dark) { document.documentElement.dataset.theme = 'dark'; }
+    else { delete document.documentElement.dataset.theme; }
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? '深色模式已开启，点击切到浅色' : '深色模式已关闭，点击切到深色');
+  }
+  themeBtn.addEventListener('click', function () {
+    applyTheme(document.documentElement.dataset.theme !== 'dark');
+  });
+
+  /* ---------------- 按钮 ---------------- */
+  $('btnPrimary').addEventListener('click', function () {
+    switch (state.name) {
+      case 'idle':
+      case 'failed':
+      case 'offline':
+        attemptStart();
+        break;
+      case 'connected':
+        goto('idle');
+        break;
+      default:
+        break;
+    }
+  });
+
+  $('btnSecondary').addEventListener('click', function () {
+    switch (state.name) {
+      case 'starting':
+        goto('idle');
+        break;
+      case 'connected':
+        showToast('原型：会打开应用映射面板，见 app-panel.html。');
+        break;
+      case 'offline':
+        goto('idle');
+        break;
+      default:
+        break;
+    }
+  });
+
+  /* ---------------- 角色 ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll('.role__input'), function (r) {
+    r.addEventListener('change', function () {
+      if (!r.checked) { return; }
+      state.role = r.value;
+      render();
+    });
+  });
+
+  /* ---------------- 地址输入 ---------------- */
+  peer.addEventListener('input', function () {
+    if (peer.getAttribute('aria-invalid') === 'true') { clearError(); }
+    if (state.name === 'idle' || state.name === 'failed') { render(); }
+  });
+
+  $('copyIp').addEventListener('click', function () {
+    var btn = this;
+    var text = $('localIp').textContent;
+    var done = function () {
+      btn.textContent = '已复制';
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () { btn.textContent = '复制'; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () {
+        showToast('复制失败，请手动选中这个地址。');
+      });
+    } else {
+      showToast('复制失败，请手动选中这个地址。');
+    }
+  });
+
+  /* ---------------- 热键录入 ---------------- */
+  var hotkeyEl = $('hotkey');
+  var keysEl = $('hotkeyKeys');
+
+  function renderKeys() {
+    formatHotkey(hotkey, keysEl);
+  }
+
+  function showCaptureHint() {
+    keysEl.textContent = '';
+    var s = document.createElement('span');
+    s.className = 'capture-text';
+    s.textContent = '请按下新的组合键';
+    keysEl.appendChild(s);
+  }
+
+  function beginCapture() {
+    if (capturing || state.name === 'starting' || state.name === 'connected' || state.name === 'offline') { return; }
+    capturing = true;
+    hotkeyEl.classList.add('is-capturing');
+    showCaptureHint();
+    $('editHotkey').textContent = '取消';
+    document.addEventListener('keydown', onCaptureKey, true);
+    hotkeyEl.addEventListener('wheel', onCaptureWheel, { passive: false });
+  }
+
+  function endCapture(save, combo) {
+    capturing = false;
+    hotkeyEl.classList.remove('is-capturing');
+    $('editHotkey').textContent = '修改';
+    document.removeEventListener('keydown', onCaptureKey, true);
+    hotkeyEl.removeEventListener('wheel', onCaptureWheel, { passive: false });
+    if (save && combo && combo.length) {
+      hotkey = combo;
+    }
+    renderKeys();
+  }
+
+  function onCaptureWheel(e) {
+    e.preventDefault();
+    var combo = [];
+    if (e.ctrlKey) { combo.push('Ctrl'); }
+    if (e.altKey) { combo.push('Alt'); }
+    if (e.shiftKey) { combo.push('Shift'); }
+    combo.push('滚轮');
+    endCapture(true, combo);
+  }
+
+  function keyName(k) {
+    var map = { ' ': 'Space', 'ArrowUp': '↑', 'ArrowDown': '↓', 'ArrowLeft': '←', 'ArrowRight': '→' };
+    if (map[k]) { return map[k]; }
+    return k.length === 1 ? k.toUpperCase() : k;
+  }
+
+  function onCaptureKey(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') { endCapture(false); return; }
+    if (['Control', 'Alt', 'Shift', 'Meta'].indexOf(e.key) >= 0) { return; }
+    var combo = [];
+    if (e.ctrlKey) { combo.push('Ctrl'); }
+    if (e.altKey) { combo.push('Alt'); }
+    if (e.shiftKey) { combo.push('Shift'); }
+    if (e.metaKey) { combo.push('Win'); }
+    combo.push(keyName(e.key));
+    endCapture(true, combo);
+  }
+
+  $('editHotkey').addEventListener('click', function () {
+    if (capturing) { endCapture(false); } else { beginCapture(); }
+  });
+
+  hotkeyEl.addEventListener('click', function (e) {
+    if (!capturing && e.target === hotkeyEl) { beginCapture(); }
+  });
+
+  /* ---------------- 阶段 chip ---------------- */
+  Array.prototype.forEach.call(stageChips.children, function (chip) {
+    chip.addEventListener('click', function () {
+      if (state.name !== 'starting') { return; }
+      clearStageTimer();
+      state.stage = Number(chip.dataset.stage);
+      render();
+    });
+  });
+
+  /* ---------------- 键盘 ---------------- */
+  var ORDER = ['idle', 'starting', 'connected', 'failed', 'offline'];
+  document.addEventListener('keydown', function (e) {
+    if (capturing || e.target === peer) { return; }
+    if (e.key === 't' || e.key === 'T') {
+      applyTheme(document.documentElement.dataset.theme !== 'dark');
+      return;
+    }
+    if (e.key === 'Escape' && state.name === 'starting') {
+      goto('idle');
+      return;
+    }
+    var n = Number(e.key);
+    if (n >= 1 && n <= 5 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      goto(ORDER[n - 1]);
+    }
+  });
+
+  /* ---------------- 初始状态（支持 ?state=&stage=&role= 便于截图） ---------------- */
+  var params = new URLSearchParams(location.search);
+  applyTheme(params.get('theme') === 'dark');
+  var qState = params.get('state');
+  if (qState && COPY[qState]) {
+    state.name = qState;
+    var qStage = Number(params.get('stage'));
+    if (qStage >= 1 && qStage <= 4) { state.stage = qStage; }
+  }
+  if (params.get('role') === 'controlled') {
+    state.role = 'controlled';
+    document.querySelector('.role__input[value="controlled"]').checked = true;
+  }
+
+  renderKeys();
+  if (state.name === 'starting' && params.get('auto') === '1') {
+    startFlow();
+  } else {
+    render();
+  }
+})();
+</script>
+</body>
+</html>
