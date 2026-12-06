@@ -499,8 +499,7 @@ fn letterbox_click_returns_none() {
 - 文件路径：`mapping/src/lib.rs`，夹具 `tests/fixtures/topology_changed.json`
 - 要做的：夹具写一个单屏 1280x720、dpi 120 的布局；追加测试断言 `bounds()` 与 `client_to_host()` 在换布局后结果变化
 - 验证：`cd mapping && cargo test` 全绿；`grep -c topology_changed mapping/src/lib.rs` 输出 ≥1
-- ⚠️ 本任务只覆盖"换了布局后结果变化"，**未覆盖如何检测拓扑变化**（WM_DISPLAYCHANGE /
-  RegisterDeviceNotification），也未处理重协商瞬间的坐标跳变。见任务 C17。
+- ⚠️ 本任务只覆盖"换了布局后结果变化"。**检测拓扑变化**由 RustDesk 底座 `display_service`（300ms 轮询 + `sync_peer_info`）提供，2026-12-07 已用 `node tests/display-topology-chain.cjs` 逐环核实 22 条断言全过，确认不需另写 WM_DISPLAYCHANGE 监听（此前判断为误判）。重协商瞬间的坐标跳变（C17-09）仍属真机 GUI 冒烟范畴，未做。见任务 C17。
 
 ### 任务 C14：把 mapping 接入 RustDesk 事件处理 ✅ 已完成（2026-12-05，方案 A1 重新定义）
 - 文件路径：`vendor/rustdesk/patches/mapping_integration.patch`、`docs/C14-mapping-audit.md`
@@ -932,7 +931,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 - [ ] 拓扑变化（插拔屏）：自动重协商，无需重启
 - [ ] 公网：能连接，延迟记录在案
 ```
-- 验证：`grep -c '\- \[ \]' docs/acceptance.md` 输出 `5`。五项基础勾选框保留未勾选，逐项以“当前核验”行写明证据：2 项通过（局域网单屏、多屏 DPI）、3 项未通过（热键真机冒烟、拓扑插拔、公网），不以勾选框状态掩盖缺口。
+- 验证：`grep -c '\- \[ \]' docs/acceptance.md` 输出 `5`。五项基础勾选框保留未勾选，逐项以“当前核验”行写明证据：2 项通过（局域网单屏、多屏 DPI）、2 项未通过（热键真机冒烟、公网）、1 项代码闭环已核实但真机冒烟未做（拓扑插拔，`node tests/display-topology-chain.cjs` 22 条断言全过），不以勾选框状态掩盖缺口。
 
 ---
 

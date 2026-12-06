@@ -234,3 +234,19 @@ hbbr.exe
 **E3（已判定：现有版本内置且默认开启，不写 patch）**：`vendor/rustdesk/src/server/video_qos.rs:402` 的 `abr_config = Config::get_option("enable-abr") != "N"` 表明 `enable-abr` 默认启用，仅显式设为 `N` 才关闭；配置键定义在 `vendor/rustdesk/libs/base/src/config/keys.rs:70`。两端 `RustDesk2.toml` 均未写 `enable-abr='N'`，因此自适应码率已经在生效路径中。由于 E2 未采样、没有公网延迟结果可作为“新增补丁”的依据，本轮不生成 `adaptive_bitrate.patch`，也不伪装 patch 验证通过。若后续 E2 取得公网延迟数据，再决定是否把 `enable-abr='Y'` 显式固化到配置层。
 
 **E4 验收清单**：新建 `docs/acceptance.md`，5 项验收项逐项标注证据与未验状态；不把未验证项勾选为通过。
+
+## 更新 11：拓扑变化自动重协商链路核实（2026-12-07 夜）
+
+**纠正误判**：验收项 4 此前记“项目未实现 `WM_DISPLAYCHANGE` / `RegisterDeviceNotification` 监听，故未通过”。逐环核实 RustDesk 源码后确认这是**错误判断**——底座已用 300ms 轮询实现同等能力，不需要重复造窗口消息监听。
+
+**已核实的闭环**（`node tests/display-topology-chain.cjs`，22 条源码断言全过）：
+1. `vendor/rustdesk/src/server.rs:141` 注册 `display_service::new()`；
+2. `display_service.rs:629` `GenericService::run(&svc, run)` 起后台循环，300ms 周期；
+3. `check_changed` 比较新旧显示器列表，变化则 `is_synced=false`；
+4. `displays_to_msg` 构造 `PeerInfo` 由 `sp.send` 推送；`flutter.rs:942` `set_displays` 推 `sync_peer_info`；
+5. 控制端 `client/io_loop.rs:2569` 收 `PeerInfo` 调 `set_displays`；
+6. Flutter `model.dart:1688` `handleSyncPeerInfo` 更新 `_pi.displays`；`getCurDisplays()` 返回实时列表；
+7. C14 patch 的 `_kvmDisplays` / `_kvmPointOnMonitor` 每次鼠标事件都读实时 `getCurDisplays()`；
+8. mapping C13 单测证明换布局后 `client_to_host` 结果随之变化。
+
+**边界**：这是源码静态链路验证，非运行时抓包；真机改分辨率/断屏一刻的坐标连续性（C17-09 重协商瞬间跳变）仍需 GUI 现场冒烟，故验收项 4 仍不勾选。C17-08/09 的“场景外”判定据此补充，不是推翻——C15 静态冒烟本身仍不涉及热插拔。
