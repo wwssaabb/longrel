@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**、**F6 帧传输通道运行时（独立 TCP，1000 帧回环无乱序无丢帧实测）**、**F6 帧通道端口 38118 + MSI 防火墙规则 + attach/detach 驱动帧准入（真机冒烟实测）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**、**F6 帧传输通道运行时（独立 TCP，1000 帧回环无乱序无丢帧实测）**、**F6 帧通道端口 38118 + MSI 防火墙规则 + attach/detach 驱动帧准入（真机冒烟实测）**、**F5 帧源接通（WGC 真采集 → 帧通道，真机实测 39 帧准入 0 丢弃；含 COM 初始化与 DXGI 接口访问器两处真机纠错）**完成；F12 决策纠偏完成。硬件编码/渲染/托盘 UI/跨机通道待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -201,11 +201,26 @@
 - 验证：默认 1.84 appstream 126 / bridge lib 25 + 集成 26 项；stable wgc-real appstream 130 / bridge 26 项，全绿。
 - **诚实边界**：帧源（WGC→F5 编码）与帧汇（F7 渲染）仍未接入，所以 `accepted` 只代表"准入通过并计数"，不代表 B 端看到画面。跨机真机（两台物理机 + `--frame-lan`）未跑。
 
+### F5 帧源：WGC 采集 → 帧通道发布（✅ 真机端到端通过）
+- **动机**：上一批把帧通道（端口/准入/attach）接通后，通道里没有真实数据——`accepted` 只能靠手工构造帧头验证。本批让采集端真正产出像素并推过去。
+- **分层**（保持默认 1.84 可测）：
+  - `appstream/src/frame_publisher.rs`（10 项单测，纯逻辑）：`FrameCodec` trait + `CodecError`；`RawBgraCodec`（直通，长度自洽校验 + 超 `MAX_FRAME_BYTES` fail-closed）；`FramePublisher`（TCP connect 带超时、写超时、`seq` 从 1 单调递增且**只在成功写出后**推进）；`publish_frames` 循环。
+  - `appstream/src/wgc_publisher.rs`（wgc-real）：编排 `window_framing`(DWM 实测宽高+DPI) → D3D11 device → capture item → frame pool/session → FrameArrived → `StartCapture` → 发布线程。
+  - `appstream/examples/wgc_publish.rs`：验收工具（`--example wgc_publish -- <hwnd> [秒数]`），可被 F15 脚本复用。
+- **背压策略**：回调 → 发布走 `sync_channel(2)` 有界队列，满了直接丢（绝不阻塞帧池回调线程）；发布端再按"**先丢旧保新、再限速**"处理——积压只发最新一帧（计入 `dropped_stale`），间隔不足 `1/fps` 的计入 `dropped_rate`。三个丢弃原因分别计数，不混为一谈。
+- **两个真机才暴露的缺陷（编译期与纯逻辑测试都发现不了）**：
+  1. **COM 未初始化**：`RoGetActivationFactory` 返回 `0x800401F0 (CO_E_NOTINITIALIZED)`，报错文本"尚未调用 CoInitialize"。修法：采集入口加 `ComMtaGuard`（`CoInitializeEx(COINIT_MULTITHREADED)` + Drop 配对 `CoUninitialize`），并声明在结构体最后释放。
+  2. **纹理接口取法错误**：`IDirect3DSurface::cast::<ID3D11Texture2D>()` 返回 `0x80004002 (E_NOINTERFACE)`。修法：改走 `IDirect3DDxgiInterfaceAccess::GetInterface::<ID3D11Texture2D>()`——这才是 WGC surface 取底层 D3D11 纹理的官方路径。
+- **真机端到端实测**（真实 `kvm-bridge.exe` + 真实 Chrome 窗口 2560×1392）：`app_list` 拿真实 hwnd → `app_attach` → example 采集推帧。8 秒结果：采集端 `sent=38 / bytes=541,655,040 / dropped_rate=58 / 采集错误=0`；bridge 侧 `app_stats` 由 `accepted=1` 累加到 **`accepted=39`（= 1+38）、`dropped=0`**，与发送端帧数完全对上。单帧 14,254,080 B 恰为 2560×1392×4。
+- **`RawBgraCodec` 不是 F5 的最终方案**（必须说清）：无压缩直通，1080p 一帧 8.29 MB、30fps ≈ 249 MB/s；实测 2560×1392 下 8 秒只成功推出 38 帧（≈4.75 fps），瓶颈是内存拷贝与带宽。它只用于把链路跑通。F5 的 NVENC/QSV 硬编码是同一 `FrameCodec` 接口下的另一个实现，调用方无需改动。
+- 验证：默认 1.84 appstream 126→136 项 / 四 crate 全绿；stable wgc-real appstream 130→140 项全绿。
+- **诚实边界**：帧只到 bridge 计数为止——**B 端仍看不到画面**（F7 渲染未做）；跨机（`--frame-lan` 两机）未跑；launcher 尚未把这个采集入口接到「挂载」动作上，当前仍需手动跑 example。
+
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
 2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。~~给 `kvm-bridge.exe` 注入 `WindowListProvider`~~ ✅ 已完成（见上，本机 GUI 会话实测枚举真实窗口）。下一步：F5/F7 跨机数据通道，让控制面板能拿到对端窗口。
 3. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
-4. ~~F6 帧传输通道运行时~~ ✅ 已完成（见上，1000 帧回环实测）。~~F6 帧通道端口/防火墙/attach 接线~~ ✅ 已完成（见上，真机冒烟通过）。下一步：F5/F7——硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染；端口、准入、attach 驱动均已备，帧源与帧汇仍未接入。
+4. ~~F6 帧传输通道运行时~~ ✅ 已完成（见上，1000 帧回环实测）。~~F6 帧通道端口/防火墙/attach 接线~~ ✅ 已完成（见上，真机冒烟通过）。~~F5 帧源（WGC→通道）~~ ✅ 已完成（见上，真机 39 帧准入 0 丢弃）。下一步：F5 硬编码（NVENC/QSV 零 B 帧，替换 `RawBgraCodec`）+ F7 B 端无边框窗口渲染——`FrameCodec` 接口已就位，只缺实现与渲染端。
 5. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 6. ~~F16 UI 面板窗口~~ ✅ 已接线（launcher 独立窗口 + 主窗口入口）；剩余：Windows 托盘入口。
 7. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。

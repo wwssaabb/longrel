@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GW_OWNER, GWL_STYLE, WINDOW_LONG_PTR_INDEX,
-    WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GW_OWNER, GWL_STYLE,
+    WINDOW_LONG_PTR_INDEX, WS_POPUP,
 };
 use windows::core::PWSTR;
 
@@ -126,6 +126,27 @@ unsafe fn read_frame_bounds(hwnd: HWND) -> Rect {
         y: r.top,
         w: (r.right - r.left).max(0) as u32,
         h: (r.bottom - r.top).max(0) as u32,
+    }
+}
+
+/// 按 hwnd 读取采集所需的尺寸与 DPI（F5 帧池参数来源）。
+///
+/// 窗口已销毁 / 尺寸为 0 时返回 `None`——采集端据此 fail-closed，不建 0 尺寸帧池。
+/// 用 DWM 视觉边界而非 `GetWindowRect`：帧里没有不可见阴影边框，宽高才与画面对应。
+pub fn window_framing(hwnd: u64) -> Option<(Rect, u32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let h = HWND(hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return None;
+        }
+        let rect = read_frame_bounds(h);
+        if rect.w == 0 || rect.h == 0 {
+            return None;
+        }
+        Some((rect, GetDpiForWindow(h)))
     }
 }
 

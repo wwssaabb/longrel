@@ -37,4 +37,12 @@ windows = { version = "0.101", optional = true, features = [
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    # WGC 采集前必须 CoInitializeEx(MTA)，否则 RoGetActivationFactory 返回 CO_E_NOTINITIALIZED
+    "Win32_System_Com",
 ] }
+
+# F5 帧源验收工具：对指定 HWND 启动 WGC 采集并推到本机帧通道。
+# 需 wgc-real（stable 1.85+），默认构建不编译。
+[[example]]
+name = "wgc_publish"
+required-features = ["wgc-real"]

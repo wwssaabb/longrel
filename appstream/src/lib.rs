@@ -15,6 +15,7 @@ pub mod filter;
 pub mod frame;
 pub mod frame_channel;
 pub mod frame_endpoint;
+pub mod frame_publisher;
 pub mod launcher;
 pub mod panel;
 pub mod permission;
@@ -27,6 +28,8 @@ pub mod window_tree;
 pub mod enum_windows_win;
 #[cfg(all(windows, feature = "wgc-real"))]
 pub mod wgc_native;
+#[cfg(all(windows, feature = "wgc-real"))]
+pub mod wgc_publisher;
 
 pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
 pub use boundary::{BoundaryEffect, BoundaryEvent, BoundaryMachine, BoundaryState};

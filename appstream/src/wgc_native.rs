@@ -18,7 +18,7 @@
 
 #![cfg(all(windows, feature = "wgc-real"))]
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 
 use windows::core::{HRESULT, HSTRING, Interface, Result as WinResult};
 use windows::Foundation::TypedEventHandler;
@@ -41,7 +41,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 
@@ -50,6 +52,36 @@ use crate::frame::{FramePixels, extract_bgra_rows};
 
 /// WGC capture item 的 WinRT runtime class 全名（RoGetActivationFactory 的 activatableclassid）。
 pub const CAPTURE_ITEM_ACTIVATION_CLASS: &str = "Windows.Graphics.Capture.GraphicsCaptureItem";
+
+/// COM（MTA）初始化守卫。
+///
+/// **真机踩过的坑**：未初始化 COM 时 `RoGetActivationFactory` 直接返回
+/// `CO_E_NOTINITIALIZED (0x800401F0)`，报错信息是"尚未调用 CoInitialize"。
+/// 纯逻辑测试覆盖不到（不走 WinRT），只有真机采集才会暴露。
+///
+/// `Direct3D11CaptureFramePool::CreateFreeThreaded` 面向 MTA，故选 `COINIT_MULTITHREADED`。
+/// Guard 在 Drop 时配对 `CoUninitialize`；**须与创建线程同线程释放**
+/// （COM 的初始化计数是线程局部的），这是本 guard 的使用前提。
+pub struct ComMtaGuard {
+    initialized: bool,
+}
+
+impl ComMtaGuard {
+    pub fn new() -> WinResult<Self> {
+        // 已初始化过时返回 S_FALSE，windows-rs 的 HRESULT::ok() 视为成功——
+        // 此时依然要 CoUninitialize 抵消这次引用计数，所以照样标记为已初始化。
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok()? };
+        Ok(Self { initialized: true })
+    }
+}
+
+impl Drop for ComMtaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
 
 /// 创建支持 BGRA 的 D3D11 device（WGC 帧池要求 BGRA support）。
 /// 跨显卡场景须按目标窗口所在适配器创建（§4.5），本入口仅默认适配器。
@@ -131,15 +163,37 @@ impl Drop for FrameArrivedRegistration {
     }
 }
 
+/// 帧投递目标（FrameArrived 回调线程的出口）。
+///
+/// 实现方自行决定拥塞策略：无限队列会按 8 MB/帧（1080p BGRA）无界堆积，
+/// 所以生产路径应当用 `SyncSender` 的有界队列变体——满了就丢帧，
+/// 绝不在帧池回调线程里阻塞（画面实时性优先于完整性）。
+pub trait FrameSink: Send + Sync + 'static {
+    fn deliver(&self, frame: WinResult<FramePixels>);
+}
+
+impl FrameSink for Sender<WinResult<FramePixels>> {
+    fn deliver(&self, frame: WinResult<FramePixels>) {
+        let _ = self.send(frame);
+    }
+}
+
+impl FrameSink for SyncSender<WinResult<FramePixels>> {
+    fn deliver(&self, frame: WinResult<FramePixels>) {
+        // 有界队列满 ⇒ 丢这一帧。丢帧由 `FrameQueue`/发布端统计体现。
+        let _ = self.try_send(frame);
+    }
+}
+
 /// 注册 FrameArrived 回调。回调内 TryGetNextFrame → staging texture 读取 → 紧凑 BGRA 像素
-/// 通过 mpsc::Sender 送出。队列满时由接收侧 FrameQueue 决定丢弃策略。
+/// 通过 `sink` 送出。队列满时的丢弃策略由 sink 实现决定。
 ///
 /// 注意：`CreateFreeThreaded` 的回调在帧池内部线程触发，闭包必须 Send + Sync + 'static；
 /// 这里捕获的 device/context/texture 都是 windows-rs 的 COM 包装（Send + Sync）。
-pub fn register_frame_arrived(
+pub fn register_frame_arrived<S: FrameSink>(
     pool: &Direct3D11CaptureFramePool,
     device: &ID3D11Device,
-    sink: Sender<WinResult<FramePixels>>,
+    sink: S,
 ) -> WinResult<FrameArrivedRegistration> {
     let device_clone = device.clone();
     let pool_clone = pool.clone();
@@ -151,17 +205,13 @@ pub fn register_frame_arrived(
         let frame = match pool_clone.TryGetNextFrame() {
             Ok(f) => f,
             Err(e) => {
-                let _ = sink.send(Err(e));
+                sink.deliver(Err(e));
                 return Ok(());
             }
         };
         match read_frame_pixels(&frame, &device_clone) {
-            Ok(pixels) => {
-                let _ = sink.send(Ok(pixels));
-            }
-            Err(e) => {
-                let _ = sink.send(Err(e));
-            }
+            Ok(pixels) => sink.deliver(Ok(pixels)),
+            Err(e) => sink.deliver(Err(e)),
         }
         Ok(())
     });
@@ -192,7 +242,11 @@ pub fn read_frame_pixels(
     device: &ID3D11Device,
 ) -> WinResult<FramePixels> {
     let surface: IDirect3DSurface = frame.Surface()?;
-    let texture: ID3D11Texture2D = surface.cast()?;
+    // 真机踩过的坑：不能把 WinRT 的 IDirect3DSurface 直接 `cast::<ID3D11Texture2D>()`
+    // （实测返回 E_NOINTERFACE 0x80004002）。WGC 的 surface 要经 DXGI 接口访问器
+    // 取出底层 D3D11 纹理——`IDirect3DDxgiInterfaceAccess::GetInterface` 才是官方路径。
+    let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
+    let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
 
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&mut desc) };
@@ -277,9 +331,18 @@ mod tests {
             as fn(&GraphicsCaptureItem, &IDirect3DDevice, &CaptureConfig)
                 -> WinResult<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>;
         let _ = start_capture as fn(&GraphicsCaptureSession) -> WinResult<()>;
-        let _ = register_frame_arrived
-            as fn(&Direct3D11CaptureFramePool, &ID3D11Device, Sender<WinResult<FramePixels>>)
-                -> WinResult<FrameArrivedRegistration>;
+        let _ = register_frame_arrived::<Sender<WinResult<FramePixels>>>
+            as fn(
+                &Direct3D11CaptureFramePool,
+                &ID3D11Device,
+                Sender<WinResult<FramePixels>>,
+            ) -> WinResult<FrameArrivedRegistration>;
+        let _ = register_frame_arrived::<SyncSender<WinResult<FramePixels>>>
+            as fn(
+                &Direct3D11CaptureFramePool,
+                &ID3D11Device,
+                SyncSender<WinResult<FramePixels>>,
+            ) -> WinResult<FrameArrivedRegistration>;
         let _ = read_frame_pixels
             as fn(&Direct3D11CaptureFrame, &ID3D11Device) -> WinResult<FramePixels>;
     }
