@@ -11,8 +11,9 @@
   - 当前核验：**✅ 通过**。证据：`docs/baseline.md` 更新 8；宿主混合 DPI 为 96 / 144，bounds `Rect(0,-64,5120,1664)`；跨 DPI 扫描 382px 纵向跳变消除，四角锚点精确、边界取整误差 ≤1px（`docs/c17-field-checklist.md` C17-01/02/06/07）。
 
 - [ ] 热键切换：无粘键、无焦点丢失、剪贴板方向正确
-  - 当前核验：**❌ 未通过**。已有证据：`handoff` / `bridge` 单测 42 项全过（`--locked --offline`）、`docs/ipc-protocol.md` 定义 seq 幂等/修饰键释放/座位号；D10 无 GUI 部分已完成——patch 应用核对通过、hook 编译进 `deskflow-core.exe`（22:23 > patch 20:41）、`nmake deskflow` 退出码 0（见 `PLAN.md` D10 进度）。
-  - 未通过原因（2026-12-07 探查+修复更新）：真机 Ctrl 切换冒烟未做。三处阻塞中 **② 已修复**——bridge 现通过 `KeyInjector` + `Win32Injector` 在生成 `InjectKeyUp` 时真正执行 `SendInput(VK_* up)`（7 条新测试全绿、SendInput 运行时自检返回 1，见 `docs/baseline.md` 更新 13）；仍开放：① deskflow 双机切换环境未搭建（无 screens 配置、VM 内无 client、24800 未连通）；③ GUI 自动化通道不可用。前置条件未全部补齐，端到端"无残留 Ctrl"未现场确认，故不勾选。
+  - 当前核验：**❌ 未通过**。已有证据：`handoff` / `bridge` 单测 49 项全过（`--locked --offline`）、`docs/ipc-protocol.md` 定义 seq 幂等/修饰键释放/座位号；D10 无 GUI 部分完成——patch 应用核对通过、hook 编译进 `deskflow-core.exe`、重编验证通过（见 `PLAN.md` D10 进度、`docs/baseline.md` 更新 14）。
+  - 三处阻塞已全部解除/纠正（2026-12-07 夜）：① **双机环境系误判**——查清 `kvmNotifySwitch()` 在 `SwitchToNextComputerAction::perform()` 中无条件调用，hook 发 IPC 不依赖"≥2 台 computer"判定，单机 server（最小配置 + `Control+ScrollLock`）即可启动并注册热键，无需搭双机；② **bridge keyup 消费端已修**——`KeyInjector` + `Win32Injector` 在生成 `InjectKeyUp` 时执行 `SendInput(VK_* up)`（7 条新测试全绿、运行时自检返回 1，见更新 13）；③ **GUI 通道已恢复**——computer-use + 预览此前报 `Unknown MCP connectionId` 是会话级 MCP 句柄失效，用户重开 WorkBuddy 后两项均恢复。
+  - 分段链路**均真机通过**（会话 1 交互桌面）：触发端真按 Ctrl+ScrollLock → hook 发 IPC（`hello/keyup/switch`，seq 0/1/2）；消费端 bridge 物理释放 Ctrl（含负面对照）；精确重放、deskflow 运行时手动 IPC 均通过。但**端到端未通过**：`真按热键 → hook → bridge → 宿主 Ctrl 变 FREE` 中 Ctrl 全程 HELD（3 秒采样无释放），换 F12 末键同样失败。已排除 seq=0 幂等、ScrollLock toggle 语义、三连接乱序、stderr 管道堵塞；根因倾向 Windows `RegisterHotKey` + `SendInput` 合成修饰键状态与注入 keyup 的竞争，**未完全定位**。产品源码已回滚至干净状态（bridge/vendor 无改动，49 测试全绿）。详见 `docs/baseline.md` 更新 14、`tests/d10-README.md`，待办 #59 跟踪。故不勾选，不虚报。
 
 - [ ] 拓扑变化（插拔屏）：自动重协商，无需重启
   - 当前核验：**⚠️ 代码闭环已核实，真机插拔冒烟未做**。纠正此前“缺 WM_DISPLAYCHANGE 监听”的误判：RustDesk 底座已用 300ms 轮询实现同等能力，无需重复造窗口消息监听。
@@ -28,5 +29,6 @@
 ## 当前结论
 
 - 5 项中 **2 项通过、2 项未通过、1 项代码闭环已核实但真机冒烟未做**。
+- 热键切换项口径已更新（2026-12-07 夜）：三处前置阻塞均已解除/纠正，分段链路真机通过，卡点在端到端"真按热键后 Ctrl 未释放"的根因未定位（待办 #59），不再是"冒烟未做/前置未补齐"。
 - 拓扑项此前误判为“缺监听”，2026-12-07 已纠正：底座轮询闭环由 22 条源码断言核实；真机插拔瞬间坐标连续性仍待现场确认，故不勾选。
 - 未通过项均为真实验收缺口，已按证据写明原因；不以配置就绪、单元测试或场景外判定冒充通过。

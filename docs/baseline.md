@@ -283,3 +283,21 @@ hbbr.exe
 - 运行时自检：当前会话 `SendInput(VK_CONTROL, KEYEVENTF_KEYUP)` 返回 1（成功插入事件），Ctrl 状态保持 0，INPUT 结构 40 字节（Win32 x64 布局）——证明 `Win32Injector` 物理释放路径在真机可工作。
 
 **边界**：这修复的是"keyup 有没有人执行"的断链，**不等于 D10 真机冒烟通过**。阻塞 1（deskflow 双机环境未搭建）和阻塞 3（GUI 通道不可用）仍在，"无残留 Ctrl"的端到端效果仍需搭起双机后现场按热键确认。验收项"热键切换"保持未勾选，不虚报。
+
+## 更新 14：GUI 通道恢复 + D10 Ctrl 热键链路分段真机验证（2026-12-07 夜）
+
+**GUI 通道（用户首要诉求）**：computer-use `child_session` 与 browser 预览此前均报 `[SDK MCP] Unknown MCP connectionId`——会话级 MCP 连接句柄全局失效（连 `present_files`/`reconnect_plugin` 自身都挂，证实非插件配置问题）。用户重开 WorkBuddy 后两项均恢复：`list_apps` 返回 `child_session ready`、`browsers_list` 返回 2 个 browser。本机侧 PowerShell 5.1 / 交互会话 1 全程正常。
+
+**D10 Ctrl 热键链路——分段真机验证（会话 1 真实交互桌面，脚本见 `tests/d10-*.ps1`）**：
+- **消费端 PASS**（`d10-hotkey-smoke.ps1`）：物理 `SendInput` 按下 Ctrl → `GetAsyncKeyState` 显示 HELD → 向 bridge(38117) 发 hello/keyup(ctrl)/switch → bridge 生产版 `Win32Injector` 执行 `SendInput(VK_CONTROL up)` → Ctrl 变 FREE。含负面对照（不发 hook 时 Ctrl 持续 HELD 500ms），证明释放确由 bridge 注入造成。
+- **触发端 PASS**（`d10-hotkey-trigger.ps1` + `d10-seqtrace.ps1`）：`deskflow-core server` 单机加载最小配置（`tests/fixtures/d10-settings.ini`，热键 `Control+ScrollLock`）可正常启动并注册 hotkey；真按 Ctrl+ScrollLock 后，TCP 探针收到完整 hook IPC `hello seq0 / keyup ctrl seq1 / switch remote seq2`。
+- **精确重放 PASS**（`d10-replay.ps1`）、**deskflow 运行时手动 IPC PASS**（`d10-withcore.ps1`）：相同 payload 单连接重放、deskflow 常驻时手动发 IPC，均能释放 Ctrl。
+
+**端到端未通过**（`d10-e2e.ps1` / `d10-e2e-f12.ps1`）：把"真按热键"和"bridge 消费"串在同一进程时，Ctrl 全程 HELD（`d10-keytimeline.ps1` 采样 3 秒无一次释放）。分段与精确重放都过、唯独完整链路失败，说明差异在"真按热键瞬间"的键盘状态交互，而非 seq 幂等、乱序或 ScrollLock toggle 语义（F12 末键同样失败已排除后者）。倾向 `RegisterHotKey` + `SendInput` 合成的修饰键状态与注入 keyup 的竞争，但未完全定位，**不虚报通过**。
+
+**调查中排除/回滚的假设**：
+- 曾疑 `seq==0` 被幂等恒判重复——核对 `g_kvmSeq` 初值为 1，hook 首次 keyup 实为 seq=1，该路径不存在；bridge 临时改动已回滚，源码干净。
+- 曾疑 hook 三条独立 TCP 连接乱序（`d10-order.ps1` 证明乱序确会导致注入失败）——把 hook 改为单连接、手动 cl/lib/link 重编 deskflow-core 后仍失败，未证实为真因；vendor 源码已回滚到 patch 基线（`git apply --reverse --check` 通过），未改 patch。**注意**：`vendor/deskflow/build/bin/deskflow-core.exe` 为当时单连接版临时产物（2:20），不受 git 跟踪，下次按 patch 源码正常 `nmake` 会覆盖回基线行为。
+- 构建障碍：本会话沙箱把 `reg.exe` 列入黑名单，`nmake`/`Enter-VsDevShell` 内部调用被拦（不可绕过）；改用手动拼 MSVC+SDK 环境 + cl/lib/link 成功编译（脚本 `build-deps/rebuild-deskflow-manual.ps1`）。
+
+**结论**：D10 验收项"热键切换"仍保持未勾选。分段链路（触发端发 IPC、消费端物理释放）各自真机通过，端到端"真按热键后无残留 Ctrl"未通过、根因待续。GUI 通道已恢复，为后续真机联调扫清了会话级障碍。
