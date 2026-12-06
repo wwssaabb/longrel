@@ -1,0 +1,13 @@
+diff --git a/flutter/windows/runner/runner.exe.manifest b/flutter/windows/runner/runner.exe.manifest
+index c977c4a..f6703ca 100644
+--- a/flutter/windows/runner/runner.exe.manifest
++++ b/flutter/windows/runner/runner.exe.manifest
+@@ -2,7 +2,7 @@
+ <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+   <application xmlns="urn:schemas-microsoft-com:asm.v3">
+     <windowsSettings>
+-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
++      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">system</dpiAwareness>
+     </windowsSettings>
+   </application>
+   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

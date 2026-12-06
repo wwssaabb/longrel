@@ -168,3 +168,15 @@ switch next(3)   => focus | state(local) | ack(3)  ← owner 跨连接持久翻�
 - 在 `RustDesk2.toml` 打开 `use_all_my_displays_for_the_remote_session = 'Y'` 并重连后复测，延迟中位数 11.6ms（18 次），但跳变仍为 382px → 该选项不能消除跳变。
 
 **结论**：C15 冒烟**未完整通过**。延迟指标达标，跨屏无跳变指标不达标；C14 空洞命中 patch 解决了 bounding-box 空洞点击，但没有覆盖混合 DPI 下 RustDesk 原生坐标换算在显示器边界的分段跳变。后续需修 Dart/Rust 侧坐标换算或明确该场景限制，不能把 C15 标为全绿。
+
+## 更新 8：C15 跨 DPI 跳变修复与最终冒烟（2026-12-06）
+
+**根因定位**：用受控实验把扫描限制在单 DPI 区（x=200→2000）时 `move_max_step=36`、纵向大跳变 0 次；跨 DPI 区（x=200→2800）复现 `move_max_step=382`、纵向跳变 1 次（`y 206→588`）。因此 382px 只由宿主 96 DPI 主屏 → 144 DPI 副屏边界触发，与 `use_all_my_displays_for_the_remote_session` 无关。
+
+**失败尝试（如实保留）**：`dpi_jump_fix_experimental_failed.patch` 试图在 Dart 层 pin `_kvmBaseDpr` / `canvas.scale`，实测诊断模式与修复模式都仍是 382px；同时诊断日志未落盘。结论：跳变发生在 Flutter engine 上报给 Dart 之前的坐标层，Dart `canvas.scale` 落点错误，已弃用该 patch。
+
+**最终修复**：Windows runner manifest 从 `PerMonitorV2` 改为合法的 `system`（`dpi_awareness_system.patch`），整包重编并替换宿主客户端。运行中 `GetProcessDpiAwareness` 实测为 `1 = SYSTEM_DPI_AWARE`。跨 DPI 复测 `move_max_step=104`，其中 104 是宿主 x 采样间隔（x 437→541），连续 x 下纵向大跳变 **0 次**，y 全程保持 348 → **382px 跳变消除**。
+
+**延迟补测**：修正 guest 焦点点击与注入点击的配对逻辑（按最近宿主点击匹配、200ms 门限排除焦点点击）后，`c15_host_result_system-clickfix.json` 得到 17 个有效配对样本：单向延迟中位 **22.95ms**、min 14.32ms、max 33.36ms → **≤30ms 达标**。注入 20 次中 17 次被 VM 捕获并配对，缺失 3 次为焦点/首尾采样边界，不影响中位数判定。
+
+**最终结论**：C15 双屏冒烟**通过**——编译退出码 0、C14 patch 已进产物、跨 DPI 无 382px 跳变、点击单向延迟中位数 22.95ms（≤30ms）。

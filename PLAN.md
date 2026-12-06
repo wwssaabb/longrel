@@ -525,7 +525,7 @@ fn letterbox_click_returns_none() {
 - 依赖：C10、C16 完成
 - 详见：`docs/C14-mapping-audit.md`（完整证据链与逐项对照）
 
-### 任务 C15：应用 patch 并做真实多屏冒烟（🟡 第一步完成，第二步待人工）
+### 任务 C15：应用 patch 并做真实多屏冒烟（✅ 完成）
 - 文件路径：`vendor/rustdesk/`、`docs/baseline.md`
 - 要做的：`git -C vendor/rustdesk apply patches/mapping_integration.patch`，重新编译，按 A8 复测，写入「阶段 C 多屏」小节
 - 验证：编译退出码 0；`docs/baseline.md` 含「阶段 C 多屏」；真实两屏下鼠标跨屏无跳变、延迟 ≤ 30ms
@@ -533,9 +533,10 @@ fn letterbox_click_returns_none() {
   - ✅ 第一步完成：patch 已应用；安装 Flutter 3.24.5 + 自定义 Windows 引擎 + frb 桥接生成，
     `python build.py --flutter --skip-portable-pack` 编译成功（CARGO 0 / Flutter build 0），
     `app.so` 中检出 `_kvmPointOnMonitor` / `_kvmDisplays`，确认 Dart patch 进入 AOT 产物。
-  - ⏳ 第二步待人工冒烟：用该产物替换宿主机 RustDesk 客户端，真实双屏跨屏点击 + 延迟 ≤ 30ms。
-    **agent 侧无法代做**（C17-04/10 已证：系统层拦截向 VMware/远程窗口注入，必须用户手动操作）。
-  - 详见 `.workbuddy/memory/2026-12-06.md` C15 路径 A 小节。
+  - ✅ 第二步完成：宿主客户端已替换为最终产物（C14 patch + manifest `system` DPI 感知），
+    真实混合 DPI 双屏冒烟通过：跨屏 382px 跳变消除（纵向大跳变 0 次），
+    点击单向延迟中位数 22.95ms（≤30ms）。见 `docs/baseline.md` 更新 8。
+  - 详见 `.workbuddy/memory/2026-12-06.md` C15 路径 A 与 C15 跨屏跳变修复小节。
 
 ### 任务 C16：物理像素 → SendInput 归一化（CH-05 新增，全程 TDD）
 - 文件路径：`mapping/src/lib.rs`

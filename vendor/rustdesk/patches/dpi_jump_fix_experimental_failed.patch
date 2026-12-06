@@ -1,0 +1,154 @@
+diff --git a/flutter/lib/models/input_model.dart b/flutter/lib/models/input_model.dart
+index 995dd36..6b1d66d 100644
+--- a/flutter/lib/models/input_model.dart
++++ b/flutter/lib/models/input_model.dart
+@@ -494,6 +494,33 @@ class InputModel {
+   String get id => parent.target?.id ?? '';
+   String? get peerPlatform => parent.target?.ffiModel.pi.platform;
+   String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
++
++  /// KVM 多屏：当前参与映射的显示器列表（"全部显示器"模式下为全部）。
++  /// 与 `mapping::VirtualDesktop::monitors` 语义一致。
++  List<Display> get _kvmDisplays =>
++      parent.target?.ffiModel.pi.getCurDisplays() ?? <Display>[];
++
++  /// KVM 多屏校验：判断远端虚拟桌面坐标是否落在某个实际显示器内。
++  ///
++  /// `rect` 是所有显示器的并集 bounding box，非矩形布局（两屏高度/纵向错位
++  /// 不同）下 box 内存在不属于任何显示器的"空洞"。命中空洞的坐标发给服务端
++  /// 后，enigo 按 SM_*VIRTUALSCREEN 归一化会落在无显示器区域，表现为光标
++  /// 跳变或点击失效。语义对齐 `mapping::client_to_host` 的 `monitor_at`。
++  ///
++  /// 返回 false 表示应丢弃该事件（等同于 `client_to_host` 返回 None）。
++  bool _kvmPointOnMonitor(double x, double y) {
++    final displays = _kvmDisplays;
++    // 单屏或拿不到列表时不做校验，保持既有行为（避免回归）。
++    if (displays.length <= 1) {
++      return true;
++    }
++    for (final d in displays) {
++      if (x >= d.x && x < d.x + d.width && y >= d.y && y < d.y + d.height) {
++        return true;
++      }
++    }
++    return false;
++  }
+   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
+   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
+   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
+@@ -2341,6 +2368,10 @@ class InputModel {
+       return null;
+     }
+ 
++    // KVM C15 diagnostic: capture pre-transform canvas-space position.
++    final kvmRawX = x;
++    final kvmRawY = y;
++
+     final nearThr = 3;
+     var nearRight = (canvas.size.width - x) < nearThr;
+     var nearBottom = (canvas.size.height - y) < nearThr;
+@@ -2376,12 +2407,51 @@ class InputModel {
+     x += rect.left;
+     y += rect.top;
+ 
++    // KVM C15 diagnostic: dump per-frame transform inputs + output so the
++    // 96->144 DPI jump can be split into DPR / scale / offset components.
++    // Plain run = DIAG (no fix); kvm_dpi_fix.flag present = FIX mode.
++    // KVM C15 diagnostic: only log move events, avoid adding file IO to
++    // click-events used by the latency measurement.
++    // move events arrive with evtType == kMouseEventTypeDefault (empty string),
++    // NOT _kMouseEventMove -- that was renamed upstream in processEventToPeer.
++    if (evtType == kMouseEventTypeDefault) {
++      try {
++        final kvmLogFile = File(
++            '${Directory.systemTemp.path}${Platform.pathSeparator}kvm_dpi_probe.log');
++        if (kvmLogFile.lengthSync() < 2 * 1024 * 1024) {
++          final kvmFixOn = File(
++                  '${Directory.systemTemp.path}${Platform.pathSeparator}kvm_dpi_fix.flag')
++              .existsSync();
++          kvmLogFile.writeAsStringSync(
++              "${kvmFixOn ? 'FIX' : 'DIAG'} raw=$kvmRawX,$kvmRawY "
++              "dpr=${ui.window.devicePixelRatio.toStringAsFixed(3)} "
++              "eff=${devicePixelRatio.toStringAsFixed(3)} "
++              "scale=${canvas.scale.toStringAsFixed(4)} "
++              "off=${canvas.x.toStringAsFixed(2)},${canvas.y.toStringAsFixed(2)} "
++              "rect=${rect.left},${rect.top} "
++              "out=${x.toStringAsFixed(2)},${y.toStringAsFixed(2)}\n",
++              mode: FileMode.append);
++        }
++      } catch (_) {}
++    }
++
+     if (onExit) {
+       final pos = setNearestEdge(x, y, rect);
+       x = pos.dx;
+       y = pos.dy;
+     }
+ 
++    // KVM 多屏：落在并集 bounding box 内但不属于任何显示器的"空洞"坐标必须
++    // 丢弃。mouse-up 例外——拖拽释放时不能吞掉事件，否则远端会残留按下状态。
++    if (!_kvmPointOnMonitor(x, y)) {
++      final isMouseUp = kind == kPointerEventKindMouse &&
++          evtType == kMouseEventTypeUp &&
++          buttons == kPrimaryMouseButton;
++      if (!isMouseUp) {
++        return null;
++      }
++    }
++
+     return InputModel.getPointInRemoteRect(
+         true, peerPlatform, kind, evtType, x, y, rect,
+         buttons: buttons);
+diff --git a/flutter/lib/models/model.dart b/flutter/lib/models/model.dart
+index a4527db..bffc3d5 100644
+--- a/flutter/lib/models/model.dart
++++ b/flutter/lib/models/model.dart
+@@ -2,6 +2,7 @@ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:math';
+ import 'dart:typed_data';
++import 'dart:io';
+ import 'dart:ui' as ui;
+ 
+ import 'package:bot_toast/bot_toast.dart';
+@@ -2255,6 +2256,9 @@ class CanvasModel with ChangeNotifier {
+   double _scale = 1.0;
+   bool _locked = false;
+   double _devicePixelRatio = 1.0;
++  // KVM C15 A-fix: baseline DPR pinned at session start so per-monitor DPI
++  // flips (window straddling mixed-DPI monitors) cannot re-scale the canvas.
++  double? _kvmBaseDpr;
+   Size _size = Size.zero;
+   // the tabbar over the image
+   // double tabBarHeight = 0.0;
+@@ -2414,8 +2418,20 @@ class CanvasModel with ChangeNotifier {
+     // ViewStyle fields and is not captured by the equality check. Therefore, we must
+     // allow updates to proceed when style == kRemoteViewStyleCustom, even if the
+     // rest of the ViewStyle fields are unchanged.
++    // KVM C15 A-fix: pin effective DPR to the session baseline when the
++    // kvm_dpi_fix.flag switch file exists. A per-monitor DPI flip otherwise
++    // re-enters here, recomputes scale, resets canvas offset and shows up as
++    // a coordinate jump at the 96->144 DPI boundary (C15: 382px step).
++    final kvmDprFix = File(
++            '${Directory.systemTemp.path}${Platform.pathSeparator}kvm_dpi_fix.flag')
++        .existsSync();
++    final kvmEffDpr = kvmDprFix
++        ? (_kvmBaseDpr ?? ui.window.devicePixelRatio)
++        : ui.window.devicePixelRatio;
++    _kvmBaseDpr ??= ui.window.devicePixelRatio;
++
+     if (_lastViewStyle == viewStyle &&
+-        _devicePixelRatio == ui.window.devicePixelRatio &&
++        _devicePixelRatio == kvmEffDpr &&
+         style != kRemoteViewStyleCustom) {
+       return;
+     }
+@@ -2436,7 +2452,7 @@ class CanvasModel with ChangeNotifier {
+       }
+     }
+ 
+-    _devicePixelRatio = ui.window.devicePixelRatio;
++    _devicePixelRatio = kvmEffDpr;
+     if (kIgnoreDpi) {
+       if (style == kRemoteViewStyleOriginal) {
+         _scale = 1.0 / _devicePixelRatio;
