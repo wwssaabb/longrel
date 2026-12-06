@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**、**F6 帧传输通道运行时（独立 TCP，1000 帧回环无乱序无丢帧实测）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -180,11 +180,21 @@
 - **本机实测**：stable + `--features app-windows` 构建的 bridge，用 TCP 客户端发真实 `app_list`，在本机 GUI 会话枚举出 11 个真实窗口（WorkBuddy / Chrome / 设置等），`app_ack` + `app_windows` 回包正常。这是本批唯一一次真机 GUI 验证；跨机通道（F5/F7）未实现，真机跨端刷新仍未验收。
 - 验证：默认 1.84 bridge 40 项（+5）/ 四 crate 196 项全绿；stable wgc-real appstream 116 项 / bridge 41 项全绿。
 
+### F6 帧传输通道运行时（✅ 独立 TCP，1000 帧回环实测通过）
+- **动机**：`transport.rs` 已有帧头编解码（36B magic/window_id/seq/cw/ch/dpi/payload_len）与粘包半包组装，但缺真正与 socket 打交道的薄壳；F6 是 F5 编码 / F7 渲染的前置，验收项「回环 1000 帧」可离线闭环。
+- `appstream/src/frame_channel.rs`（6 项单测，纯逻辑，1.84 可编译）：
+  - `send_frame`：帧头 `payload_len` 必须与实际 payload 字节数一致，否则 `InvalidInput` 且写出零字节（fail-closed）；超 `MAX_FRAME_BYTES`（32 MiB）拒绝。
+  - `FrameReader<R: Read>`：包住 `FrameStream`，阻塞读直到组装出完整帧或 EOF，半包/粘包/畸形头 resync 全在内部，调用方只见完整帧。
+  - `serve_connection`（单连接，测试用）与 `serve_frames`（永久 accept 循环，生产用）分层——避免测试 join 永久 accept 死锁。
+- **1000 帧回环实测**：本机 TCP 回环发 1000 帧，逐帧校验 seq 连续、payload 逐字节一致，无乱序无丢帧（0.02s）。这是 F6 设计验收项。
+- **诚实边界**：只是传输层，帧源（WGC 抓帧 → F5 编码）与帧汇（F7 B 端渲染）尚未接入 bridge/launcher，独立端口也未在 MSI 防火墙规则中开放；暂不能在真机上"看到画面"。
+- 验证：默认 1.84 appstream 112→118 项 / 四 crate 202 项全绿；stable wgc-real appstream 116→122 项 / bridge 41 项全绿。
+
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
 2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。~~给 `kvm-bridge.exe` 注入 `WindowListProvider`~~ ✅ 已完成（见上，本机 GUI 会话实测枚举真实窗口）。下一步：F5/F7 跨机数据通道，让控制面板能拿到对端窗口。
 3. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
-4. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
+4. ~~F6 帧传输通道运行时~~ ✅ 已完成（见上，1000 帧回环实测）。下一步：F5/F7——硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染；帧头/流组装/独立 TCP 通道均已备，但帧源与帧汇尚未接入 bridge/launcher。
 5. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 6. ~~F16 UI 面板窗口~~ ✅ 已接线（launcher 独立窗口 + 主窗口入口）；剩余：Windows 托盘入口。
 7. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。

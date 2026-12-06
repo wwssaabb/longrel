@@ -13,6 +13,7 @@ pub mod capture_policy;
 pub mod enum_windows;
 pub mod filter;
 pub mod frame;
+pub mod frame_channel;
 pub mod launcher;
 pub mod panel;
 pub mod permission;
@@ -46,6 +47,7 @@ pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_wind
 pub use frame::{
     FrameDropPolicy, FramePixels, FrameQueue, FrameReadError, extract_bgra_rows,
 };
+pub use frame_channel::{FrameRead, FrameReader, send_frame, serve_connection, serve_frames};
 pub use launcher::{
     KvmApp, LaunchFailure, LaunchOutcome, LaunchTracker, ManifestError, classify_create_error,
     parse_kvmapp, pick_main_window,
