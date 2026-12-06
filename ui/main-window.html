@@ -1650,6 +1650,8 @@ body {
     r.addEventListener('change', function () {
       if (!r.checked) { return; }
       state.role = r.value;
+      /* 设置页读的是同一个键，两边改角色互相同步 */
+      try { localStorage.setItem('longrel.role', r.value); } catch (e) { /* 原型不阻断 */ }
       render();
     });
   });
@@ -1826,8 +1828,11 @@ body {
       state.focus = 1;
     }
   }
-  if (params.get('role') === 'controlled') {
-    state.role = 'controlled';
+  try {
+    if (localStorage.getItem('longrel.role') === 'controlled') { state.role = 'controlled'; }
+  } catch (e) { /* 用默认值 */ }
+  if (params.get('role') === 'controlled') { state.role = 'controlled'; }
+  if (state.role === 'controlled') {
     document.querySelector('.role__input[value="controlled"]').checked = true;
   }
 
