@@ -19,6 +19,13 @@
     .btn:disabled { opacity: .5; cursor: default; }
     .status { font-size: 12px; color: var(--color-text-secondary); margin-top: 14px; min-height: 18px; }
     .ok { color: #16a34a; }
+    .kvm { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--color-border); }
+    .kvm h2 { font-size: 14px; font-weight: 500; margin: 0 0 10px; }
+    .plan { font-size: 12px; color: var(--color-text-secondary); line-height: 1.7; margin: 8px 0 12px; }
+    .plan code { font-family: var(--font-mono); }
+    .warn { font-size: 12px; color: #b45309; line-height: 1.6; margin: 8px 0; }
+    .btnrow { display: flex; gap: 10px; }
+    .btn--ghost { background: transparent; border: 1px solid var(--color-border); color: var(--color-text); }
   </style>
 </head>
 <body>
@@ -33,6 +40,10 @@
         <option value="controlled">被控端（让别的电脑操作这台）</option>
       </select>
     </div>
+    <div class="field">
+      <label for="peer">另一台电脑的地址（控制端必填）</label>
+      <input type="text" id="peer" placeholder="例如 192.168.1.20" autocomplete="off">
+    </div>
     <div class="row"><input type="checkbox" id="autostart" checked><label for="autostart">开机自动启动</label></div>
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="field">
@@ -41,6 +52,18 @@
     </div>
     <button class="btn" id="save">保存设置</button>
     <div class="status" id="status"></div>
+
+    <section class="kvm">
+      <h2>KVM 连接</h2>
+      <button class="btn" id="refreshPlan">查看将启动的进程</button>
+      <div class="plan" id="plan">点上面按钮预览启动计划。</div>
+      <div class="warn" id="warn"></div>
+      <div class="btnrow">
+        <button class="btn" id="start">启动 KVM</button>
+        <button class="btn btn--ghost" id="stop">停止</button>
+      </div>
+      <div class="status" id="kvmStatus"></div>
+    </section>
   </div>
   <script>
     const $ = id => document.getElementById(id);
@@ -51,8 +74,18 @@
     function fill(c) {
       config = c;
       $('role').value = c.role;
+      $('peer').value = c.peer_address || '';
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
+    }
+
+    function renderPlan(p) {
+      $('plan').innerHTML = p.processes.map(function (s) {
+        return '<div><code>' + s.program.split(/[\\/]/).pop() + '</code> ' +
+          (s.args.length ? s.args.join(' ') : '(无参数)') + '</div>';
+      }).join('') + (p.ready ? '' : '<div>⚠ ' + p.blockers.join('；') + '</div>');
+      $('warn').textContent = (p.warnings || []).join(' ');
+      $('start').disabled = !p.ready;
     }
 
     async function load() {
@@ -66,6 +99,7 @@
       status.textContent = '正在保存…';
       try {
         config.role = $('role').value;
+        config.peer_address = $('peer').value.trim();
         config.autostart = $('autostart').checked;
         config.start_minimized = $('minimized').checked;
         const pwd = $('pwd').value;
@@ -81,6 +115,34 @@
         status.textContent = '保存失败：' + e;
         status.className = 'status';
       } finally { $('save').disabled = false; }
+    });
+
+    $('refreshPlan').addEventListener('click', async () => {
+      if (!invoke) { $('plan').textContent = '预览模式：Tauri 接口未就绪'; return; }
+      try { renderPlan(await invoke('kvm_plan')); }
+      catch (e) { $('plan').textContent = '预览失败：' + e; }
+    });
+
+    $('start').addEventListener('click', async () => {
+      if (!invoke) { $('kvmStatus').textContent = '预览模式：无法启动进程'; return; }
+      $('start').disabled = true;
+      $('kvmStatus').textContent = '正在启动三进程…';
+      try {
+        const r = await invoke('kvm_start');
+        $('kvmStatus').textContent = '已启动：' + (r.running || []).join(' → ') + '（' + r.state + '）';
+        $('kvmStatus').className = 'status ok';
+      } catch (e) {
+        $('kvmStatus').textContent = '启动失败：' + e;
+        $('kvmStatus').className = 'status';
+      } finally { $('start').disabled = false; }
+    });
+
+    $('stop').addEventListener('click', async () => {
+      if (!invoke) { return; }
+      try {
+        const r = await invoke('kvm_stop');
+        $('kvmStatus').textContent = '已停止，剩余进程：' + (r.running || []).length;
+      } catch (e) { $('kvmStatus').textContent = '停止失败：' + e; }
     });
 
     load();

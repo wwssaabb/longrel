@@ -28,6 +28,9 @@ pub struct SeatEntry {
 pub struct AppConfig {
     /// 角色：controller（控制端）/ controlled（被控端）。对应 longrel.role。
     pub role: String,
+    /// 对端地址（纯 IP 或 host，不含端口）。控制端必填，被控端忽略。G3 编排消费。
+    #[serde(default)]
+    pub peer_address: String,
     /// 座位上限（含本机），第一版 3，后续可改。
     pub seat_limit: usize,
     /// 热键映射，对应 longrel.hotkeys。键如 switch / seat_1 / seat_2。
@@ -58,6 +61,7 @@ impl Default for AppConfig {
         hotkeys.insert("seat_2".into(), "Ctrl+Alt+2".into());
         Self {
             role: "controller".into(),
+            peer_address: String::new(),
             seat_limit: kvm_handoff::DEFAULT_SEAT_LIMIT,
             hotkeys,
             autostart: true,

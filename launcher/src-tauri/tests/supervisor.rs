@@ -1,0 +1,211 @@
+//! G3 进程监督器测试（RED → GREEN）。
+//! 用 FakeSpawner 注入，全程不真起进程，可在 CI 跑。
+
+use kvm_launcher::config::AppConfig;
+use kvm_launcher::orchestrator::{build_launch_plan, Component, LaunchPlan};
+use kvm_launcher::supervisor::{ProcessSpawner, RunState, Supervisor};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+struct FakeHandle {
+    component: Component,
+    alive: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct FakeSpawner {
+    /// 记录 spawn 顺序（组件名）
+    spawned: Vec<Component>,
+    /// 记录 terminate 顺序（组件名）
+    terminated: Vec<Component>,
+    /// 让指定组件 spawn 失败
+    fail_on: Option<Component>,
+    /// 存活标志，测试可置 false 模拟崩溃
+    alive: Vec<(Component, Arc<AtomicBool>)>,
+}
+
+impl ProcessSpawner for FakeSpawner {
+    type Handle = FakeHandle;
+
+    fn spawn(&mut self, spec: &kvm_launcher::orchestrator::ProcessSpec) -> Result<Self::Handle, String> {
+        self.spawned.push(spec.component);
+        if self.fail_on == Some(spec.component) {
+            return Err(format!("spawn {} failed (injected)", spec.component.exe_name()));
+        }
+        let flag = Arc::new(AtomicBool::new(true));
+        self.alive.push((spec.component, flag.clone()));
+        Ok(FakeHandle { component: spec.component, alive: flag })
+    }
+
+    fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String> {
+        self.terminated.push(handle.component);
+        handle.alive.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn is_alive(&self, handle: &Self::Handle) -> bool {
+        handle.alive.load(Ordering::SeqCst)
+    }
+}
+
+fn controlled_plan() -> LaunchPlan {
+    let mut c = AppConfig::default();
+    c.role = "controlled".into();
+    build_launch_plan(&c, PathBuf::from("C:\\Longrel"))
+}
+
+fn controller_plan() -> LaunchPlan {
+    let mut c = AppConfig::default();
+    c.role = "controller".into();
+    c.peer_address = "192.168.0.48".into();
+    build_launch_plan(&c, PathBuf::from("C:\\Longrel"))
+}
+
+// ---- 顺序启动 ----
+
+#[test]
+fn start_spawns_in_dependency_order() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    assert_eq!(
+        sup.spawner().spawned,
+        vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]
+    );
+    assert_eq!(sup.state(), &RunState::Running);
+}
+
+#[test]
+fn running_components_are_tracked() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]);
+}
+
+// ---- 反序停止 ----
+
+#[test]
+fn stop_terminates_in_reverse_order() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    sup.stop().unwrap();
+    assert_eq!(
+        sup.spawner().terminated,
+        vec![Component::Rustdesk, Component::Deskflow, Component::Bridge]
+    );
+    assert!(sup.running_components().is_empty());
+    assert_eq!(sup.state(), &RunState::Idle);
+}
+
+#[test]
+fn stop_when_idle_is_noop() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.stop().unwrap();
+    assert!(sup.spawner().terminated.is_empty());
+    assert_eq!(sup.state(), &RunState::Idle);
+}
+
+// ---- 失败回滚 ----
+
+#[test]
+fn spawn_failure_rolls_back_started_processes_in_reverse() {
+    let mut fake = FakeSpawner::default();
+    fake.fail_on = Some(Component::Rustdesk);
+    let mut sup = Supervisor::new(fake);
+    let err = sup.start(&controller_plan()).unwrap_err();
+    assert!(err.contains("rustdesk.exe"));
+    assert_eq!(
+        sup.spawner().terminated,
+        vec![Component::Deskflow, Component::Bridge],
+        "最后一个失败时，已起的两个须反序清理，无残留"
+    );
+    assert!(sup.running_components().is_empty());
+    assert!(matches!(sup.state(), RunState::Failed(_)));
+}
+
+#[test]
+fn first_spawn_failure_has_nothing_to_rollback() {
+    let mut fake = FakeSpawner::default();
+    fake.fail_on = Some(Component::Bridge);
+    let mut sup = Supervisor::new(fake);
+    assert!(sup.start(&controlled_plan()).is_err());
+    assert!(sup.spawner().terminated.is_empty());
+}
+
+// ---- 计划未就绪时拒绝启动 ----
+
+#[test]
+fn refuses_to_start_when_plan_blocked() {
+    let mut c = AppConfig::default();
+    c.role = "controller".into();
+    c.peer_address.clear();
+    let blocked = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    let err = sup.start(&blocked).unwrap_err();
+    assert!(err.contains("对端地址"));
+    assert!(sup.spawner().spawned.is_empty(), "未就绪计划不得启动任何进程");
+}
+
+// ---- 崩溃检测与重启 ----
+
+#[test]
+fn detects_crashed_process() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    // 模拟 deskflow 崩溃
+    let deskflow_flag = sup.spawner().alive.iter()
+        .find(|(c, _)| *c == Component::Deskflow)
+        .unwrap().1.clone();
+    deskflow_flag.store(false, Ordering::SeqCst);
+
+    assert_eq!(sup.check_health(), vec![Component::Deskflow]);
+    assert_eq!(sup.state(), &RunState::Failed("deskflow-core.exe 崩溃".into()));
+}
+
+#[test]
+fn restart_replaces_crashed_process_without_touching_healthy_ones() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    let deskflow_flag = sup.spawner().alive.iter()
+        .find(|(c, _)| *c == Component::Deskflow)
+        .unwrap().1.clone();
+    deskflow_flag.store(false, Ordering::SeqCst);
+
+    let crashed = sup.check_health();
+    sup.restart(&crashed, &controlled_plan()).unwrap();
+
+    let f = sup.spawner();
+    // bridge 与 rustdesk 未被重复 spawn；deskflow 被清掉旧的再起新的
+    assert_eq!(f.spawned, vec![Component::Bridge, Component::Deskflow, Component::Rustdesk, Component::Deskflow]);
+    assert_eq!(f.terminated, vec![Component::Deskflow]);
+    assert_eq!(sup.state(), &RunState::Running);
+    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Rustdesk, Component::Deskflow]);
+}
+
+#[test]
+fn check_health_on_healthy_supervisor_keeps_running() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    assert!(sup.check_health().is_empty());
+    assert_eq!(sup.state(), &RunState::Running);
+}
+
+// ---- 重启后再次停止不残留 ----
+
+#[test]
+fn stop_after_restart_terminates_every_live_handle() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    let flag = sup.spawner().alive.iter()
+        .find(|(c, _)| *c == Component::Bridge)
+        .unwrap().1.clone();
+    flag.store(false, Ordering::SeqCst);
+    let crashed = sup.check_health();
+    sup.restart(&crashed, &controlled_plan()).unwrap();
+    sup.stop().unwrap();
+
+    let f = sup.spawner();
+    assert_eq!(f.terminated.iter().filter(|c| **c == Component::Bridge).count(), 2);
+    assert!(sup.running_components().is_empty());
+}

@@ -1,0 +1,191 @@
+//! G3 进程监督器：按依赖顺序起停、失败回滚、崩溃检测与重启。
+//!
+//! 通过 `ProcessSpawner` trait 注入进程操作，测试用 FakeSpawner 无副作用；
+//! 生产用 `SystemSpawner`（`std::process::Command`）。状态回显给启动器 UI。
+
+use crate::orchestrator::{Component, LaunchPlan, ProcessSpec};
+use serde::Serialize;
+
+/// 进程操作抽象。真实实现与测试 fake 都实现它。
+pub trait ProcessSpawner {
+    /// 进程句柄（真实实现为 std::process::Child，测试为带存活标志的假句柄）。
+    type Handle;
+
+    fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String>;
+    fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String>;
+    fn is_alive(&self, handle: &Self::Handle) -> bool;
+}
+
+/// 运行状态机（回显给 UI）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum RunState {
+    Idle,
+    Running,
+    Failed(String),
+}
+
+/// 回显给 UI 的运行时状态（可序列化）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeStatus {
+    pub state: RunState,
+    pub running: Vec<Component>,
+}
+
+/// 受监督的进程实例：组件 + 句柄。
+#[derive(Debug)]
+struct Managed<S: ProcessSpawner> {
+    component: Component,
+    handle: S::Handle,
+}
+
+/// 进程监督器。
+pub struct Supervisor<S: ProcessSpawner> {
+    spawner: S,
+    managed: Vec<Managed<S>>,
+    state: RunState,
+}
+
+impl<S: ProcessSpawner> Supervisor<S> {
+    pub fn new(spawner: S) -> Self {
+        Self { spawner, managed: Vec::new(), state: RunState::Idle }
+    }
+
+    /// 只读访问 spawner（测试断言用）。
+    pub fn spawner(&self) -> &S {
+        &self.spawner
+    }
+
+    pub fn state(&self) -> &RunState {
+        &self.state
+    }
+
+    pub fn running_components(&self) -> Vec<Component> {
+        self.managed.iter().map(|m| m.component).collect()
+    }
+
+    /// 序列化快照，供 Tauri 命令回显。
+    pub fn status(&self) -> RuntimeStatus {
+        RuntimeStatus {
+            state: self.state.clone(),
+            running: self.running_components(),
+        }
+    }
+
+    /// 按计划顺序启动。任一步失败则反序回滚已启动进程，状态置 Failed。
+    pub fn start(&mut self, plan: &LaunchPlan) -> Result<(), String> {
+        if !plan.ready {
+            return Err(plan.blockers.join("；"));
+        }
+        // 先清理可能的残留（幂等：重复 start 不叠加进程）
+        self.cleanup_all()?;
+
+        for spec in &plan.processes {
+            match self.spawner.spawn(spec) {
+                Ok(handle) => self.managed.push(Managed { component: spec.component, handle }),
+                Err(e) => {
+                    let reason = format!("{} 启动失败：{}", spec.program.display(), e);
+                    // 反序回滚，不让半启动状态残留
+                    let _ = self.cleanup_all();
+                    self.state = RunState::Failed(reason.clone());
+                    return Err(reason);
+                }
+            }
+        }
+        self.state = RunState::Running;
+        Ok(())
+    }
+
+    /// 反序停止所有进程。
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.cleanup_all()?;
+        self.state = RunState::Idle;
+        Ok(())
+    }
+
+    /// 检测崩溃：返回已死亡进程的组件列表，并置 Failed 状态。
+    pub fn check_health(&mut self) -> Vec<Component> {
+        let mut crashed = Vec::new();
+        // 只标记存活标志，真正清理在 restart 里，避免借用冲突
+        let dead: Vec<Component> = self.managed.iter()
+            .filter(|m| !self.spawner.is_alive(&m.handle))
+            .map(|m| m.component)
+            .collect();
+        for component in &dead {
+            crashed.push(*component);
+        }
+        if let Some(first) = crashed.first() {
+            self.state = RunState::Failed(format!("{} 崩溃", first.exe_name()));
+        }
+        crashed
+    }
+
+    /// 重启指定组件：先 terminate 旧句柄，再按计划重新 spawn。
+    pub fn restart(&mut self, components: &[Component], plan: &LaunchPlan) -> Result<(), String> {
+        for c in components {
+            if let Some(pos) = self.managed.iter().position(|m| m.component == *c) {
+                let mut old = self.managed.remove(pos);
+                let _ = self.spawner.terminate(&mut old.handle);
+            }
+            let spec = plan.processes.iter()
+                .find(|p| p.component == *c)
+                .ok_or_else(|| format!("计划中缺少组件 {:?}", c))?;
+            let handle = self.spawner.spawn(spec)?;
+            self.managed.push(Managed { component: *c, handle });
+        }
+        self.state = RunState::Running;
+        Ok(())
+    }
+
+    /// 反序清理所有已管理进程（内部复用）。
+    fn cleanup_all(&mut self) -> Result<(), String> {
+        let mut last_err = None;
+        while let Some(mut m) = self.managed.pop() {
+            if let Err(e) = self.spawner.terminate(&mut m.handle) {
+                last_err = Some(e);
+            }
+        }
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+/// 真实进程 spawner：用 std::process::Command 起 exe。
+/// 句柄用 Mutex<Child> 包装——Child::try_wait 需要 &mut，而 trait 的 is_alive 取 &self。
+pub struct SystemSpawner;
+
+impl ProcessSpawner for SystemSpawner {
+    type Handle = std::sync::Mutex<std::process::Child>;
+
+    fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String> {
+        let child = std::process::Command::new(&spec.program)
+            .args(&spec.args)
+            .spawn()
+            .map_err(|e| format!("无法启动 {}：{}", spec.program.display(), e))?;
+        Ok(std::sync::Mutex::new(child))
+    }
+
+    fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String> {
+        let mut child = handle.lock().map_err(|e| format!("进程句柄锁失败：{}", e))?;
+        child.kill().map_err(|e| format!("终止进程失败：{}", e))
+    }
+
+    fn is_alive(&self, handle: &Self::Handle) -> bool {
+        // try_wait 返回 Ok(None) 表示仍在运行；锁失败保守判定为已死。
+        match handle.lock() {
+            Ok(mut child) => matches!(child.try_wait(), Ok(None)),
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_spawner_type_is_compileable() {
+        let _ = SystemSpawner;
+    }
+}
