@@ -19,8 +19,8 @@ RustDesk（AGPL-3.0）与 Deskflow（GPL-2.0 + OpenSSL Exception）都是 copyle
 
 ## 2. 源码获取方式（GPL 要求「对应完整源码」可获取）
 
-- [ ] RustDesk：README 写明上游 URL + 精确 tag `1.5.3`；本包用的是**官方未修改二进制**
-- [ ] Deskflow：README 写明上游 URL + 精确版本 `1.27.0` + 本仓库 commit hash（写实际 hash，不要写「以官方为准」）
+- [ ] RustDesk：README 写明上游 URL + tag `1.5.3` + 精确 commit `95cca3f661f635b3cc85c04935fe8d96d8f432ef`（已用 `git ls-remote --tags` 核对）；本包用的是**官方未修改二进制**
+- [ ] Deskflow：README 写明上游 URL + 基线 tag `v1.27.0`（`90376dfaba2c28dd61c5d4453ae5641c6edec5a3`）+ 实际编译 commit `554230c8fd885af8b54f1ba54bbce61f4be2f5c0`（见 `vendor/deskflow/COMMIT`，已用 GitHub API 核对：该 commit 是 v1.27.0 之后的 master 提交，非 tag 本身——如实写，不要冒充 tag）
 - [ ] Deskflow patch：改动点、`vendor/deskflow/patches/handoff_hook.patch` 路径、影响文件 `InputFilter.cpp` 已声明
 - [ ] `component-manifest.json` 里 Deskflow 条目的 `source.patch` 指向上述 patch，`commit` 是精确 hash
 - [ ] 修改版 Deskflow 源码可通过 README 给出的仓库 URL + commit 下载到（本地起一次 `git clone <url> && git checkout <commit>` 验证）
@@ -48,18 +48,44 @@ RustDesk（AGPL-3.0）与 Deskflow（GPL-2.0 + OpenSSL Exception）都是 copyle
 - [ ] 保留 RustDesk 官方安装包副本（1.5.3）与来源 URL
 - [ ] 记录本次发版的 commit hash（写进 README / manifest），保证二进制可追溯
 
-## 6. 自检命令
+## 6. 发版流程（脚本化，幂等）
+
+```bash
+# 0) 前置：确认精确 commit 与实际产物哈希一致（本清单 §2/§4 已填，脚本会覆盖哈希）
+#    RustDesk: 95cca3f661f635b3cc85c04935fe8d96d8f432ef (tag 1.5.3)
+#    Deskflow: 554230c8fd885af8b54f1ba54bbce61f4be2f5c0 (vendor/deskflow/COMMIT)
+
+# 1) 本地签名（G7，私钥在仓库外，密码只从环境变量读）：
+LONGREL_SIGNING_PASSWORD='...' cargo run -p kvm-launcher --example sign_update -- \
+  --version 0.2.0 --zip installer/out/Longrel_0.2.0_x64.msi.zip \
+  --base-url https://github.com/wwssaabb/longrel/releases/download/v0.2.0 \
+  --key C:/Users/<you>/.longrel-signing/longrel.key --out installer/out/latest.json
+
+# 2) 生成 component-manifest.json（填实际哈希、校验无占位符；默认 dry-run 不联网）：
+python installer/publish_release.py --version 0.2.0 --tag v0.2.0
+
+# 3) 打 tag 并 push（release 依赖远端 tag 存在）：
+git tag v0.2.0 && git push origin v0.2.0
+
+# 4) 确认 dry-run 输出无误后上传（GITHUB_TOKEN 只从环境变量读，不入库）：
+GITHUB_TOKEN='ghp_...' python installer/publish_release.py --version 0.2.0 --tag v0.2.0 --upload
+```
+
+脚本行为：复用已存在的 release；同名 asset 先删再传；`--manifest-only` 只生成清单；
+任何占位符（PLACEHOLDER/FILL_ACTUAL/TBD）或产物缺失即 fail-closed 停止。
+
+## 7. 自检命令
 
 ```bash
 # 1) 启动器内：设置页 → 合规自检（kvm_gpl_check），返回空数组才通过
-# 2) 组件清单哈希核对（CI）：
+# 2) 组件清单哈希核对（CI，资产在 staging 目录时）：
 python - <<'PY'
 import hashlib, json, pathlib
-m = json.loads(pathlib.Path('component-manifest.json').read_text(encoding='utf-8'))
+m = json.loads(pathlib.Path('installer/out/component-manifest.json').read_text(encoding='utf-8'))
 for name, e in m['components'].items():
     h = e.get('sha256')
     if not h:
-        print(f'{name}: 无 sha256（RustDesk/bridge/handoff 可无，Deskflow 必须有）')
+        print(f'{name}: 无 sha256（RustDesk/handoff 可无，Deskflow/bridge 必须有）')
         continue
     p = pathlib.Path('staging') / e['asset']
     actual = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -71,4 +97,8 @@ PY
 
 | 日期 | 发版版本 | Deskflow commit | 核对人 |
 |---|---|---|---|
-| 2026-12-06 | 0.1.0（G8 实现，未发版） | see README（待填实际 hash） | - |
+| 2026-12-06 | 0.2.0（发布流程就绪，未实际上传） | `554230c8fd885af8b54f1ba54bbce61f4be2f5c0` | - |
+
+> 当前状态：精确 commit 已核对填入；`publish_release.py` 的 `--manifest-only` 与 dry-run
+> 已验证通过（生成清单零占位符）。**尚未实际上传**：本机无 `GITHUB_TOKEN`、远端无 release/tag，
+> `kvm_gpl_check` 的真机验证与 Releases 上传待有凭证的环境执行。

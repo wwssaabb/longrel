@@ -94,7 +94,27 @@ Tauri 命令与前端界面。依赖 G7（启动器自更新）与 G3（进程�
   不再写「以官方为准」；明确 D9 patch 路径与影响文件。
 - MSI 已通过 `generate_wxs.py` 把 `third-party-notices` 安装到 `[INSTALLFOLDER]licenses\`，
   运行时 `notices_dir()` 优先读该目录。
-- 注意：**精确 commit 尚未填写**（模板里是占位符），发版前必须按 CHECKLIST 补上并自检通过。
+- **精确 commit 已核对填入**：RustDesk `95cca3f661f635b3cc85c04935fe8d96d8f432ef`
+  （`git ls-remote --tags` 核对 tag 1.5.3）；Deskflow `554230c8fd885af8b54f1ba54bbce61f4be2f5c0`
+  （`vendor/deskflow/COMMIT`，GitHub API 核对为 v1.27.0 tag `90376dfa…` 之后的真实 master commit，
+  如实标注「基于 v1.27.0 之后的 commit」而非冒充 tag 本身）。
+
+## 3.5 发布流程脚本（`installer/publish_release.py`）
+
+把 G7 签名、G8 清单生成与 GitHub Releases 上传串成一条可重复执行的流程：
+
+- `build_manifest(version)`：读 `component-manifest.example.json` → 用实际产物算
+  `deskflow-core.exe` / `kvm-bridge.exe` 的 SHA-256 填入 → 设置 release/launcher/bridge/handoff 版本。
+- `check_manifest`：任何 `PLACEHOLDER`/`FILL_ACTUAL`/`TBD`、空 version/commit/repo/patch 即 fail-closed。
+- `--manifest-only`：只生成并校验，不收集上传资产。
+- 默认 dry-run：打印资产清单但不联网、不上传。
+- `--upload`：从 `GITHUB_TOKEN` / `GH_TOKEN` 读 token（不入库）；前置校验远端 tag 存在，
+  否则提示先 `git tag && git push`；复用已有 release，同名 asset 先删再传（幂等）。
+- 私钥不入库：脚本不读签名私钥；`latest.json` / `.sig` 由 G7 的 `sign_update.rs`
+  在本地用环境变量密码生成后再交给脚本上传。
+
+验证：`--manifest-only` 与完整 dry-run 均通过；生成清单零占位符；
+篡改模板的 commit/version 为占位符会被 `check_manifest` 拒绝。**未执行真实上传**（无 token）。
 
 ## 4. 前端（`ui-product/index.html`）
 
@@ -120,9 +140,10 @@ Tauri 命令与前端界面。依赖 G7（启动器自更新）与 G3（进程�
 - **未做真机协同更新**：没有把新资产上传到 staging 目录、也没有真实 MSI 升级包，
   `kvm_component_apply` 的端到端（停→替换→重启→回滚）只在单测层验证文件操作，
   进程编排部分靠 `cargo check` 与既有 G3/G6 测试覆盖，需真机执行确认。
-- **manifest 分发未接入发布流程**：模板 `component-manifest.example.json` 需发版时填好
-  并上传到发布渠道，运行时尚无自动拉取逻辑；第一版需人工放到
-  `%APPDATA%\Longrel\component-manifest.json` 与 `updates\` 暂存目录。
+- **发布流程脚本已就绪但未实际上传**：`installer/publish_release.py` 可做
+  `--manifest-only` / dry-run / `--upload`，`--upload` 需要 `GITHUB_TOKEN`（本机无凭证、
+  远端无 release/tag，本次未执行上传）。运行时尚无自动拉取 manifest 逻辑，
+  第一版需人工把 `component-manifest.json` 放到 `%APPDATA%\Longrel\`、资产放到 `updates\` 暂存目录。
 - **精确 commit 待填**：README/manifest 里 RustDesk 与 Deskflow 的 commit 是占位符，
   发版前必须按 CHECKLIST 补齐，否则合规自检会拒绝。
 - **组件资产下载未实现**：G8 只做「已暂存资产 → 校验 → 替换」，HTTP 下载交给后续发布工具链

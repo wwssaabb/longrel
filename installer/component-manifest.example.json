@@ -12,22 +12,26 @@
       "auto_update": false,
       "source": {
         "repo": "https://github.com/rustdesk/rustdesk",
-        "commit": "PLACEHOLDER_FILL_ACTUAL_COMMIT",
+        "commit": "95cca3f661f635b3cc85c04935fe8d96d8f432ef",
         "license": "AGPL-3.0-only"
       }
     },
     "deskflow": {
-      "version": "1.27.0-g8",
+      "version": "1.27.0+554230c8",
       "asset": "deskflow-core.exe",
       "sha256": "PLACEHOLDER_FILL_ACTUAL_SHA256",
       "source": {
         "repo": "https://github.com/deskflow/deskflow",
-        "commit": "PLACEHOLDER_FILL_ACTUAL_COMMIT",
+        "commit": "554230c8fd885af8b54f1ba54bbce61f4be2f5c0",
         "patch": "vendor/deskflow/patches/handoff_hook.patch",
         "license": "GPL-2.0-only"
       }
     },
-    "bridge": { "version": "0.2.0", "asset": "kvm-bridge.exe" },
+    "bridge": {
+      "version": "0.2.0",
+      "asset": "kvm-bridge.exe",
+      "sha256": "PLACEHOLDER_FILL_ACTUAL_SHA256"
+    },
     "handoff": { "version": "0.2.0" }
   },
   "notices": [

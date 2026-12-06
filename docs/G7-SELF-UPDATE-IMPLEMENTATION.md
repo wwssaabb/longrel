@@ -82,7 +82,9 @@
   QSettings 数组格式来自源码核对与单测；需管理员/真机环境启动 `deskflow-core server --config`
   后确认 D9 hook 被热键触发。
 - **更新安装未真机执行**：endpoint 尚未上传 `latest.json` 与签名 zip 到 GitHub Releases；
-  需在 CI/发版流程上传资产后才能端到端验证"旧版检出新版 → 下载 → 验签 → 安装"。
+  发布脚本 `installer/publish_release.py` 已就绪（G8，含签名产物与 manifest 上传，
+  `--upload` 需 `GITHUB_TOKEN`），但本机无 token、远端无 release，未实际上传；
+  需在有凭证环境跑通后才能端到端验证"旧版检出新版 → 下载 → 验签 → 安装"。
 - G4 的 MSI 管理员安装验证仍未执行（agent 非管理员，Error 1925），保持原状。
 - Windows 安装后 `installMode: passive` 会触发 UAC；无人值守场景需改用 `quiet`（本版不用）。
 - 首次全量测试遇到一次 `tauri-codegen-assets` 拒绝访问（并行构建目录竞争），串行重试即通过，
