@@ -1,0 +1,171 @@
+//! 阶段 F：launcher → bridge 的 app_* JSON-lines 传输薄壳。
+//!
+//! 与 D10 hook 共用 `127.0.0.1:38117` 的协议格式（一行一个 JSON 对象），
+//! 但 app_* 走独立 seq 水位、不推进 KVM 消息。本模块只做 IO：
+//! 请求构造与响应判定复用 `app_panel::parse_app_reply`。
+//!
+//! **诚实边界**：跨机 appstream 数据通道（F5/F7）尚未实现；控制端直连对端
+//! 38117 端口在多数网络下不可达。本模块把失败如实返回 Err，不伪造空清单。
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+use kvm_appstream::{AppMessage, WindowId, WindowInfo};
+
+use crate::app_panel::{parse_app_reply, AppReply};
+
+/// 与 bridge 一致的连接超时（秒），避免 UI 卡死。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
+/// 一次响应最多读多少行，防止对端刷屏导致死循环。
+const MAX_RESPONSE_LINES: usize = 32;
+
+fn connect(addr: &str) -> Result<TcpStream, String> {
+    let sockaddr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("地址 {} 无法解析：{}", addr, e))?
+        .next()
+        .ok_or_else(|| format!("地址 {} 没有可用 socket", addr))?;
+    let stream = TcpStream::connect_timeout(&sockaddr, CONNECT_TIMEOUT)
+        .map_err(|e| format!("连不上 {}：{}", addr, e))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+fn send_line(stream: &mut TcpStream, msg: &AppMessage) -> Result<(), String> {
+    let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+    stream
+        .write_all(format!("{}\n", line).as_bytes())
+        .map_err(|e| format!("发送请求失败：{}", e))?;
+    stream.flush().map_err(|e| format!("刷新请求失败：{}", e))
+}
+
+/// 逐行读回包，直到命中目标 seq 的结果；无关行（含 KVM ack）跳过。
+fn read_until(stream: &mut TcpStream, seq: u64) -> Result<AppReply, String> {
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    for _ in 0..MAX_RESPONSE_LINES {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("读取回包失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        let value: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Ok(v) => v,
+            Err(_) => continue, // 非法行直接跳过，不改状态
+        };
+        match parse_app_reply(&value, seq) {
+            AppReply::Ignored => continue,
+            other => return Ok(other),
+        }
+    }
+    Err(format!("对端 {} 内未回应 seq={} 的结果", IO_TIMEOUT.as_secs(), seq))
+}
+
+/// 请求窗口清单。成功返回真实清单；失败一律 Err（fail-closed）。
+pub fn request_windows(addr: &str, seq: u64) -> Result<Vec<WindowInfo>, String> {
+    let mut stream = connect(addr)?;
+    send_line(&mut stream, &AppMessage::AppList { seq })?;
+    match read_until(&mut stream, seq)? {
+        AppReply::Windows(w) => Ok(w),
+        AppReply::Error(reason) => Err(format!("对端拒绝列出窗口：{}", reason)),
+        AppReply::Ack => Err("对端只回了确认，没有窗口清单（采集端未接入）".to_string()),
+        AppReply::Ignored => unreachable!("read_until 不返回 Ignored"),
+    }
+}
+
+/// 通用「发一条 app_* 并等确认」。用于 attach/detach/focus。
+pub fn send_and_confirm(addr: &str, msg: AppMessage) -> Result<(), String> {
+    let seq = msg.seq();
+    let mut stream = connect(addr)?;
+    send_line(&mut stream, &msg)?;
+    match read_until(&mut stream, seq)? {
+        AppReply::Ack | AppReply::Windows(_) => Ok(()),
+        AppReply::Error(reason) => Err(format!("对端拒绝：{}", reason)),
+        AppReply::Ignored => unreachable!("read_until 不返回 Ignored"),
+    }
+}
+
+/// 构造 attach 消息（供命令层调用，避免上层手写协议字段）。
+pub fn attach_message(window_id: WindowId, seq: u64) -> AppMessage {
+    AppMessage::AppAttach { window_id, seq }
+}
+
+/// 构造 detach 消息。
+pub fn detach_message(window_id: WindowId, seq: u64) -> AppMessage {
+    AppMessage::AppDetach { window_id, seq }
+}
+
+/// 由配置里的对端地址拼 bridge 端口。地址为空时 fail-closed。
+pub fn bridge_addr(peer_address: &str) -> Result<String, String> {
+    let host = peer_address.trim();
+    if host.is_empty() {
+        return Err("还没有填另一台电脑的地址，先到首次设置里填好".to_string());
+    }
+    Ok(format!("{}:38117", host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn spawn_fake_bridge(reply: serde_json::Value) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() > 0 {
+                    writeln!(stream, "{}", reply).unwrap();
+                }
+            }
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn request_windows_reads_real_reply() {
+        let w = serde_json::json!({
+            "type": "app_windows", "seq": 3,
+            "windows": [{"id": 42, "title": "记事本", "pid": 7,
+                         "rect": {"x":0,"y":0,"w":800,"h":600}, "dpi": 96}]
+        });
+        let (addr, handle) = spawn_fake_bridge(w);
+        let windows = request_windows(&addr, 3).unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].title, "记事本");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn request_windows_fails_closed_on_error_reply() {
+        let (addr, handle) = spawn_fake_bridge(serde_json::json!({
+            "type": "app_error", "reason": "no_window_provider", "seq": 5
+        }));
+        let err = request_windows(&addr, 5).unwrap_err();
+        assert!(err.contains("no_window_provider"), "{}", err);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn bridge_addr_is_fail_closed_on_empty_host() {
+        assert!(bridge_addr("").is_err());
+        assert_eq!(bridge_addr(" 192.168.1.20 ").unwrap(), "192.168.1.20:38117");
+    }
+
+    #[test]
+    fn message_builders_carry_seq_and_window_id() {
+        let msg = attach_message(WindowId(9), 4);
+        assert_eq!(msg.seq(), 4);
+        assert_eq!(serde_json::to_value(&msg).unwrap()["window_id"], 9);
+        let msg = detach_message(WindowId(9), 5);
+        assert_eq!(msg.seq(), 5);
+    }
+}

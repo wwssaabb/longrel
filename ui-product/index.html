@@ -67,6 +67,10 @@
       </div>
       <div class="status" id="kvmStatus"></div>
       <div class="status" id="watchdog"></div>
+      <div class="btnrow" style="margin-top:12px">
+        <button class="btn btn--ghost" id="openAppPanel">应用映射</button>
+      </div>
+      <div class="status" id="appPanelNote">连接成功后才能映射应用。</div>
     </section>
 
     <section class="diag">
@@ -197,6 +201,16 @@
         }
       } catch (e) { $('watchdog').textContent = '恢复状态读取失败：' + e; }
     }
+
+    $('openAppPanel').addEventListener('click', async () => {
+      if (!invoke) { $('appPanelNote').textContent = '预览模式：无法打开面板'; return; }
+      try {
+        await invoke('app_panel_open');
+        $('appPanelNote').textContent = '应用映射面板已打开。';
+      } catch (e) {
+        $('appPanelNote').textContent = '打开面板失败：' + e;
+      }
+    });
 
     $('exportDiag').addEventListener('click', async () => {
       if (!invoke) { $('diagStatus').textContent = '预览模式：无法导出'; return; }

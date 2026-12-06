@@ -26,5 +26,8 @@ hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["time"] }
 kvm-handoff = { path = "../../handoff" }
+# 阶段 F：应用映射面板数据层。默认 features（纯逻辑，不启用 wgc-real），
+# 不引入 windows-rs，与 launcher 的 stable 工具链和 KISS 纪律一致。
+kvm-appstream = { path = "../../appstream" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }

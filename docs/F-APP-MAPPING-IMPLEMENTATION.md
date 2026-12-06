@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -160,11 +160,22 @@
 - `bridge/src/app_router.rs`：`WindowListProvider` trait（纯 trait，不把 Win32 依赖带进 bridge）+ `FnWindowListProvider`。`app_list` 有 provider 回 `app_windows`（真实清单），无 provider 回 `app_error(no_window_provider)`——**fail-closed，不返回空清单冒充"没有窗口"**。
 - `bridge/src/lib.rs`：新增 `serve_with_app_provider`，既有 `serve*` 入口默认 None（零回归）。TCP 端到端测试验证 `app_list` 带 provider 回真实清单，KVM seq 水位零回归断言保留。
 
+### launcher 接线 + 可点开入口（✅ 接线完成，真机端到端未验收）
+- `launcher/src-tauri/Cargo.toml`：新增 `kvm-appstream` 依赖（默认 features，纯逻辑，不引入 windows-rs，不影响 launcher 的 stable 工具链）。
+- `launcher/src-tauri/src/app_panel.rs`（7 项单测）：面板数据层。座位表 → 对端选择器（seat 0 本机 + 排序 + 真实 connected）；复用 `PanelState` 的挂载唯一性 / PID 消歧 / 跨端提示；`parse_app_reply` 只认当前 seq，非法/串包零副作用；**fail-closed**：没收到真实 `app_windows` 前 `list_state=unavailable`，`mount()` 一律拒绝，不伪造空清单或假挂载；UI 文案只返回 key（`AppListNoProvider`），中文在 `app-panel.html` 的 `COPY`。
+- `launcher/src-tauri/src/app_transport.rs`（4 项单测）：launcher → bridge 的 app_* JSON-lines 传输。2s 连接 / 3s IO 超时、最多 32 行防刷屏、`nodelay`；`request_windows` / `send_and_confirm` 一律 fail-closed（对端拒绝/无清单/不可达都返回 Err）。地址由 `peer_address:38117` 拼出，空地址直接拒绝。TCP 假 bridge 单测验证真实回包读取与 `no_window_provider` 错误透传。
+- `launcher/src-tauri/src/main.rs`：新增 6 个命令 —— `app_panel_open`（创建/聚焦独立面板窗口）、`app_panel_view`（纯读）、`app_panel_select_peer`（切对端先清清单防串台）、`app_panel_refresh`（真实 TCP 拉清单）、`app_panel_mount` / `app_panel_unmount`（有真实清单才发协议，失败如实报错）；面板独立 Mutex，不与看门狗/更新共享锁。
+- `ui-product/index.html`：KVM 连接区新增「应用映射」次按钮（位置对应 `ui/STATES.md` §1.3 已连接态）。
+- `ui-product/app-panel.html`（新文件）：独立面板页，文案严格照 `ui/STATES.md` §2 —— 对端选择器（编号·名字·地址·状态）、`{name}上的窗口` + 数量、刷新、常驻说明、挂载在别台提示、空态/离线条、挂载/✓ 已挂载按钮、取消挂载确认框（读 `no_unmount_confirm`）、页脚。所有用户输入经 HTML 转义。
+- **诚实边界**：面板"可点开"= 入口与数据链路已接通；跨机 appstream 数据通道（F5/F7）未实现，`bridge` 生产进程未注入 `WindowListProvider`，因此真机点「刷新」大概率回 `no_window_provider` 或连接失败——UI 会明确显示错误，不冒充功能可用。WGC 抓帧 / 输入注入 / 编码渲染仍未接线。
+- 验证：launcher 129 项（lib 29 + 集成 100）全绿；默认四 crate 191 项全绿；`cargo check --bins` 通过。
+
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
-2. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
-3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
-4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
-5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。
-6. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。
-7. F11/F13 运行时：把 `BoundaryMachine` / `evaluate_attach` 接入 attach 流程；枚举端采集 IL / secure_desktop / cross_process 属性；按 `UiHint` key 从 STATES.md 取文案显示 toast。真机验证最小化保持、全屏降级、UAC 拒绝（状态机与判定单测已备）。
+2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。下一步：给 `kvm-bridge.exe` 注入 `WindowListProvider`，让刷新能拿到真窗口。
+3. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
+4. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
+5. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
+6. ~~F16 UI 面板窗口~~ ✅ 已接线（launcher 独立窗口 + 主窗口入口）；剩余：Windows 托盘入口。
+7. F10 运行时：枚举端采集 `owner`/`z`/`popup` 元数据喂给 `compose_tree`；`diff_tree` 驱动 WGC item 增删；真机验证「另存为」对话框可点击/输入/关闭（树合成算法已备 12 项单测）。
+8. F11/F13 运行时：把 `BoundaryMachine` / `evaluate_attach` 接入 attach 流程；枚举端采集 IL / secure_desktop / cross_process 属性；按 `UiHint` key 从 STATES.md 取文案显示 toast。真机验证最小化保持、全屏降级、UAC 拒绝（状态机与判定单测已备）。

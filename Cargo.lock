@@ -1944,6 +1944,7 @@ name = "kvm-launcher"
 version = "0.1.1"
 dependencies = [
  "hex",
+ "kvm-appstream",
  "kvm-handoff",
  "minisign",
  "reqwest 0.12.28",

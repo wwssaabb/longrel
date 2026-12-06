@@ -7,6 +7,12 @@ use kvm_launcher::component_updater::{
     restore_config, ComponentManifest, RustdeskConflict, UpdatePlan, COMPONENT_BRIDGE,
     COMPONENT_DESKFLOW, COMPONENT_LAUNCHER, COMPONENT_RUSTDESK,
 };
+use kvm_launcher::app_panel::{
+    local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL,
+};
+use kvm_launcher::app_transport::{
+    attach_message, bridge_addr, detach_message, request_windows, send_and_confirm,
+};
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
     AppConfig,
@@ -34,6 +40,7 @@ use serde::Serialize;
 use tauri_plugin_updater::UpdaterExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use kvm_appstream::WindowId;
 
 /// 被后台看门狗线程与 Tauri 命令共享的运行时。
 /// 单一 Mutex 包 supervisor/watchdog/plan/logger，避免多锁嵌套死锁。
@@ -51,10 +58,13 @@ struct Runtime {
 struct LauncherState {
     runtime: Arc<Mutex<Runtime>>,
     config: Arc<Mutex<AppConfig>>,
+    /// F16 面板状态：独立锁，不与看门狗/更新共享，避免阻塞 2s tick。
+    panel: Arc<Mutex<AppPanel>>,
 }
 
 impl Default for LauncherState {
     fn default() -> Self {
+        let config = load_config(&config_path());
         Self {
             runtime: Arc::new(Mutex::new(Runtime {
                 supervisor: Supervisor::new(SystemSpawner),
@@ -63,7 +73,8 @@ impl Default for LauncherState {
                 logger: FileLogger::new(config_dir().join("logs")),
                 updating: false,
             })),
-            config: Arc::new(Mutex::new(load_config(&config_path()))),
+            config: Arc::new(Mutex::new(config.clone())),
+            panel: Arc::new(Mutex::new(AppPanel::new(local_device_id(&config)))),
         }
     }
 }
@@ -849,6 +860,126 @@ fn kvm_gpl_check() -> Result<Vec<String>, String> {
     Ok(problems)
 }
 
+// ───────────────────────────── 阶段 F：应用映射面板 ─────────────────────────────
+
+/// F16：打开（或聚焦）独立的应用映射面板窗口。
+/// 面板入口只在主窗口点「应用映射」时调用，不主动弹出。
+#[tauri::command]
+fn app_panel_open(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Manager, WebviewWindowBuilder, WebviewUrl};
+    if let Some(window) = app.get_webview_window(PANEL_WINDOW_LABEL) {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(
+        &app,
+        PANEL_WINDOW_LABEL,
+        WebviewUrl::App("app-panel.html".into()),
+    )
+    .title("应用映射")
+    .inner_size(720.0, 560.0)
+    .center()
+    .resizable(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// F16：当前面板视图（对端 / 窗口 / 挂载 / 文案 key）。纯读状态，不发网络请求。
+#[tauri::command]
+fn app_panel_view(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+    let config = load_config(&config_path());
+    let panel = state.panel.lock().map_err(|e| e.to_string())?;
+    Ok(panel.view(&config))
+}
+
+/// F16：切换对端。先清除上一台清单，防止窗口串台；不自动切 KVM 控制权。
+#[tauri::command]
+fn app_panel_select_peer(
+    seat: u8,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<PanelView, String> {
+    let config = load_config(&config_path());
+    let known = seat == 0 || config.seats.iter().any(|s| s.seat == seat);
+    if !known {
+        return Err(format!("座位 {} 不在当前座位表中", seat));
+    }
+    let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+    panel.select_peer(seat);
+    Ok(panel.view(&config))
+}
+
+/// F3：刷新窗口清单。真实 TCP 请求对端 bridge；采集端未接入/网络不可达时
+/// 返回 Err，不返回空清单冒充"没有窗口"。
+#[tauri::command]
+fn app_panel_refresh(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+    let config = load_config(&config_path());
+    let addr = bridge_addr(&config.peer_address)?;
+    let (seq, seat) = {
+        let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+        (panel.next_seq(), panel.selected_seat())
+    };
+    let windows = request_windows(&addr, seq)?;
+    let device_id = config
+        .seats
+        .iter()
+        .find(|s| s.seat == seat)
+        .map(|s| s.device_id.clone())
+        .unwrap_or_else(|| local_device_id(&config));
+    let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+    panel.apply_windows(device_id, windows);
+    Ok(panel.view(&config))
+}
+
+/// F16 + 协议 `app_attach`：只有拿到真实清单才允许挂载；协议失败如实报错。
+#[tauri::command]
+fn app_panel_mount(
+    window_id: u64,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<PanelView, String> {
+    let config = load_config(&config_path());
+    let addr = bridge_addr(&config.peer_address)?;
+    {
+        let panel = state.panel.lock().map_err(|e| e.to_string())?;
+        if !panel.has_real_list() {
+            return Err("还没有读到对端的窗口清单，先点「刷新」".to_string());
+        }
+    }
+    let seq = {
+        let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+        panel.next_seq()
+    };
+    let id = WindowId(window_id);
+    send_and_confirm(&addr, attach_message(id, seq))?;
+    let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+    if !panel.mount(id) {
+        return Err("窗口不在当前清单里，挂载被拒绝".to_string());
+    }
+    Ok(panel.view(&config))
+}
+
+/// F16 + 协议 `app_detach`：取消当前唯一挂载。没有挂载时不发协议消息。
+#[tauri::command]
+fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+    let config = load_config(&config_path());
+    let panel = state.panel.lock().map_err(|e| e.to_string())?;
+    let mounted = match panel.view(&config).mounted {
+        Some(id) => id,
+        None => return Ok(panel.view(&config)),
+    };
+    drop(panel);
+    let addr = bridge_addr(&config.peer_address)?;
+    let seq = {
+        let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+        panel.next_seq()
+    };
+    send_and_confirm(&addr, detach_message(WindowId(mounted), seq))?;
+    let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+    panel.unmount();
+    Ok(panel.view(&config))
+}
+
 fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
@@ -881,7 +1012,13 @@ fn main() {
             kvm_component_download,
             kvm_component_apply,
             kvm_component_rollback,
-            kvm_gpl_check
+            kvm_gpl_check,
+            app_panel_open,
+            app_panel_view,
+            app_panel_select_peer,
+            app_panel_refresh,
+            app_panel_mount,
+            app_panel_unmount
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");

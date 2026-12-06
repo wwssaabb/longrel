@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use serde::Serialize;
 
+pub mod app_panel;
+pub mod app_transport;
 pub mod component_download;
 pub mod component_updater;
 pub mod manifest_fetch;
