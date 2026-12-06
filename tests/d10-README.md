@@ -9,26 +9,31 @@
 - deskflow-core：按 `vendor/deskflow/patches/handoff_hook.patch` 源码正常 nmake
 - 配置：`tests/fixtures/d10-settings.ini`（`--settings` 传入，热键 `Control+ScrollLock`）
 
-## 脚本与结论（详见 `docs/baseline.md` 更新 14）
+## 脚本与结论（详见 `docs/baseline.md` 更新 14 / 15）
 
 | 脚本 | 验证内容 | 结果 |
 |---|---|---|
 | `d10-hotkey-smoke.ps1` | 消费端：物理按 Ctrl → 发 hook IPC → bridge 释放 → Ctrl FREE（含负面对照） | **PASS** |
 | `d10-hotkey-trigger.ps1` | 触发端：真按 Ctrl+ScrollLock → 探针收到 hello/keyup/switch | **PASS** |
-| `d10-seqtrace.ps1` | 追踪 deskflow 从启动到按热键的全部 hook IPC 与时间戳 | 仅按热键时发一组 seq0/1/2 |
+| `d10-seqtrace.ps1` | 追踪 deskflow 从启动到按热键的全部 hook IPC 与时间戳 | 仅按热键时发一组 seq0/1/2（D59 诊断关键：探针收全三条） |
 | `d10-server-probe.ps1` | 探测 deskflow-core 单机最小配置能否启动 | **PASS**（注册 hotkey、绑定 :24800） |
 | `d10-replay.ps1` | 单连接精确重放 hook payload | **PASS** |
 | `d10-withcore.ps1` | deskflow 常驻时手动发 IPC | **PASS** |
-| `d10-order.ps1` | 故意让 switch 先于 keyup 到达 | **FAIL**（证明乱序会导致注入失败） |
-| `d10-keytimeline.ps1` | 真按热键后 3 秒采样 Ctrl 状态 | 全程 HELD |
-| `d10-e2e.ps1` | 端到端：真按热键 + bridge 消费 | **FAIL**（Ctrl 未释放） |
-| `d10-e2e-f12.ps1` | 同上，末键换 F12（排除 ScrollLock toggle 语义） | **FAIL** |
+| `d10-order.ps1` | 故意让 switch 先于 keyup 到达 | **FAIL**（排除乱序假设；非真因） |
+| `d10-keytimeline.ps1` | 真按热键后 3 秒采样 Ctrl 状态 | 修复前全程 HELD |
+| `d10-e2e.ps1` | 端到端：真按热键 + bridge 消费 | **修复后 PASS**（连续 5 次，Ctrl HELD→FREE） |
+| `d10-e2e-f12.ps1` | 同上，末键换 F12（排除 ScrollLock toggle 语义） | 修复前 FAIL（排除该假设） |
 
 ## 结论
 
-分段链路（触发端发 IPC、消费端物理释放）各自真机通过；端到端"真按热键后
-无残留 Ctrl"**未通过**，根因未完全定位。倾向 Windows `RegisterHotKey` 与
-`SendInput` 合成修饰键状态的交互竞争，待续。验收项"热键切换"保持未勾选。
+**D59 根因**：bridge 写回 ack 用 `?`，而真实 hook 发完三条即 close、从不读响应——
+对端关闭后写 ack 返回 `WSAECONNABORTED(10053)`，`?` 提前 return 吞掉同连接缓冲里
+未读的 keyup/switch，残留 Ctrl 无法释放。修复为回包 best-effort（失败只记录、
+不中断读取循环），物理注入照常执行；TDD 回归测试 RED→GREEN，50 项测试全绿。
+
+**端到端真机连续 5 次 PASS**，`真按热键 → hook → bridge → Ctrl FREE` 全链路打通。
+验收项"热键切换"已勾选 ✅（见 `docs/acceptance.md`、`docs/baseline.md` 更新 15）。
+诊断期临时脚本 `d59-trace.ps1`/`d59-probe.ps1` 与 trace 日志已删除。
 
 ## 注意
 

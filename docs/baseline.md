@@ -301,3 +301,19 @@ hbbr.exe
 - 构建障碍：本会话沙箱把 `reg.exe` 列入黑名单，`nmake`/`Enter-VsDevShell` 内部调用被拦（不可绕过）；改用手动拼 MSVC+SDK 环境 + cl/lib/link 成功编译（脚本 `build-deps/rebuild-deskflow-manual.ps1`）。
 
 **结论**：D10 验收项"热键切换"仍保持未勾选。分段链路（触发端发 IPC、消费端物理释放）各自真机通过，端到端"真按热键后无残留 Ctrl"未通过、根因待续。GUI 通道已恢复，为后续真机联调扫清了会话级障碍。
+
+## 更新 15：D59 根因定位与 D10 端到端通过（2026-12-07 深夜）
+
+**决定性诊断**：在 bridge `handle_client` 加临时文件 trace（写 `tests/d59-trace.log`，诊断后已删），对比"纯 TCP 探针监听 38117"（seqtrace 收到完整 hello/keyup/switch 三条）与"生产 bridge 监听"（只收到 `hello seq=0`，keyup/switch 全丢）。做减法实验——临时让 bridge 不回包，结果 bridge 收到全部三条、执行 `INJECT key=Ctrl`、宿主 Ctrl 变 FREE。**由此坐实：bridge 的回包行为吞掉了同连接的后续消息。**
+
+**根因**：`handle_client` 写响应/ack 用 `?` 传播错误。真实 D9 hook（`vendor/deskflow/.../InputFilter.cpp` 的 `kvmSendLine`）在一条连接里按序发完 hello/keyup/switch 后**立即 `closesocket`、从不读取 bridge 的响应**。对端关闭后 bridge 写 ack 返回 `WSAECONNABORTED(10053)`，`?` 让 `handle_client` 提前 `return`，同一连接内核缓冲区里尚未 `read_line` 的 keyup/switch 被丢弃 → 修饰键未标记 → switch 不生成 `InjectKeyUp` → 宿主 Ctrl 残留。此前更新 14 罗列的假设（seq=0 幂等、三连接乱序、ScrollLock toggle 语义、stderr 管道堵塞）**逐一排除、均非根因**；真因是回包错误传播，与 seq 无关。
+
+**修复**（`bridge/src/lib.rs`）：回包写入改为 best-effort——`responses.iter().all(|v| writeln!(...).is_ok()) && writeln!(ack).is_ok() && flush().is_ok()`，失败仅 `eprintln` 记录、**不中断读取循环**；物理注入在锁外照常执行（不依赖 socket）。这样即使对端已关闭、ack 写失败，同一连接已缓冲的后续消息仍被逐个处理并注入。
+
+**TDD**：新增回归测试 `hook_fire_and_forget_without_reading_ack_still_injects_ctrl`（`bridge/tests/injector.rs`）——单连接一次发三条 + `shutdown(Shutdown::Write)` 模拟 hook 发完即关不读响应，断言仍注入 Ctrl。修复前 RED（注入 `[]`，日志 `os error 10053`），修复后 GREEN。全套 `cargo test -p kvm-handoff -p kvm-bridge --locked --offline` **50 项全绿**。
+
+**端到端真机验证**：重编生产 bridge（强制 touch 触发 mtime 更新，避免 0.18s 伪重建拿到旧二进制）后，`tests/d10-e2e.ps1` 在会话 1 真实交互桌面跑通：`真按 Ctrl+ScrollLock → hook → bridge → SendInput(VK_CONTROL up) → Ctrl HELD→FREE`，含负面对照（不按热键时 Ctrl 持续 HELD）。**连续 5 次全 PASS**，无竞态偶发。
+
+**版本边界（如实说明）**：端到端在 `deskflow-core.exe`（2:20 单连接实验版）上验证。修复在 bridge 侧、与连接模式无关——三连接 patch 基线版本每条连接仅一条消息，回包失败不再中断即可保证注入照常，逻辑同样成立；但因本会话沙箱拦 `reg.exe`、正常 `nmake` 不可用，未另编三连接版复验，标注为后续可选项而非缺口。
+
+**结论**：**D10 完成，验收项"热键切换"勾选 ✅**。待办 #59 完成。粘键（残留修饰键）问题已闭环；焦点丢失与剪贴板方向的真机双机交替验收归入阶段 F 的 G4，不在 D10 单机冒烟范围。

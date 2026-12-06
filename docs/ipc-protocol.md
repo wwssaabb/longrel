@@ -10,6 +10,7 @@
 - 被控端 → 控制端：`{"type":"state","owner":"local|remote","seat":2,"seq":1}`、`{"type":"clipboard","owner":"local|remote","seq":2}`
   - `seat` 字段自 D12 起新增；`owner` 保留兼容（seat 0 → local，>0 → remote），旧客户端可忽略 `seat`
 - 所有消息带 `"seq": <u64>`，接收方回 `{"type":"ack","seq":<u64>}`，超时 200ms 重发一次
+- **回包是 best-effort，写入失败绝不可中断消息处理**（D59）：D9 Deskflow hook 在一条连接里发完 hello/keyup/switch 后即 `close`、从不读响应；接收方写 ack 遇到 `WSAECONNABORTED`/BrokenPipe 时必须吞掉错误、继续 `read_line` 处理同一连接缓冲里的后续消息。否则 keyup/switch 被丢弃、残留修饰键无法释放（真机 Ctrl 粘键）。物理注入不依赖 socket，回包失败时照常执行。
 - **接收方必须按 seq 去重**：重复 seq 直接回 ack，不重复执行（见 `handoff::switch` 的幂等保护）
 - 连接建立后先发 `{"type":"hello","role":"controller|controlled"}`，用于识别对端角色
 

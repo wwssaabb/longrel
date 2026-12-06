@@ -205,11 +205,17 @@ fn handle_client(
             (responses, injections)
         };
 
-        for value in responses {
-            writeln!(writer, "{}", value)?;
+        // D59 根因修复：回包是尽力而为（best-effort）。真实 D9 hook 在一条连接里
+        // 发完 hello/keyup/switch 后即刻 close、从不读响应；对端关闭后写 ack 会返回
+        // BrokenPipe/WSAECONNABORTED。若在此用 `?` 提前返回，同一连接内核缓冲区里
+        // 尚未 read_line 的 keyup/switch 就被丢弃，残留修饰键无法释放（真机 Ctrl 粘键）。
+        // 写入失败只记录、不中断读取循环；物理注入不依赖 socket，必须照常执行。
+        let write_ok = responses.iter().all(|value| writeln!(writer, "{}", value).is_ok())
+            && writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq})).is_ok()
+            && writer.flush().is_ok();
+        if !write_ok {
+            eprintln!("bridge: 回包写入失败（对端可能已关闭），继续处理后续消息与物理注入");
         }
-        writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq}))?;
-        writer.flush()?;
 
         // D10 阻塞 2：锁外执行物理修饰键释放。放在回包之后，避免 SendInput
         // 阻塞 socket 响应；注入失败由 injector 内部吞掉，不影响状态机。

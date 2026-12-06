@@ -6,7 +6,7 @@
 
 use kvm_bridge::{serve_with_injector, Key, KeyInjector};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -115,6 +115,34 @@ fn duplicate_seq_across_connections_injects_once() {
         keys.iter().filter(|k| **k == Key::Ctrl).count(),
         1,
         "重复 seq 只应注入一次 Ctrl 释放，实际: {:?}",
+        keys
+    );
+}
+
+/// D59 根因回归：真实 D9 hook（`kvmSendLine`）在一条连接里按序发出
+/// hello/keyup/switch 三条后**立即关闭 socket、从不读取 bridge 的响应**。
+/// 若 bridge 写 ack 时遇到 BrokenPipe 就用 `?` 提前 return，同一连接缓冲里
+/// 尚未 read_line 的 keyup/switch 会被丢弃，导致残留 Ctrl 不释放。
+/// 本测试让客户端发完三条后 shutdown(Write)（模拟半关闭、不读），断言仍注入 Ctrl。
+#[test]
+fn hook_fire_and_forget_without_reading_ack_still_injects_ctrl() {
+    let rec = RecordingInjector::default();
+    let addr = start_server(rec.clone());
+
+    let mut stream = TcpStream::connect(addr).unwrap();
+    // 单连接一次发三条（匹配当前 deskflow-core 单连接 hook）
+    writeln!(stream, "{}", r#"{"type":"hello","role":"controller","seq":0}"#).unwrap();
+    writeln!(stream, "{}", r#"{"type":"keyup","key":"ctrl","seq":1}"#).unwrap();
+    writeln!(stream, "{}", r#"{"type":"switch","to":"remote","seq":2}"#).unwrap();
+    stream.flush().unwrap();
+    // 模拟 hook 发完即关、不读响应：关闭写端让对端收到 EOF；本端也不读 ack
+    stream.shutdown(Shutdown::Write).unwrap();
+    drop(stream);
+
+    let keys = wait_for_keys(&rec, 1);
+    assert!(
+        keys.contains(&Key::Ctrl),
+        "hook 不读 ack 时 bridge 仍须处理完整条消息流并释放 Ctrl，实际注入: {:?}",
         keys
     );
 }
