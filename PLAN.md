@@ -208,10 +208,11 @@ jobs:
 - 要做的：在被控端设置固定密码，控制端免交互连接；把密码存放方式记录为「仅本机环境变量 `KVM_PEER_PASSWORD`」
 - 验证：断网重连后一次连接成功，无需被控端点击确认
 
-### 任务 B3：跑通首次延迟基线
+### 任务 B3：跑通首次延迟基线（未采样；测量路径已调整）
 - 文件路径：`docs/baseline.md`
 - 要做的：按 A8 方法测 20 次，把中位数写入「阶段 B 基线」小节
 - 验证：`docs/baseline.md` 含 `阶段 B 基线` 且后面跟一个数字 + `ms`
+- 进度（2026-12-07）：借 RustDesk 采样因两端不受控受阻（详见 baseline 更新 9）。测量路径改为自有应用内置埋点 + 脚本同步比对，方案见 `docs/LATENCY-MEASUREMENT-DESIGN.md`；待自有传输层具备埋点条件后执行，当前仍为未采样。
 
 ### 任务 B4：确认硬件编码链路生效（CH-07，延迟优化主路径）✅ 已完成（2026-12-06）
 - 文件路径：`docs/baseline.md`
@@ -232,6 +233,7 @@ jobs:
   把 B 帧设为 0、码控设 CBR、GOP 设为 30，写成 `vendor/rustdesk/patches/low_latency.patch` 后应用。
   重新执行 A6 编译，按 A8 复测，写入「阶段 B 调优后」小节
 - 验证：编译退出码 0；`docs/baseline.md` 含「阶段 B 调优后」且数值 ≤ 基线
+- 进度（2026-12-07）：与 B3 同路径调整——复测改在自有应用埋点方案下进行（`docs/LATENCY-MEASUREMENT-DESIGN.md`），当前未采样。
 
 ### 任务 B6：单屏坐标映射冒烟
 - 文件路径：`tests/fixtures/single_1080p.json`（新建）

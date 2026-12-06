@@ -197,7 +197,9 @@ hbbr.exe
 
 **B4 硬件编码**：宿主使用官方 hwcodec 版 `librustdesk.dll`（含 `h264_nvenc`），`RustDesk2.toml` 写入 `enable-hwcodec = 'Y'`、`verification-method = 'use-permanent-password'`、`approve-mode = 'password'`。`rustdesk.exe --check-hwcodec-config` 日志显示 h264/hevc NVENC 可用。GPU = NVIDIA RTX 4060 Laptop，驱动 32.0.16.2114 → **B4 通过**。
 
-**B3/B5 未采样（如实标注）**：VM 控制端点击注入脚本 `b3_vm_probe.ps1` 与宿主记录钩子 `c15_guest_probe_hook.ps1` 已就绪，但宿主记录进程只能在 agent 会话 3 运行，无法读取交互桌面会话的 `GetAsyncKeyState`；改由用户在自己桌面会话运行 `run_b3_hook.cmd` 后，20ms 与 300ms 按下保持分别只捕获 2/20、1/20 次按键，样本不足。按专家纪律停止继续试错，不用不足样本计算中位数。`docs/baseline.md` 的 `阶段 B 基线` / `阶段 B 调优后` 暂不填数字；下一步改用 A8 规定的 120fps 数帧法人工采样，或改低层鼠标钩子后重跑。
+**B3/B5 未采样（如实标注）**：VM 控制端点击注入脚本 `b3_vm_probe.ps1` 与宿主记录钩子 `c15_guest_probe_hook.ps1` 已就绪，但宿主记录进程只能在 agent 会话 3 运行，无法读取交互桌面会话的 `GetAsyncKeyState`；改由用户在自己桌面会话运行 `run_b3_hook.cmd` 后，20ms 与 300ms 按下保持分别只捕获 2/20、1/20 次按键，样本不足。按专家纪律停止继续试错，不用不足样本计算中位数。`docs/baseline.md` 的 `阶段 B 基线` / `阶段 B 调优后` 暂不填数字。
+
+**测量路径调整（2026-12-07）**：根因是借 RustDesk 做底座时两端不受控——QoS 延迟不写日志、无 IPC 查询、流量加密；宿主记录进程又读不到交互桌面会话。改道为**自有应用内置埋点 + 脚本同步比对**：等 Longrel 自己的传输层接管两端后，在链路各段打时间戳、用 NTP 式四时间戳对齐时钟、按 seq 配对，比 120fps 录像数帧准一个量级且可脚本化。完整方案见 `docs/LATENCY-MEASUREMENT-DESIGN.md`。在此之前“阶段 B 基线/调优后”继续保持未采样，不填数字。
 
 ## 公网配置
 
