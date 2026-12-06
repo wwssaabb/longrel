@@ -105,8 +105,10 @@ PLAN 假设「RustDesk 只覆盖当前选中的单个显示器」，该假设**�
 | patch 语法可应用（`git apply --check`） | ✅ 已验证 |
 | vendor 还原干净（无残留改动） | ✅ 已验证 |
 | 标识符可达性（`Display` / `getCurDisplays` / 常量） | ✅ 已核对源码 |
-| Dart 静态分析 | ⚠️ 本机无 dart/flutter，未执行 |
-| 真实双屏行为 | ⚠️ 属 C15，需人工环境 |
+| Dart 静态分析 | ✅ Flutter 3.24.5 `flutter analyze` 0 error（313 warning/info，补丁行无问题） |
+| Flutter 桌面编译 | ✅ 2026-12-06 `python build.py --flutter --skip-portable-pack` 退出码 0 |
+| patch 进入产物 | ✅ `data/app.so` 可检出 `_kvmPointOnMonitor` / `_kvmDisplays` 标识 |
+| 真实双屏行为 | ⚠️ 属 C15，需人工跨屏冒烟 |
 
-**未验证项不得当作已通过。** 编译验证需在具备 Flutter 工具链的环境执行
-（`flutter analyze` 或 A6 编译流程）。
+**未验证项不得当作已通过。** 本轮只完成 Flutter 工具链安装、桥接生成与编译层验证；
+跨屏空洞丢弃、延迟 ≤30ms 仍须在真实双屏环境下用该产物完成 C15 冒烟。
