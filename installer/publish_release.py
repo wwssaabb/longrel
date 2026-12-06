@@ -58,15 +58,23 @@ def is_placeholder(value) -> bool:
     return not upper or any(m in upper for m in PLACEHOLDER_MARKERS)
 
 
-def build_manifest(version: str) -> dict:
+def build_manifest(version: str, out: Path | None = None) -> dict:
     manifest = json.loads(TEMPLATE.read_text(encoding="utf-8"))
     manifest["release"] = version
     manifest["schema_version"] = 1
+    out = out or ROOT / "installer" / "out"
 
     comps = manifest["components"]
     for name in ("launcher", "bridge", "handoff"):
         if name in comps:
             comps[name]["version"] = version
+
+    # launcher 资产名以实际存在的产物为准（兼容 Longrel.msi 遗留命名）。
+    if "launcher" in comps:
+        for name in (f"Longrel_{version}_x64.msi.zip", f"Longrel_{version}_x64.msi", "Longrel.msi"):
+            if (out / name).is_file():
+                comps["launcher"]["asset"] = name
+                break
 
     for name, (src, required) in ASSET_SOURCES.items():
         entry = comps.get(name)
@@ -164,6 +172,62 @@ def upload_assets(repo: str, release: dict, files: list[Path], token: str):
         )
 
 
+def collect_assets(version: str, out: Path, manifest_path: Path) -> list[Path]:
+    """收集实际存在的资产，兼容遗留命名（Longrel.msi/.sig）与版本化命名。"""
+    assets = [manifest_path]
+    candidates = [
+        f"Longrel_{version}_x64.msi",
+        f"Longrel_{version}_x64.msi.zip",
+        f"Longrel_{version}_x64.msi.zip.sig",
+        "Longrel.msi",
+        "Longrel.sig",
+        "latest.json",
+    ]
+    for name in candidates:
+        path = out / name
+        if path.is_file() and path not in assets:
+            assets.append(path)
+    for _, (src, _) in ASSET_SOURCES.items():
+        if src.is_file() and src not in assets:
+            assets.append(src)
+    return assets
+
+
+def verify_release_assets(manifest: dict, assets: list[Path], out: Path):
+    """fail-closed：latest.json 指向的文件必须真的上传；签名与清单 asset 必须一致。"""
+    names = {p.name for p in assets}
+    latest = out / "latest.json"
+    if not latest.is_file():
+        raise SystemExit("错误：缺少 latest.json；请先本地运行 examples/sign_update.rs 签名")
+    try:
+        update = json.loads(latest.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"错误：latest.json 不是合法 JSON：{e}")
+    platforms = update.get("platforms", {})
+    if not platforms:
+        raise SystemExit("错误：latest.json 没有任何平台资产")
+    for target, entry in platforms.items():
+        url = entry.get("url", "")
+        filename = url.rsplit("/", 1)[-1] if url else ""
+        if filename not in names:
+            raise SystemExit(
+                f"错误：latest.json[{target}] 指向 {filename or '(空)'}，但资产清单里没有该文件；"
+                "更新端会 404。请检查产物命名与 --version。"
+            )
+        signature = entry.get("signature", "")
+        if "untrusted comment:" not in signature or "trusted comment:" not in signature:
+            raise SystemExit(f"错误：latest.json[{target}] 的签名格式不正确")
+    for name, entry in manifest.get("components", {}).items():
+        asset = entry.get("asset")
+        if asset and asset not in names:
+            raise SystemExit(f"错误：清单声明 {name} 的资产 {asset}，但资产清单里没有该文件")
+    embedded = [e.get("signature", "") for e in platforms.values()]
+    for sig in (p for p in assets if p.suffix == ".sig"):
+        if embedded and sig.read_text(encoding="utf-8") not in embedded:
+            raise SystemExit(f"错误：{sig.name} 与 latest.json 中的签名不一致，拒绝上传")
+    print("  资产自检通过：latest.json 指向的文件都在清单中，签名一致")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Longrel 发版：生成清单 + 上传 Releases")
     ap.add_argument("--version", required=True, help="产品版本，如 0.2.0")
@@ -179,7 +243,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     print(f"[1/3] 生成 component-manifest.json（version={args.version}）")
-    manifest = build_manifest(args.version)
+    manifest = build_manifest(args.version, out)
     problems = check_manifest(manifest)
     if problems:
         print("清单校验失败：")
@@ -194,17 +258,9 @@ def main():
         print("仅生成清单，跳过资产收集与上传。")
         return
 
-    # 上传资产：MSI / latest.json / .sig / component-manifest.json / 组件 exe
-    msi = out / f"Longrel_{args.version}_x64.msi"
-    zip_path = out / f"Longrel_{args.version}_x64.msi.zip"
-    assets = [manifest_path]
-    for candidate in (msi, zip_path, out / "latest.json",
-                      out / f"Longrel_{args.version}_x64.msi.zip.sig"):
-        if candidate.is_file():
-            assets.append(candidate)
-    for name, (src, _) in ASSET_SOURCES.items():
-        if src.is_file():
-            assets.append(src)
+    # 上传资产：兼容遗留命名与版本化命名，并做 fail-closed 自检
+    assets = collect_assets(args.version, out, manifest_path)
+    verify_release_assets(manifest, assets, out)
 
     print(f"[2/3] 资产清单（{len(assets)} 个）")
     for a in assets:

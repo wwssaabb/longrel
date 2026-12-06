@@ -73,6 +73,9 @@ GITHUB_TOKEN='ghp_...' python installer/publish_release.py --version 0.2.0 --tag
 
 脚本行为：复用已存在的 release；同名 asset 先删再传；`--manifest-only` 只生成清单；
 任何占位符（PLACEHOLDER/FILL_ACTUAL/TBD）或产物缺失即 fail-closed 停止。
+脚本自动收集 `installer/out/` 下实际存在的 MSI / `.sig`（兼容 `Longrel.msi` 遗留命名与
+`Longrel_<ver>_x64.msi[.zip]` 版本化命名），并 fail-closed 校验 `latest.json` 指向的文件
+确实在上传清单中、`.sig` 与清单内签名一致，避免发出指向 404 的更新包。
 
 ## 7. 自检命令
 
