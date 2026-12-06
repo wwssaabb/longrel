@@ -61,6 +61,13 @@ fn main() -> std::io::Result<()> {
         Some(ep)
     };
 
+    // F17：本机采集是否编译进来。没编译就说清楚，别让人以为"点挂载就有画面"。
+    if cfg!(all(windows, feature = "local-capture")) {
+        println!("bridge: 本机采集已启用（挂载成功即开始抓帧）");
+    } else {
+        println!("bridge: 本机采集未编译（画面需外部采集端推 38118）");
+    }
+
     let bootstrap = match parsed.seats_path {
         Some(path) => {
             // 座位表是切换约束：文件损坏时拒绝启动，不静默降级成"谁都能切"。

@@ -57,6 +57,12 @@ impl FrameEndpoint {
         Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: FRAME_PORT }
     }
 
+    /// 回环端点但指定端口：本机采集端要连 bridge **自己**实际绑定的端口
+    /// （端口可能是系统分配的，不能写死 38118）。
+    pub fn loopback_port(port: u16) -> Self {
+        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port }
+    }
+
     /// F7 渲染端默认端点：`127.0.0.1:38119`。
     pub fn render_loopback() -> Self {
         Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: RENDER_PORT }
@@ -132,6 +138,14 @@ fn is_private_peer(ip: IpAddr) -> bool {
 mod tests {
     use super::*;
     use std::net::Ipv6Addr;
+
+    #[test]
+    fn loopback_port_overrides_only_the_port() {
+        let ep = FrameEndpoint::loopback_port(45678);
+        assert_eq!(ep.socket_addr(), "127.0.0.1:45678".parse::<SocketAddr>().unwrap());
+        assert!(!ep.binds_lan(), "本机采集只能连回环，不得顺带绑 LAN");
+        assert_eq!(FrameEndpoint::loopback_port(0).port, 0, "系统分配端口必须可表达");
+    }
 
     #[test]
     fn default_port_is_38118_and_differs_from_control_channel() {

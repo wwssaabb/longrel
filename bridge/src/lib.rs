@@ -20,6 +20,13 @@ pub mod window_provider;
 #[cfg(all(windows, feature = "app-windows"))]
 pub mod native_provider;
 
+// F17：本机采集。关掉 feature 时用同 API 的占位实现，调用点只有一份写法。
+#[cfg(all(windows, feature = "local-capture"))]
+pub mod local_capture;
+#[cfg(not(all(windows, feature = "local-capture")))]
+#[path = "local_capture_off.rs"]
+pub mod local_capture;
+
 pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
 #[cfg(windows)]
 pub use injector::Win32Injector;
@@ -114,6 +121,8 @@ struct BridgeState {
     hub: FrameHub,
     /// F7：下行通道状态（诊断用，不参与挂载前置检查）。
     render_status: FrameChannelStatus,
+    /// F17：本机采集槽位。挂载成功就起采集，取消挂载就停。
+    local_capture: Arc<local_capture::LocalCapture>,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -240,6 +249,13 @@ fn serve_inner(
     {
         let _ = tx.send(*port);
     }
+    // F17：本机采集要连**自己实际绑定的**端口（可能是系统分配），所以放在
+    // 帧通道启动之后构造。帧通道没起来 ⇒ None，采集不可用（不假装能采）。
+    let uplink = match &frame_status {
+        FrameChannelStatus::Ready { port } => Some(FrameEndpoint::loopback_port(*port)),
+        _ => None,
+    };
+    let local_capture = Arc::new(local_capture::LocalCapture::new(uplink));
     let state = Arc::new(Mutex::new(BridgeState {
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
@@ -252,6 +268,7 @@ fn serve_inner(
         frame_status,
         hub,
         render_status,
+        local_capture,
     }));
     for stream in listener.incoming() {
         match stream {
@@ -415,6 +432,11 @@ fn handle_client(
                                 "delivered": hub.taken,
                                 "dropped_stale": hub.dropped_stale,
                             },
+                            // F17：本机采集状态。`window` 有值 = 采集线程正在跑。
+                            "capture": {
+                                "available": st.local_capture.available(),
+                                "window": st.local_capture.window().map(|WindowId(id)| id),
+                            },
                         })
                     };
                     let _ = writeln!(writer, "{}", stats);
@@ -445,15 +467,13 @@ fn handle_client(
                         let mut st = state.lock().unwrap();
                         st.app_router.route(&probe)
                     };
-                    // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
-                    let write_ok = app_out.responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())
-                        && writeln!(writer, "{}", json!({"type": "ack", "seq": probe.get("seq").and_then(Value::as_u64).unwrap_or(0)})).is_ok()
-                        && writer.flush().is_ok();
-                    if !write_ok {
-                        eprintln!("bridge: app_* 回包写入失败，继续处理后续消息");
-                    }
-                    // F6：attach/detach 的 effect 落到帧会话注册表，帧通道据此准入。
-                    // 采集端（WGC）仍未接入，其余 effect 只记录，不假装已执行。
+                    let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    // 本机采集槽位也取一份 Arc（上面已取过帧会话，不重复取）。
+                    let capture = Arc::clone(&state.lock().unwrap().local_capture);
+                    // F6/F17：effect 必须先落地、**再**回 ack。
+                    // 顺序反过来的话，采集起不来也已经 ack 了，控制端会以为挂上了、
+                    // 却永远黑屏——那是最坏的假成功。
+                    let mut refusal: Option<(WindowId, String)> = None;
                     for effect in &app_out.effects {
                         match effect {
                             ProtocolEffect::Attach(window) => {
@@ -463,6 +483,13 @@ fn handle_client(
                                         e, window
                                     );
                                 }
+                                // 只有编译了本机采集才真起采集；默认构建跳过，
+                                // 保持 F7 之前"外部采集端推帧"的行为不变。
+                                if capture.available() {
+                                    if let Err(e) = capture.begin(*window) {
+                                        refusal = Some((*window, e));
+                                    }
+                                }
                             }
                             ProtocolEffect::Detach(window) => {
                                 if let Err(e) = frame.lock().unwrap().detach(*window) {
@@ -471,11 +498,34 @@ fn handle_client(
                                         e, window
                                     );
                                 }
+                                if capture.end(*window).is_some() {
+                                    eprintln!("bridge: 已停止本机采集 window={:?}", window);
+                                }
                             }
                             other => {
-                                eprintln!("bridge: app effect (未接入采集端): {:?}", other)
+                                eprintln!("bridge: app effect (未接入): {:?}", other)
                             }
                         }
+                    }
+                    let responses = match refusal {
+                        Some((window, reason)) => {
+                            // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
+                            // 控制端却永远等不到画面。
+                            let _ = frame.lock().unwrap().detach(window);
+                            eprintln!(
+                                "bridge: 挂载失败并回滚 window={:?}：{}",
+                                window, reason
+                            );
+                            vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
+                        }
+                        None => app_out.responses.clone(),
+                    };
+                    // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
+                    let write_ok = responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())
+                        && writeln!(writer, "{}", json!({"type": "ack", "seq": seq})).is_ok()
+                        && writer.flush().is_ok();
+                    if !write_ok {
+                        eprintln!("bridge: app_* 回包写入失败，继续处理后续消息");
                     }
                     continue;
                 }
