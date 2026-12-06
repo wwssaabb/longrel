@@ -1,0 +1,6 @@
+# Tauri 2.x 依赖链（wry 0.58+ / crypto-common 0.2+）要求 Rust ≥1.92，
+# 而仓库全局默认 1.84 是 RustDesk 1.5.3 的编译基线，不能动。
+# 本文件只覆盖从 launcher/src-tauri 目录发起的构建。
+# CI 用 windows-latest 默认 stable，无需此文件。
+[toolchain]
+channel = "stable"

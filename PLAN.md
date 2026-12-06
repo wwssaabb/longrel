@@ -935,16 +935,18 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 ---
 
-## 阶段 G：产品化交付（CH-20，待拍板后实施）
+## 阶段 G：产品化交付（CH-20，2026-12-06 已启动）
 
 > **索引章节**。完整任务定义、更新设计、风险表与 UI 参与度见 `docs/PRODUCT-DELIVERY.md`，此处只列锚点。
-> 产品名已定为 Longrel；UI 任务说明见 `docs/UI-AGENT-BRIEF.md`。
+> 产品名已定为 Longrel；UI 任务说明见 `docs/UI-AGENT-BRIEF.md`，第三轮收尾说明见 `docs/UI-AGENT-ROUND3.md`。
+> 工具链：launcher 独立用 stable（Tauri 2.x 依赖要求 Rust ≥1.92），见 `launcher/src-tauri/rust-toolchain.toml`；
+> 全局默认 1.84 保留给 RustDesk 编译，两者互不干扰。
 
 **目标形态**：用户下载 `Longrel-Setup.exe` → 一路下一步 → 桌面图标 → 双击打开启动器 → 填对端 IP → 点「启动 KVM」。RustDesk / Deskflow / bridge 三个进程藏在启动器后面自动拉起，用户不需要知道它们存在。
 
 | 任务 | 内容 | 估算 |
 |---|---|---|
-| G1 | 启动器骨架（Tauri 2.x + WebView2 bootstrapper + 主窗口） | 4–6h |
+| G1 | 启动器骨架（Tauri 2.x + WebView2 bootstrapper + 主窗口）🟡 进行中 | 4–6h |
 | G2 | 配置向导与持久化（DPAPI 加密） | 2–3h |
 | G3 | 进程编排（自动写配置 + 放行防火墙 + 起三个进程） | 4–6h |
 | G4 | 安装包制作（WiX/NSIS + 静默安装） | 3–5h |

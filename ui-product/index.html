@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Longrel</title>
+  <link rel="stylesheet" href="tokens.css">
+  <style>
+    body { margin: 0; font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; flex-direction: column; }
+    .bar { height: 44px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--color-border); font-size: 14px; font-weight: 500; }
+    .main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; }
+    .logo { width: 56px; height: 56px; border-radius: 14px; background: var(--color-primary); display: flex; align-items: center; justify-content: center; }
+    .logo svg { width: 32px; height: 32px; stroke: #fff; fill: none; stroke-width: 2.2; }
+    .title { font-size: 16px; font-weight: 500; }
+    .sub { font-size: 13px; color: var(--color-text-secondary); text-align: center; max-width: 300px; line-height: 1.6; }
+    .btn { min-width: 160px; padding: 10px 16px; border: 0; border-radius: 8px; background: var(--color-primary); color: #fff; font-size: 14px; cursor: pointer; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .status { font-size: 12px; color: var(--color-text-secondary); }
+  </style>
+</head>
+<body>
+  <div class="bar">Longrel</div>
+  <div class="main">
+    <div class="logo">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="11" cy="16" r="7"/><circle cx="21" cy="16" r="7"/></svg>
+    </div>
+    <div class="title">Longrel</div>
+    <div class="sub" id="sub">两台电脑共用一套键鼠。点击开始设置。</div>
+    <button class="btn" id="start">开始设置</button>
+    <div class="status" id="status"></div>
+  </div>
+  <script>
+    const s = document.getElementById('status');
+    const b = document.getElementById('start');
+    window.addEventListener('error', e => { s.textContent = '加载失败：' + e.message; });
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      s.textContent = '正在读取应用信息…';
+      try {
+        const meta = await window.__TAURI_INTERNALS__.invoke('app_meta');
+        s.textContent = meta.name + ' ' + meta.version;
+      } catch (e) {
+        s.textContent = 'Tauri 接口未就绪：' + e;
+      } finally {
+        b.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

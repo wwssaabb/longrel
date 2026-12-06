@@ -1,0 +1,23 @@
+[package]
+name = "kvm-launcher"
+version.workspace = true
+edition.workspace = true
+description = "Longrel launcher - Tauri 2.x desktop shell"
+
+[lib]
+name = "kvm_launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kvm-launcher"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+kvm-handoff = { path = "../../handoff" }
+kvm-mapping = { path = "../../mapping" }

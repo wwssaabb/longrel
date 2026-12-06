@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Longrel",
+  "version": "0.1.0",
+  "identifier": "com.longrel.launcher",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": "",
+    "frontendDist": "../../ui-product"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Longrel",
+        "width": 480,
+        "height": 620,
+        "resizable": false,
+        "center": true,
+        "decorations": true,
+        "transparent": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "nsis",
+    "icon": [
+      "icons/app.ico",
+      "icons/app.png",
+      "icons/window.png"
+    ],
+    "resources": []
+  }
+}

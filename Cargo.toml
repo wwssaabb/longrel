@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "mapping",
+    "handoff",
+    "bridge",
+    "launcher/src-tauri",
+]
+exclude = [
+    "vendor",
+    "build-deps",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
