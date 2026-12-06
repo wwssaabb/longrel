@@ -2,9 +2,10 @@
 //! Tauri 命令层只做薄封装，业务逻辑全部在这里。
 
 use std::path::PathBuf;
+use serde::Serialize;
 
 /// 启动器元数据，前端「关于」与诊断包使用。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppMeta {
     pub name: &'static str,
     pub version: &'static str,

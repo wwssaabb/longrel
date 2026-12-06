@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use kvm_launcher::{app_meta, AppMeta};
+use kvm_launcher::{app_meta as core_app_meta, AppMeta};
 
 /// Tauri 命令：前端读取产品名与版本。业务逻辑在 lib.rs，此处只做薄封装。
 #[tauri::command]
 fn app_meta() -> AppMeta {
-    app_meta()
+    core_app_meta()
 }
 
 fn main() {

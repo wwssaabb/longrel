@@ -4,8 +4,6 @@
   "version": "0.1.0",
   "identifier": "com.longrel.launcher",
   "build": {
-    "beforeDevCommand": "",
-    "devUrl": "",
     "frontendDist": "../../ui-product"
   },
   "app": {
