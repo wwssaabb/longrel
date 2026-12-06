@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、**协议-状态映射表 + F15 验收脚本骨架**完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、**F3 bridge 路由接入、WGC WinRT 薄壳骨架**完成；F12 决策纠偏完成。WGC interop 两个缺口/帧编码/渲染/托盘 UI 待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -127,9 +127,26 @@
 - 12 项单测全过（含拒绝零副作用、RemoteFull 丢输入、stale seq）。
 - `tests/f-acceptance.ps1`：F15 验收脚本骨架，12 项断言点 + 前置检查（bridge 30 分钟内改动则 SKIP、无 launcher/appstream 运行时则 SKIP）。**ASCII-only**（Windows PowerShell 5.1 + UTF-8 无 BOM 会乱码破坏字符串）；中文文案在 `docs/F-ACCEPTANCE-CHECKLIST.md`。实测退出码 2 = SKIP，符合预期，不冒充真机通过。
 
+### F3 bridge 路由接入（✅ 已接入，B 阶段）
+- D10 会话收尾后（`2acc8f8` D59 根因修复 + D10 端到端真机通过、`e3a85c5` 文档收口）接入。
+- `bridge/src/app_router.rs`：`AppRouter` 复用 `AppMessage` 12 种类型 + `ProtocolSession` 状态机；解析失败回 `app_error` 不改状态；重复 seq 回 `app_error(reason=duplicate_or_stale_seq)`。
+- `bridge/src/lib.rs`：`handle_client` 在解析 `BridgeMessage` 前探测 `type` 前缀，`app_*` 消息走**独立路由早退**，用独立 seq 水位——**不推进 KVM 的 last_seq、不触发物理注入**（G1 零回归，集成测试 `app_message_does_not_advance_kvm_seq_watermark` 断言）。
+- 回包遵 D59 纪律：best-effort 写入，失败不中断读取循环。
+- **effect 当前只记日志**：采集端（WGC）未接入，不冒充已执行。
+- 6 单测 + 4 集成测试全过；bridge 全套 33 项全绿。
+
+### WGC WinRT 薄壳（✅ 骨架可编译，真采集仍有缺口，B 阶段）
+- `appstream/src/capture.rs`（纯逻辑，7 测试）：`CaptureSession` 三态机（Idle/Capturing/HeldMinimized/Stopped）、`CaptureConfig`（fps/帧池容量由策略层推导）、`CaptureError` 分类。独占全屏 → Stopped + 提示；最小化保持/恢复；非法配置零副作用。
+- `appstream/src/wgc_native.rs`（`#[cfg(all(windows, feature="wgc-real"))]`，1 测试）：按 windows 0.62.2 源码逐条核实并编译验证的部分——`D3D11CreateDevice` + BGRA support、`Direct3D11CaptureFramePool::CreateFreeThreaded`、`GraphicsCaptureSession::StartCapture`。
+- **两个未解决 interop 缺口（fail-closed，不冒充可用）**：
+  1. `capture_item_for_window` 返回 E_NOTIMPL：windows 0.62.2 公开 API 未重导出 `RoGetActivationFactory`，C++/WinRT 的 `get_activation_factory<IGraphicsCaptureItemInterop>()` 无等价公开入口。
+  2. `to_winrt_device` 返回 E_NOTIMPL：Win32 `ID3D11Device` → WinRT `IDirect3DDevice` 需 `CreateDirect3D11DeviceFromDXGIDevice` 链式 interop，且跨适配器黑屏（§4.5）需真机选对 LUID。
+- **工具链分段**：`wgc-real` feature 必须 stable（1.100+，windows 0.62 传递依赖含 edition2024）；默认 1.84 路径不碰 windows 依赖（optional feature），两条路径均验证全绿。Cargo.lock 仅增 1 行 appstream→windows 依赖边。
+- 真机接入前须解决两个 interop 缺口，不得拿骨架冒充真抓帧。
+
 ## 下一步（剩余硬骨头）
-1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。
-2. F4 真采集：`#[cfg(windows)]` WGC（IGraphicsCaptureItemInterop + D3D11 frame pool）+ DPI V2 声明（策略已备）。本机无 dotnet，C# 原型路线排除。真抓帧需 GUI 会话验收。
+1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
+2. F4 真采集剩余两个 interop 缺口：`capture_item_for_window`（activation factory）+ `to_winrt_device`（DXGI device 转换）。可考虑升级 windows-rs 到有 interop factory 入口的版本，或用 `windows-bindgen` 生成私有绑定；解决后接通 `build_frame_pool_and_session` 与 FrameArrived 回调，真抓帧需 GUI 会话验收。
 3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
 4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
 5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。

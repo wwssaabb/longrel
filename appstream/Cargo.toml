@@ -7,3 +7,26 @@ edition = "2021"
 kvm-mapping = { path = "../mapping" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# F4/F10：WGC 采集（Windows only）。版本与 workspace lock 已有的 0.62.2 对齐，
+# 避免为 D10 并发会话制造额外 lock 解析。features 按 0.62.2 源码核实：
+# Graphics_Capture（Direct3D11CaptureFramePool）+ Win32_System_WinRT_Graphics_Capture
+# （IGraphicsCaptureItemInterop::CreateForWindow）+ D3D11 + Foundation。
+[features]
+default = []
+# wgc-real：真实 WinRT interop 薄壳。默认关闭——纯逻辑测试不依赖 windows crate，
+# 避免 syn 宏展开依赖在不同 registry 缓存下失败。真机接入时用 --features wgc-real。
+wgc-real = ["dep:windows"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_System_WinRT_Graphics_Capture",
+] }

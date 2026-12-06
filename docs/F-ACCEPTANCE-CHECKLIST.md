@@ -6,10 +6,10 @@
 
 ## 0. 判定口径
 
-- **单测通过** ≠ **真机通过**：本阶段纯逻辑已有 87 项单测全绿，但 WGC 抓帧、SendInput 注入、焦点仲裁均需真机现场确认。
+- **单测通过** ≠ **真机通过**：本阶段纯逻辑已有 94 项单测 + bridge 路由 33 项全绿，但 WGC 抓帧（两个 interop 缺口仍 fail-closed）、SendInput 注入、焦点仲裁均需真机现场确认。
 - 前置检查可用 `powershell -ExecutionPolicy Bypass -File tests/f-acceptance.ps1`（脚本骨架，ASCII-only 以兼容 PowerShell 5.1；前置不满足退出码 2 = SKIP，不自动勾选）。
 - 延迟目标：映射窗口操作端到端中位数 ≤ 50ms（设计 §7 F15）；采样方法沿用 `docs/LATENCY-MEASUREMENT-DESIGN.md`，用自有时间戳，不用不足样本造数。
-- 前置条件：D10 并发会话收尾、bridge 路由接入、WGC 真采集可用、GUI 通道恢复。这些未满足前，下列真机项一律不勾选。
+- 前置条件：~~D10 并发会话收尾~~ ✅、~~bridge 路由接入~~ ✅、WGC 真采集可用（**两个 interop 缺口未解决**）、GUI 通道恢复。未满足前，下列真机项一律不勾选。
 
 ## 1. 目标验收（G1–G5）
 
@@ -63,9 +63,9 @@
 
 ## 5. 当前状态小结（如实）
 
-- **已完成**：纯逻辑层 87 项单测（arbiter 7 / boundary 6 / capture_policy 5 / filter 5 / launcher 8 / panel 6 / permission 8 / protocol 5 / publish 5 / session 12 / transport 6 / window_tree 12 / 基础 2），部分覆盖 G3/G4 的**状态决策**，非运行时。
+- **已完成**：纯逻辑层 94 项单测（arbiter 7 / boundary 6 / capture 7 / capture_policy 5 / filter 5 / launcher 8 / panel 6 / permission 8 / protocol 5 / publish 5 / session 12 / transport 6 / window_tree 12 / wgc_native 1 / 基础 2）+ bridge 路由 33 项（app_router 6 / app_messages 4 / 原有 23），部分覆盖 G3/G4 的**状态决策**，非运行时。
 - **未完成**：所有真机项（G1 复测、G2/G5、G3/G4 运行时、启动交互、多对端、边界）。
-- **不勾选理由**：bridge 路由未接入、WGC 真采集未实现、SendInput 未注入、托盘 UI 未做、GUI 通道此前失效、D10 并发会话进行中。不以单测或配置就绪冒充通过。
+- **不勾选理由**：WGC 真采集未实现（interop activation factory + DXGI device 转换两个缺口 fail-closed）、SendInput 未注入、托盘 UI 未做、bridge 路由虽已接入但 effect 只记日志未驱动采集端。D10 并发会话与 bridge 路由前置已完成。不以单测或配置就绪冒充通过。
 
 ## 6. 勾选流程
 

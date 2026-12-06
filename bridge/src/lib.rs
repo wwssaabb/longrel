@@ -1,10 +1,13 @@
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+
+use app_router::AppRouter;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
+pub mod app_router;
 pub mod injector;
 pub mod seats;
 
@@ -41,6 +44,8 @@ struct BridgeState {
     /// G7：Some = 已注入座位表，`switch_to` 必须命中已绑定座位。
     /// None 保持 D11–D13 旧行为（仅按 seat_limit 校验），兼容未接配置的老客户端。
     seat_table: Option<SeatTable>,
+    /// F3：应用映射路由。独立 seq 水位，不推进 KVM 的 last_seq（G1 零回归）。
+    app_router: AppRouter,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -90,6 +95,7 @@ fn serve_inner(
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
         seat_table,
+        app_router: AppRouter::new(),
     }));
     for stream in listener.incoming() {
         match stream {
@@ -122,6 +128,31 @@ fn handle_client(
         if line.trim().is_empty() {
             continue;
         }
+        // F3：app_* 消息走独立路由，不解析为 BridgeMessage、不推进 KVM seq 水位。
+        // 先探测 type 前缀，非法 JSON 仍按原逻辑忽略（兼容 KVM 消息处理）。
+        if let Ok(probe) = serde_json::from_str::<Value>(line.trim()) {
+            if let Some(kind) = probe.get("type").and_then(Value::as_str) {
+                if AppRouter::is_app_message(kind) {
+                    let app_out = {
+                        let mut st = state.lock().unwrap();
+                        st.app_router.route(&probe)
+                    };
+                    // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
+                    let write_ok = app_out.responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())
+                        && writeln!(writer, "{}", json!({"type": "ack", "seq": probe.get("seq").and_then(Value::as_u64).unwrap_or(0)})).is_ok()
+                        && writer.flush().is_ok();
+                    if !write_ok {
+                        eprintln!("bridge: app_* 回包写入失败，继续处理后续消息");
+                    }
+                    // effect 当前只记录日志：采集端（WGC）尚未接入，真机前不得假装已执行。
+                    for effect in &app_out.effects {
+                        eprintln!("bridge: app effect (未接入采集端): {:?}", effect);
+                    }
+                    continue;
+                }
+            }
+        }
+
         let message: Message = match serde_json::from_str(line.trim()) {
             Ok(m) => m,
             Err(e) => {

@@ -5,7 +5,7 @@
 //! 本模块只做与 Win32 无关的部分：清单解析、幂等状态机、主窗口选择、失败分类。
 //! CreateProcess / EnumWindows / IShellLink 留 `#[cfg(windows)]` 薄壳。
 
-use kvm_mapping::{Rect, WindowId, WindowInfo};
+use kvm_mapping::{WindowId, WindowInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -165,6 +165,7 @@ pub fn pick_main_window(candidates: &[WindowInfo], pid: u32) -> Option<WindowId>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kvm_mapping::Rect;
 
     fn win(id: u64, pid: u32, w: u32, h: u32) -> WindowInfo {
         WindowInfo {

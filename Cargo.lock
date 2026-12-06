@@ -1921,12 +1921,14 @@ dependencies = [
  "kvm-mapping",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
 name = "kvm-bridge"
 version = "0.1.0"
 dependencies = [
+ "kvm-appstream",
  "kvm-handoff",
  "serde",
  "serde_json",

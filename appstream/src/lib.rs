@@ -8,6 +8,7 @@
 
 pub mod arbiter;
 pub mod boundary;
+pub mod capture;
 pub mod capture_policy;
 pub mod filter;
 pub mod launcher;
@@ -18,11 +19,16 @@ pub mod publish;
 pub mod session;
 pub mod transport;
 pub mod window_tree;
+#[cfg(all(windows, feature = "wgc-real"))]
+pub mod wgc_native;
 
 pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
 pub use boundary::{BoundaryEffect, BoundaryEvent, BoundaryMachine, BoundaryState};
 pub use permission::{
     IntegrityLevel, PermissionDecision, UiHint, WindowPermission, evaluate_attach, is_blocked,
+};
+pub use capture::{
+    CaptureConfig, CaptureError, CaptureSession, CaptureState,
 };
 pub use capture_policy::{
     DpiAwareness, FullscreenDecision, appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap,
@@ -35,6 +41,7 @@ pub use launcher::{
 };
 pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
 pub use protocol::AppMessage;
+pub use session::{ProtocolEffect, ProtocolSession};
 pub use publish::{publish, replace, to_json, unpublish};
 pub use transport::{FrameHeader, FrameStream, decode_header, encode_header};
 pub use window_tree::{
