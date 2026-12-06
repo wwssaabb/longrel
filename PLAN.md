@@ -523,10 +523,17 @@ fn letterbox_click_returns_none() {
 - 依赖：C10、C16 完成
 - 详见：`docs/C14-mapping-audit.md`（完整证据链与逐项对照）
 
-### 任务 C15：应用 patch 并做真实多屏冒烟
+### 任务 C15：应用 patch 并做真实多屏冒烟（🟡 第一步完成，第二步待人工）
 - 文件路径：`vendor/rustdesk/`、`docs/baseline.md`
 - 要做的：`git -C vendor/rustdesk apply patches/mapping_integration.patch`，重新编译，按 A8 复测，写入「阶段 C 多屏」小节
 - 验证：编译退出码 0；`docs/baseline.md` 含「阶段 C 多屏」；真实两屏下鼠标跨屏无跳变、延迟 ≤ 30ms
+- **进度（2026-12-06）**：
+  - ✅ 第一步完成：patch 已应用；安装 Flutter 3.24.5 + 自定义 Windows 引擎 + frb 桥接生成，
+    `python build.py --flutter --skip-portable-pack` 编译成功（CARGO 0 / Flutter build 0），
+    `app.so` 中检出 `_kvmPointOnMonitor` / `_kvmDisplays`，确认 Dart patch 进入 AOT 产物。
+  - ⏳ 第二步待人工冒烟：用该产物替换宿主机 RustDesk 客户端，真实双屏跨屏点击 + 延迟 ≤ 30ms。
+    **agent 侧无法代做**（C17-04/10 已证：系统层拦截向 VMware/远程窗口注入，必须用户手动操作）。
+  - 详见 `.workbuddy/memory/2026-12-06.md` C15 路径 A 小节。
 
 ### 任务 C16：物理像素 → SendInput 归一化（CH-05 新增，全程 TDD）
 - 文件路径：`mapping/src/lib.rs`
@@ -588,7 +595,7 @@ pub fn to_sendinput(bounds: Rect, px: i32, py: i32) -> Normalized {
 - 依据：SendInput 在 `MOUSEEVENTF_ABSOLUTE` 下要求 dx/dy 为 0–65535 归一化值；
   直接传像素会被 Windows 当成相对位移，光标几乎不动 → 多屏 KVM 最典型的"鼠标漂移"症状。
 
-### 任务 C17：平台权限与 DPI 感知基线（CH-12 新增）
+### 任务 C17：平台权限与 DPI 感知基线（CH-12 新增）✅ 已完成（2026-12-06）
 - 文件路径：`docs/platform-notes.md`（新建）
 - 要做的：逐项实测并记录
 ```markdown
@@ -615,6 +622,10 @@ pub fn to_sendinput(bounds: Rect, px: i32, py: i32) -> Normalized {
 - Win10 与 Win11 虚拟桌面行为差异
 ```
 - 验证：`test -s docs/platform-notes.md && grep -c '^## ' docs/platform-notes.md` 输出 ≥5
+  ✅ 已验证：核查表 11 项全处理（9 项真机实测 + 2 项判定场景外），C15 前置=已满足。
+  关键结论：混合 DPI（100%/150%）下 `GetDpiForWindow` 与显示器一致、V1/V2 无偏移（无需改 V2）、
+  普通权限 RustDesk 仍可注入管理员窗口、边界取整 1px、竖屏语义一致、多桌面输入归属正确。
+  已知限制：安全桌面（Ctrl+Alt+Del/锁屏）无法注入。详见 `docs/c17-field-checklist.md`。
 - 优先级：🟠 P1。**必须在 C15 真实多屏冒烟前完成**，否则权限类问题会伪装成映射 bug
 
 ---
