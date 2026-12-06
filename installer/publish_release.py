@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -120,21 +121,28 @@ def api_request(method: str, url: str, token: str, payload=None, binary: bytes |
     }
     data = binary if binary is not None else (json.dumps(payload).encode() if payload is not None else None)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return resp.status, json.loads(body) if body else {}
-    except urllib.error.HTTPError as e:
-        if e.code == 404 and allow_404:
-            return 404, {}
-        body = e.read().decode("utf-8", errors="replace")
-        raise SystemExit(f"GitHub API 失败 {method} {url}: HTTP {e.code}\n{body[:500]}")
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise SystemExit(
-            f"网络错误 {method} {url}: {e}\n"
-            "  若是上传大文件超时，可设 LONGREL_UPLOAD_TIMEOUT 增大超时（秒）后重跑；\n"
-            "  脚本幂等：复用已有 release，同名资产先删再传，不会重复创建 release。"
-        )
+    retry_delays = [0, 2, 5, 10]
+    last_err = None
+    for attempt, delay in enumerate(retry_delays):
+        if delay:
+            print(f"  网络重试 {attempt}/{len(retry_delays) - 1}：{delay}s 后重试 {method} {url.rsplit('/', 1)[-1]}", flush=True)
+            time.sleep(delay)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                return resp.status, json.loads(body) if body else {}
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and allow_404:
+                return 404, {}
+            body = e.read().decode("utf-8", errors="replace")
+            raise SystemExit(f"GitHub API 失败 {method} {url}: HTTP {e.code}\n{body[:500]}")
+        except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as e:
+            last_err = e
+    raise SystemExit(
+        f"网络错误（已重试 {len(retry_delays) - 1} 次）{method} {url}: {last_err}\n"
+        "  国内网络访问 GitHub 偶发 SSL 握手失败，建议：换网络/开代理，或稍后重试。\n"
+        "  大文件超时可设 LONGREL_UPLOAD_TIMEOUT 增大（秒）；脚本幂等，不会重复创建 release。"
+    )
 
 
 def ensure_release(repo: str, tag: str, version: str, token: str) -> dict:
