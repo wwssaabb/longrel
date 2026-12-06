@@ -9,8 +9,10 @@
 pub mod arbiter;
 pub mod capture_policy;
 pub mod filter;
+pub mod launcher;
 pub mod panel;
 pub mod protocol;
+pub mod publish;
 pub mod transport;
 
 pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
@@ -19,8 +21,13 @@ pub use capture_policy::{
     fullscreen_decision, minimize_action,
 };
 pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
+pub use launcher::{
+    KvmApp, LaunchFailure, LaunchOutcome, LaunchTracker, ManifestError, classify_create_error,
+    parse_kvmapp, pick_main_window,
+};
 pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
 pub use protocol::AppMessage;
+pub use publish::{publish, replace, to_json, unpublish};
 pub use transport::{FrameHeader, FrameStream, decode_header, encode_header};
 pub use kvm_mapping::{AppInput, FrameMeta, WindowId, WindowInfo, window_to_host};
 

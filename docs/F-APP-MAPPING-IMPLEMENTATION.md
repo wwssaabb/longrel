@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层、F17 Launch 纯逻辑、F18 白名单管理完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -70,6 +70,28 @@
 ### 验证
 - `cargo test -p kvm-mapping -p kvm-appstream -p kvm-handoff --offline` → 80 项全绿（appstream 36 / handoff 15 / mapping 17 / bridge 12）。
 - 未跑 bridge 集成测试：D10 会话仍在写 bridge，避免干扰。
+
+## 第三批（2026-12-07 02:30，appstream 36→49 测试）
+
+约束延续：D10 会话仍活跃（bridge/src/lib.rs 02:32 仍在写）。不碰 bridge/handoff/Cargo.lock。
+
+### F17 · V3 快捷方式启动纯逻辑（✅）
+- `appstream/src/launcher.rs`：
+  - `KvmApp` 清单解析 + 校验（绝对路径/UNC、路径穿越、window_match、空字段），失败返回明确 `ManifestError`。
+  - `LaunchTracker` 幂等缓存：`HashMap<seq, LaunchOutcome>`，first-write-wins，重发 seq 直接回缓存、**不再 CreateProcess**（设计 §2.4.1）；失败结果也缓存。
+  - `classify_create_error`（740 → elevation_required）、`pick_main_window`（同 PID 取面积最大可见窗口，对应 GetMainWindow）、5s 超时常量。
+- 未做：CreateProcess / EnumWindows 轮询 / IShellLink 桌面快捷方式（`#[cfg(windows)]` 薄壳待接入）。
+
+### F18 · 发布白名单管理（✅ 纯逻辑）
+- `appstream/src/publish.rs`：publish/unpublish（幂等、路径大小写/斜杠归一）、replace（批量去重）、to_json（稳定排序便于 diff）。对接已完成的 `filter::PublishedWhitelist`。
+- 空列表退化为 V1 全量（不破坏第一版）。
+
+### F15 · 验收清单骨架（✅）
+- `docs/F-ACCEPTANCE-CHECKLIST.md`：G1–G5 + V1/V2/V3 启动 + R-APP-1/2/3 + 边界项，逐条列判定标准与前置条件。
+- **只列断言点，不填假数据、不以单测冒充真机**；全部真机项未勾选，写明不勾选理由。
+
+### 验证
+- appstream 36→49 测试全过；全套 `cargo test -p kvm-mapping -p kvm-appstream -p kvm-handoff --offline` **93 项全绿**。
 
 ## 下一步（剩余硬骨头）
 1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。
