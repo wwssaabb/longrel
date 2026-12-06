@@ -124,34 +124,40 @@ GPL 合规自检、Tauri 命令与前端界面、发布资产下载。依赖 G7�
 
 ## 5. 验证
 
-- launcher **119 项测试全过**（G7 的 105 + G8 新增 14）：
+- launcher **127 项测试全过**（G7 的 105 + G8 的 14 + 组件下载新增 8）：
   - 计划：版本升级/跳过/拒绝降级、RustDesk 锁定与 C15 门、Deskflow 缺哈希 blocker；
   - 文件：哈希篡改拒绝、原子替换保留 `.old`、失败还原；
   - 配置：备份/回滚保留 IP 与热键、`migrate_config` 保留全部用户字段；
   - 冲突：官方版识别、大小写路径归一化；
-  - 合规：缺文件/缺源码声明/占位符 commit 与 sha256 均被拒绝。
+  - 合规：缺文件/缺源码声明/占位符 commit 与 sha256 均被拒绝；
+  - 下载：下载计划跳过已缓存、资产名防路径穿越、哈希不符拒绝落盘、原子写入。
 - 自研 crate（handoff/bridge/mapping）全过。
 - `cargo check --lib` 与 `cargo check --bins` 均通过。
 - 构建目录隔离到 `target/g8-test`、`target/g8-full` 并对 launcher 禁用增量编译，
   规避此前并行构建 `tauri-codegen-assets` / incremental 目录拒绝访问的问题。
+- **v0.1.1 发布资产匿名可访问性实测（2026-12-07，仓库转公开后）**：
+  仓库页、release 页、6 个资产直链全部 HTTP 200；匿名下载 `deskflow-core.exe`
+  （5,588,992 B，sha256 `a202b3dcb820f6e4…`）与 `kvm-bridge.exe`
+  （596,480 B，sha256 `0717ec19cbb24bba…`）均与 `component-manifest.json` 记录的哈希逐字节一致。
+  G8 下载命令的 URL 推导与哈希校验前提成立。
 
 ## 6. 已知边界（如实标注）
 
 - **未做真机协同更新**：没有把新资产上传到 staging 目录、也没有真实 MSI 升级包，
   `kvm_component_apply` 的端到端（停→替换→重启→回滚）只在单测层验证文件操作，
   进程编排部分靠 `cargo check` 与既有 G3/G6 测试覆盖，需真机执行确认。
-- **发布流程脚本已就绪但未实际上传**：`installer/publish_release.py` 可做
-  `--manifest-only` / dry-run / `--upload`，`--upload` 需要 `GITHUB_TOKEN`（本机无凭证、
-  远端无 release/tag，本次未执行上传）。运行时尚无自动拉取 manifest 逻辑，
-  第一版需人工把 `component-manifest.json` 放到 `%APPDATA%\Longrel\`、资产放到 `updates\` 暂存目录。
-- **精确 commit 待填**：README/manifest 里 RustDesk 与 Deskflow 的 commit 是占位符，
-  发版前必须按 CHECKLIST 补齐，否则合规自检会拒绝。
+- **v0.1.1 已实际发布（2026-12-07）**：`installer/publish_release.py --upload` 在有 token 环境跑通，
+  release `v0.1.1` 含 6 个资产（manifest、MSI、sig、latest.json、deskflow-core.exe、kvm-bridge.exe）。
+  仓库已转公开，匿名可访问（见 §5）。**仍未做**：客户端自动拉取 `component-manifest.json`
+  的逻辑——第一版需人工把它放到 `%APPDATA%\Longrel\`，再点「下载组件资产」拉组件到 `updates\`。
+- **精确 commit 已填入**：RustDesk `95cca3f…`（tag 1.5.3）、Deskflow `554230c8…`
+  （v1.27.0 之后的真实 master commit），README / manifest 模板 / CHECKLIST 均已填实。
 - **组件资产下载已实现（2026-12-07 补）**：`component_download.rs` 纯逻辑负责下载计划、
   文件名校验（拒绝路径穿越）、字节哈希与原子落盘；`kvm_component_download` Tauri 命令用
   reqwest 0.12（native-tls / Windows Schannel，与 tauri 自带的 0.13 共存）从
   `https://github.com/wwssaabb/longrel/releases/download/v<release>/` 拉取 `<asset>`，
   SHA-256 校验通过才落 `%APPDATA%\Longrel\updates\`，哈希不符/HTTP 非 2xx/网络失败一律 fail-closed。
-  前端「下载组件资产」按钮触发，下载后再点「协同更新」。真机端到端下载仍需验证；
-  v0.1.1 的 Release 已含 deskflow-core.exe / kvm-bridge.exe，可作为下载源。
+  前端「下载组件资产」按钮触发，下载后再点「协同更新」。线上资产的匿名下载与哈希校验已实测通过（§5）；
+  **Tauri 命令在真机上的端到端调用仍待验证**。
 - **启动器自身更新仍归 G7**：G8 不会热替换正在运行的 `kvm-launcher.exe`。
 - G4 的 MSI 管理员安装、G7 的真机更新安装仍未执行，保持原状。
