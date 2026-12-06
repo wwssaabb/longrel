@@ -9,7 +9,7 @@ pub const DEFAULT_SEAT_LIMIT: usize = 3;
 
 pub mod seat_table;
 
-pub use seat_table::{new_device_id, SeatTable};
+pub use seat_table::{new_device_id, SeatSnapshot, SeatTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {

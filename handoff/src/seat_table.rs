@@ -31,6 +31,15 @@ struct Entry {
     connected: bool,
 }
 
+/// 座位表的可序列化快照（供 G2 配置持久化）。不含本机 seat 0。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatSnapshot {
+    pub seat: Seat,
+    pub device_id: String,
+    pub name: String,
+    pub connected: bool,
+}
+
 pub struct SeatTable {
     /// 下标即 seat；0 是本机的固定占位。
     entries: Vec<Option<Entry>>,
@@ -118,6 +127,41 @@ impl SeatTable {
             .and_then(|e| e.as_mut())
         {
             entry.connected = false;
+        }
+    }
+
+    /// 导出被控座位快照（跳过本机与空位），供配置层序列化。
+    pub fn export(&self) -> Vec<SeatSnapshot> {
+        self.entries
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(seat, slot)| {
+                slot.as_ref().map(|e| SeatSnapshot {
+                    seat: seat as Seat,
+                    device_id: e.device_id.clone(),
+                    name: e.name.clone(),
+                    connected: e.connected,
+                })
+            })
+            .collect()
+    }
+
+    /// 从快照恢复座位绑定。非法 seat（0 或越界）与重复 seat 被忽略。
+    pub fn restore(&mut self, snapshot: &[SeatSnapshot]) {
+        for i in 1..self.entries.len() {
+            self.entries[i] = None;
+        }
+        for item in snapshot {
+            let seat = usize::from(item.seat);
+            if seat == 0 || seat >= self.limit || self.entries[seat].is_some() {
+                continue;
+            }
+            self.entries[seat] = Some(Entry {
+                device_id: item.device_id.clone(),
+                name: item.name.clone(),
+                connected: item.connected,
+            });
         }
     }
 }

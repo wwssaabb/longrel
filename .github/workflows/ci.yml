@@ -8,5 +8,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: 测试自研 crate
         run: cargo test -p kvm-mapping -p kvm-handoff -p kvm-bridge
-      - name: 构建启动器（G1）
-        run: cargo build -p kvm-launcher
+      - name: 启动器测试与构建（G1/G2）
+        working-directory: launcher/src-tauri
+        run: |
+          cargo test -p kvm-launcher
+          cargo build -p kvm-launcher

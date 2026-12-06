@@ -1706,10 +1706,12 @@ version = "0.1.0"
 name = "kvm-launcher"
 version = "0.1.0"
 dependencies = [
+ "kvm-handoff",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

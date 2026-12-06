@@ -98,3 +98,37 @@ fn limit_is_configurable_and_clamped() {
     let table = SeatTable::with_limit(1);
     assert_eq!(table.limit(), 2);
 }
+
+#[test]
+fn export_restore_round_trip_preserves_offline_seats() {
+    use kvm_handoff::SeatSnapshot;
+    let mut table = SeatTable::with_limit(3);
+    table.register("guid-a", "客厅主机");
+    table.register("guid-b", "书房笔记本");
+    table.disconnect(1);
+    let snapshot = table.export();
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!(snapshot[0].seat, 1);
+    assert!(!snapshot[0].connected);
+
+    let mut restored = SeatTable::with_limit(3);
+    restored.restore(&snapshot);
+    assert_eq!(restored.seat_of("guid-a"), Some(Seat::from(1)));
+    assert_eq!(restored.device_at(1), Some(("客厅主机", false)));
+    assert_eq!(restored.device_at(2), Some(("书房笔记本", true)));
+    assert_eq!(restored.connected_count(), 1);
+}
+
+#[test]
+fn restore_enforces_limit_and_ignores_seat_zero() {
+    use kvm_handoff::SeatSnapshot;
+    let mut table = SeatTable::with_limit(2);
+    table.restore(&[
+        SeatSnapshot { seat: 0, device_id: "fake".into(), name: "伪本机".into(), connected: true },
+        SeatSnapshot { seat: 1, device_id: "a".into(), name: "A".into(), connected: true },
+        SeatSnapshot { seat: 5, device_id: "b".into(), name: "B".into(), connected: true },
+    ]);
+    assert_eq!(table.device_at(0), Some(("本机", true)));
+    assert_eq!(table.seat_of("a"), Some(Seat::from(1)));
+    assert_eq!(table.seat_of("b"), None);
+}

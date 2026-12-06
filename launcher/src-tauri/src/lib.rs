@@ -4,6 +4,9 @@
 use std::path::PathBuf;
 use serde::Serialize;
 
+pub mod config;
+pub mod crypto;
+
 /// 启动器元数据，前端「关于」与诊断包使用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppMeta {

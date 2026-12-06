@@ -966,8 +966,8 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 | 任务 | 内容 | 估算 |
 |---|---|---|
-| G1 | 启动器骨架（Tauri 2.x + WebView2 bootstrapper + 主窗口）🟡 进行中 | 4–6h |
-| G2 | 配置向导与持久化（DPAPI 加密） | 2–3h |
+| G1 | 启动器骨架（Tauri 2.x + WebView2 bootstrapper + 主窗口）✅ 已完成（2026-12-06） | 4–6h |
+| G2 | 配置向导与持久化（DPAPI 加密）✅ 已完成（2026-12-06，含座位表接线） | 2–3h |
 | G3 | 进程编排（自动写配置 + 放行防火墙 + 起三个进程） | 4–6h |
 | G4 | 安装包制作（WiX/NSIS + 静默安装） | 3–5h |
 | G5 | 应用映射整合（依赖 F16） | 2–3h |
