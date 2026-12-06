@@ -1,6 +1,7 @@
 use kvm_bridge::seats::{load_seats, parse_argv};
 use std::net::TcpListener;
 use std::path::Path;
+use std::sync::Arc;
 
 /// 生产桥接进程用真实 SendInput 释放残留修饰键；非 Windows 无对应 API，
 /// 退化为 Noop（该平台不在本项目交付范围）。
@@ -11,6 +12,21 @@ fn production_injector() -> kvm_bridge::Win32Injector {
 #[cfg(not(windows))]
 fn production_injector() -> kvm_bridge::NoopInjector {
     kvm_bridge::NoopInjector
+}
+
+/// 阶段 F：生产侧窗口清单 provider。
+/// 仅 stable + `--features app-windows` 构建时注入 Win32 真枚举；
+/// 默认（含 1.84 纯逻辑构建、非 Windows）返回 None，app_list 报
+/// `no_window_provider`（fail-closed，不伪造空清单冒充成功）。
+#[cfg(all(windows, feature = "app-windows"))]
+fn production_window_provider() -> Option<Arc<dyn kvm_bridge::app_router::WindowListProvider>> {
+    println!("bridge: 应用映射窗口枚举已启用（Win32 EnumWindows）");
+    Some(kvm_bridge::native_provider::production_window_provider())
+}
+
+#[cfg(not(all(windows, feature = "app-windows")))]
+fn production_window_provider() -> Option<Arc<dyn kvm_bridge::app_router::WindowListProvider>> {
+    None
 }
 
 fn main() -> std::io::Result<()> {
@@ -39,8 +55,24 @@ fn main() -> std::io::Result<()> {
                 bootstrap.seat_limit,
                 bootstrap.seats.len()
             );
-            kvm_bridge::serve_with_seats_and_injector(listener, &bootstrap, production_injector())
+            let provider = production_window_provider();
+            match provider {
+                Some(p) => kvm_bridge::serve_with_seats_and_app_provider(
+                    listener,
+                    &bootstrap,
+                    production_injector(),
+                    p,
+                ),
+                None => kvm_bridge::serve_with_seats_and_injector(
+                    listener,
+                    &bootstrap,
+                    production_injector(),
+                ),
+            }
         }
-        None => kvm_bridge::serve_with_injector(listener, production_injector()),
+        None => match production_window_provider() {
+            Some(p) => kvm_bridge::serve_with_app_provider(listener, production_injector(), p),
+            None => kvm_bridge::serve_with_injector(listener, production_injector()),
+        },
     }
 }

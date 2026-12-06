@@ -2,7 +2,10 @@
 # G4 构建脚本：收集组件产物 → 生成 WiX 清单 → 编译 Longrel.msi
 # 前置：
 #   1) launcher 已构建：cd launcher/src-tauri && cargo build -p kvm-launcher
-#   2) bridge 已构建：cd bridge && cargo build --release（或 debug，见 generate_wxs.py）
+#   2) bridge 已构建：cd bridge && cargo +stable build --release --features app-windows
+#      （app-windows 透传 kvm-appstream/wgc-real，注入 Win32 真窗口枚举；
+#        该 feature 需 stable 1.85+。不带此 feature 构建则应用映射刷新会回 no_window_provider。
+#        见 generate_wxs.py 选 debug/release）
 #   3) deskflow 已编译到 vendor/deskflow/build/bin
 #   4) WiX 工具已下载到 build-deps/wix/tools（见 docs/G4-INSTALLER-IMPLEMENTATION.md）
 set -euo pipefail

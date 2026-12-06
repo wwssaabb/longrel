@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层 + launcher 接线与可点开面板窗口、F17 Launch 纯逻辑、F18 白名单管理、F10 窗口树合成、F11 边界状态机、F13 权限判定（含设计纠偏）、协议-状态映射表 + F15 验收脚本骨架、F3 bridge 路由接入 + 真窗口枚举 + app_list 返回真实清单、WGC WinRT interop 接通（windows 0.101 升级）、FrameArrived 回调 + staging 纹理读取、**bridge 生产进程注入 Win32 真枚举 provider（app-windows feature，本机 GUI 会话实测枚举 11 个真实窗口）**完成；F12 决策纠偏完成。帧编码/渲染/托盘 UI/真机抓帧验收待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -167,12 +167,22 @@
 - `launcher/src-tauri/src/main.rs`：新增 6 个命令 —— `app_panel_open`（创建/聚焦独立面板窗口）、`app_panel_view`（纯读）、`app_panel_select_peer`（切对端先清清单防串台）、`app_panel_refresh`（真实 TCP 拉清单）、`app_panel_mount` / `app_panel_unmount`（有真实清单才发协议，失败如实报错）；面板独立 Mutex，不与看门狗/更新共享锁。
 - `ui-product/index.html`：KVM 连接区新增「应用映射」次按钮（位置对应 `ui/STATES.md` §1.3 已连接态）。
 - `ui-product/app-panel.html`（新文件）：独立面板页，文案严格照 `ui/STATES.md` §2 —— 对端选择器（编号·名字·地址·状态）、`{name}上的窗口` + 数量、刷新、常驻说明、挂载在别台提示、空态/离线条、挂载/✓ 已挂载按钮、取消挂载确认框（读 `no_unmount_confirm`）、页脚。所有用户输入经 HTML 转义。
-- **诚实边界**：面板"可点开"= 入口与数据链路已接通；跨机 appstream 数据通道（F5/F7）未实现，`bridge` 生产进程未注入 `WindowListProvider`，因此真机点「刷新」大概率回 `no_window_provider` 或连接失败——UI 会明确显示错误，不冒充功能可用。WGC 抓帧 / 输入注入 / 编码渲染仍未接线。
+- **诚实边界**：面板"可点开"= 入口与数据链路已接通；跨机 appstream 数据通道（F5/F7）未实现，控制面板直连对端 38117 在多数网络下不可达。本机 GUI 会话点「刷新」已能拿到真实窗口（见下节生产注入）；跨机仍会连接失败，UI 明确显示错误，不冒充功能可用。WGC 抓帧 / 输入注入 / 编码渲染仍未接线。
 - 验证：launcher 129 项（lib 29 + 集成 100）全绿；默认四 crate 191 项全绿；`cargo check --bins` 通过。
+
+### bridge 生产进程注入 Win32 真枚举 provider（✅ 本机 GUI 会话实测通过）
+- **动机**：上一批 launcher 接线后，生产 `kvm-bridge.exe` 仍只调 `serve_with_injector` / `serve_with_seats_and_injector`，从未注入 provider，所以点「刷新」必然回 `no_window_provider`。本批补上生产注入。
+- `bridge/src/window_provider.rs`（4 项单测，纯逻辑，1.84 可编译）：`FilteringWindowProvider` 把「枚举闭包 → `build_window_list` 四级过滤 + 白名单」封装成 `WindowListProvider`。每次 `list_windows()` 重新枚举（刷新有意义），空清单是真实结果（区别于 `no_window_provider` 失败）。
+- `bridge/src/lib.rs`：新增 `serve_with_seats_and_app_provider`（座位表 + provider 组合入口），TCP 端到端测试验证组合下 `app_list` 回真实清单、`switch_to` 受座位表约束（G7 零回归）。
+- `bridge/Cargo.toml`：新增 `app-windows` feature 透传 `kvm-appstream/wgc-real`。**默认关闭**，bridge 保持 1.84 纯逻辑编译；MSI 构建用 stable + `--features app-windows`。
+- `bridge/src/native_provider.rs`（`app-windows` feature）：`production_window_provider()` 注入 `enumerate_top_level_windows`，复用 `FilteringWindowProvider`；白名单 V1 空白（全量，系统进程过滤仍生效）。
+- `bridge/src/main.rs`：有/无座位表两条启动路径都在 `#[cfg(all(windows, feature="app-windows"))]` 下注入真 provider；其余情况返回 `None`（fail-closed）。
+- **本机实测**：stable + `--features app-windows` 构建的 bridge，用 TCP 客户端发真实 `app_list`，在本机 GUI 会话枚举出 11 个真实窗口（WorkBuddy / Chrome / 设置等），`app_ack` + `app_windows` 回包正常。这是本批唯一一次真机 GUI 验证；跨机通道（F5/F7）未实现，真机跨端刷新仍未验收。
+- 验证：默认 1.84 bridge 40 项（+5）/ 四 crate 196 项全绿；stable wgc-real appstream 116 项 / bridge 41 项全绿。
 
 ## 下一步（剩余硬骨头）
 1. ~~bridge 路由接入~~ ✅ 已完成（见上）。D10 会话已收尾，D59 根因修复 + D10 端到端真机通过（`2acc8f8`）。
-2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。下一步：给 `kvm-bridge.exe` 注入 `WindowListProvider`，让刷新能拿到真窗口。
+2. ~~launcher 接线 + 可点开入口~~ ✅ 已完成（见上）。~~给 `kvm-bridge.exe` 注入 `WindowListProvider`~~ ✅ 已完成（见上，本机 GUI 会话实测枚举真实窗口）。下一步：F5/F7 跨机数据通道，让控制面板能拿到对端窗口。
 3. ~~F4 两个 interop 缺口~~ ✅ 已接通（windows 0.101 升级）。~~FrameArrived + 纹理读取~~ ✅ 已接通（见上）。~~F3 真枚举 + app_list 清单~~ ✅ 已端到端验证。下一步：F5/F7 编码 + 渲染，真抓帧需 GUI 会话验收。
 4. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
 5. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。

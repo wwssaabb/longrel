@@ -118,6 +118,55 @@ fn app_message_does_not_advance_kvm_seq_watermark() {
 }
 
 #[test]
+fn seats_and_app_provider_compose_without_kvm_regression() {
+    // 生产路径组合：座位表 + 窗口 provider 必须同时生效。
+    // app_list 返回真实清单；switch_to 仍受座位表约束（G7 零回归）。
+    use kvm_appstream::{Rect, WindowId, WindowInfo};
+    use kvm_bridge::app_router::FnWindowListProvider;
+    use kvm_bridge::seats::{SeatBootstrap, SeatRow};
+    use kvm_bridge::serve_with_seats_and_app_provider;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bootstrap = SeatBootstrap {
+        seat_limit: 2,
+        seats: vec![SeatRow {
+            seat: 1,
+            device_id: "dev-b".into(),
+            name: "B".into(),
+            connected: true,
+        }],
+    };
+    let provider = FnWindowListProvider(|| {
+        vec![WindowInfo {
+            id: WindowId(77), title: "真实窗口".into(), pid: 9,
+            rect: Rect { x: 0, y: 0, w: 640, h: 480 }, dpi: 96,
+        }]
+    });
+    thread::spawn(move || {
+        let _ = serve_with_seats_and_app_provider(
+            listener,
+            &bootstrap,
+            kvm_bridge::NoopInjector,
+            std::sync::Arc::new(provider),
+        );
+    });
+
+    let out = send_and_read(addr, r#"{"type":"app_list","seq":11}"#);
+    assert!(
+        out.iter().any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 77),
+        "座位表 + provider 组合下 app_list 应回真实清单，实际: {:?}", out
+    );
+
+    // KVM 零回归：switch_to 到已绑定座位应产生 state（座位表生效）。
+    let out2 = send_and_read(addr, r#"{"type":"switch_to","seat":1,"seq":12}"#);
+    assert!(
+        out2.iter().any(|v| v["type"] == "state"),
+        "组合入口下 switch_to 应正常产生 state，实际: {:?}", out2
+    );
+}
+
+#[test]
 fn malformed_app_message_does_not_break_connection() {
     let addr = start_server();
     let out = send_and_read(addr, r#"{"type":"app_attach"}"#);

@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 pub mod app_router;
 pub mod injector;
 pub mod seats;
+pub mod window_provider;
+#[cfg(all(windows, feature = "app-windows"))]
+pub mod native_provider;
 
 pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
 #[cfg(windows)]
@@ -90,6 +93,23 @@ pub fn serve_with_seats_and_injector<I: KeyInjector + 'static>(
     let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
     table.restore(&snapshots);
     serve_inner(listener, Some(table), Arc::new(injector), None)
+}
+
+/// 阶段 F 生产入口：座位表 + 窗口清单提供者同时注入。
+///
+/// A 机采集端启动桥接时走这条：座位表约束 `switch_to`，`app_list` 返回真枚举清单。
+/// KVM 消息仍走主 seq 水位，app_* 走独立水位（G1 零回归）。
+pub fn serve_with_seats_and_app_provider<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    bootstrap: &SeatBootstrap,
+    injector: I,
+    provider: Arc<dyn app_router::WindowListProvider>,
+) -> std::io::Result<()> {
+    let limit = bootstrap.seat_limit.max(2);
+    let mut table = SeatTable::with_limit(limit);
+    let snapshots: Vec<_> = bootstrap.seats.iter().cloned().map(Into::into).collect();
+    table.restore(&snapshots);
+    serve_inner(listener, Some(table), Arc::new(injector), Some(provider))
 }
 
 fn serve_inner(

@@ -9,5 +9,11 @@ kvm-appstream = { path = "../appstream" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[features]
+default = []
+# 生产侧 Win32 真窗口枚举：透传 appstream 的 wgc-real（windows 0.101，需 stable 1.85+）。
+# 默认关闭，bridge 保持 1.84 纯逻辑编译；打 MSI 时显式启用 --features app-windows。
+app-windows = ["kvm-appstream/wgc-real"]
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation"] }
