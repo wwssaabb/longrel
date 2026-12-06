@@ -118,13 +118,27 @@ GPL 合规自检、Tauri 命令与前端界面、发布资产下载。依赖 G7�
 
 ## 4. 前端（`ui-product/index.html`）
 
-软件更新区下新增「组件版本与协同更新」：检查组件更新 / 协同更新 / 回滚配置 / 合规自检
-四个按钮，外加「已重跑 C15 直连验证」勾选框（对应 `c15_verified` 参数）。
+软件更新区下新增「组件版本与协同更新」：刷新清单 / 检查组件更新 / 下载组件资产 /
+协同更新 / 回滚配置 / 合规自检六个按钮，外加「已重跑 C15 直连验证」勾选框（对应 `c15_verified` 参数）。
 协同更新与回滚均有二次确认；失败提示明确「已回滚」。
+
+### 清单自动拉取（2026-12-07 补）
+
+原来 `component-manifest.json` 需人工放到 `%APPDATA%\Longrel\`。现在改为自动获取：
+
+- **启动自动拉取**：`main.rs` 的 `.setup()` 里用 `tauri::async_runtime::spawn` 后台拉一次
+  `https://github.com/wwssaabb/longrel/releases/latest/download/component-manifest.json`，
+  成功原子写本地清单，失败只写日志（Warn）不阻塞启动。
+- **手动刷新**：前端「刷新清单」按钮调用 `kvm_component_fetch_manifest(force=true)`，
+  允许同版本强制覆盖；网络抖动重试 4 次（0/2/5/10s），与组件下载/发布脚本一致。
+- **纯逻辑 `manifest_fetch.rs`**（不依赖 Tauri）：`validate_manifest_bytes` 做解析 + 结构 +
+  GPL 占位符 fail-closed；`should_replace` 防降级（线上版本低于本地时拒绝，force 也不绕过）；
+  `save_manifest_atomic` 用临时文件 + 回读校验 + rename 原子落盘。13 项单测覆盖。
+- 拉取到的清单仍受 `kvm_component_plan` 的合规自检约束（GPL 声明/源码信息不全则拒绝更新）。
 
 ## 5. 验证
 
-- launcher **127 项测试全过**（G7 的 105 + G8 的 14 + 组件下载新增 8）：
+- launcher **140 项测试全过**（G7 的 105 + G8 的 14 + 组件下载 8 + 清单自动拉取 13）：
   - 计划：版本升级/跳过/拒绝降级、RustDesk 锁定与 C15 门、Deskflow 缺哈希 blocker；
   - 文件：哈希篡改拒绝、原子替换保留 `.old`、失败还原；
   - 配置：备份/回滚保留 IP 与热键、`migrate_config` 保留全部用户字段；
@@ -148,8 +162,9 @@ GPL 合规自检、Tauri 命令与前端界面、发布资产下载。依赖 G7�
   进程编排部分靠 `cargo check` 与既有 G3/G6 测试覆盖，需真机执行确认。
 - **v0.1.1 已实际发布（2026-12-07）**：`installer/publish_release.py --upload` 在有 token 环境跑通，
   release `v0.1.1` 含 6 个资产（manifest、MSI、sig、latest.json、deskflow-core.exe、kvm-bridge.exe）。
-  仓库已转公开，匿名可访问（见 §5）。**仍未做**：客户端自动拉取 `component-manifest.json`
-  的逻辑——第一版需人工把它放到 `%APPDATA%\Longrel\`，再点「下载组件资产」拉组件到 `updates\`。
+  仓库已转公开，匿名可访问（见 §5）。客户端已实现启动后台自动拉取 + 手动刷新清单（见 §4），
+  拉取后点「下载组件资产」把组件拉到 `updates\`。**仍未做真机验证**：Tauri 命令的
+  端到端调用（自动拉取 → 下载 → 协同更新）尚未在真机跑过。
 - **精确 commit 已填入**：RustDesk `95cca3f…`（tag 1.5.3）、Deskflow `554230c8…`
   （v1.27.0 之后的真实 master commit），README / manifest 模板 / CHECKLIST 均已填实。
 - **组件资产下载已实现（2026-12-07 补）**：`component_download.rs` 纯逻辑负责下载计划、

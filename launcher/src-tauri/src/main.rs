@@ -22,6 +22,9 @@ use kvm_launcher::orchestrator::{
     LaunchPlan,
 };
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
+use kvm_launcher::manifest_fetch::{
+    manifest_url, save_manifest_atomic, should_replace, validate_manifest_bytes,
+};
 use kvm_launcher::updater::verify_signature;
 use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
 use kvm_launcher::{
@@ -426,6 +429,114 @@ struct ComponentApplyResult {
     restarted: bool,
 }
 
+/// G8 扩展：自动拉取清单的结果回显。
+#[derive(Debug, Serialize)]
+struct ManifestFetchResult {
+    /// 是否实际写入了新清单。
+    updated: bool,
+    /// 线上/本地清单的 release 版本。
+    remote_release: String,
+    local_release: Option<String>,
+    /// 跳过或失败原因（无变化时说明为何不覆盖）。
+    reason: String,
+}
+
+/// G8 扩展：从 GitHub Releases 拉取 component-manifest.json，校验+防降级后原子落盘。
+/// 返回 Err 时不修改本地清单（fail-closed）。
+async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("longrel-updater")
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{}", e))?;
+
+    let url = manifest_url();
+    // 国内网络访问 GitHub 偶发 SSL 握手失败，重试 4 次（与组件下载/发布脚本一致）。
+    let mut last_err = String::new();
+    let mut text = None;
+    for attempt in 0..4 {
+        if attempt > 0 {
+            let delay = [0u64, 2, 5, 10][attempt];
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(body) => {
+                    text = Some(body);
+                    break;
+                }
+                Err(e) => last_err = format!("读取清单响应体失败：{}", e),
+            },
+            Ok(resp) => {
+                return Err(format!(
+                    "拉取清单 {} 返回 HTTP {}，拒绝更新",
+                    url,
+                    resp.status().as_u16()
+                ))
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    let text = text.ok_or_else(|| {
+        format!("拉取清单 {} 失败（已重试 3 次）：{}", url, last_err)
+    })?;
+
+    let remote = validate_manifest_bytes(&text)?;
+    let local = load_component_manifest();
+    let must_replace = should_replace(local.as_ref(), &remote, force)?;
+    let local_release = local.as_ref().map(|m| m.release.clone());
+
+    if must_replace {
+        save_manifest_atomic(&kvm_launcher::component_manifest_path(), &text)?;
+    }
+
+    Ok(ManifestFetchResult {
+        updated: must_replace,
+        remote_release: remote.release.clone(),
+        local_release,
+        reason: if must_replace {
+            "已更新本地清单".to_string()
+        } else {
+            "本地清单已是最新，未覆盖（手动刷新可传 force=true）".to_string()
+        },
+    })
+}
+
+/// G8 扩展：前端「刷新清单」按钮触发。force=true 允许同版本强制刷新。
+#[tauri::command(async)]
+async fn kvm_component_fetch_manifest(force: Option<bool>) -> Result<ManifestFetchResult, String> {
+    fetch_manifest_core(force.unwrap_or(false)).await
+}
+
+/// G8 扩展：启动时后台自动拉一次清单。失败只记日志，不阻塞启动。
+/// 必须在 Tauri runtime 初始化后调用（.setup 内），用 tauri::async_runtime::spawn。
+fn spawn_manifest_fetch(state: LauncherState) {
+    tauri::async_runtime::spawn(async move {
+        let result = fetch_manifest_core(false).await;
+        if let Ok(guard) = state.runtime.lock() {
+            match result {
+                Ok(r) => {
+                    let _ = guard.logger.log(
+                        Level::Info,
+                        "manifest-fetch",
+                        &format!(
+                            "自动拉取清单：updated={}, remote={}, 本地={:?}",
+                            r.updated, r.remote_release, r.local_release
+                        ),
+                    );
+                }
+                Err(e) => {
+                    let _ = guard.logger.log(
+                        Level::Warn,
+                        "manifest-fetch",
+                        &format!("自动拉取清单失败（不影响启动）：{}", e),
+                    );
+                }
+            }
+        }
+    });
+}
+
 /// G8 下载：单个资产的下载结果。
 #[derive(Debug, Serialize)]
 struct DownloadedAsset {
@@ -744,7 +855,12 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(state)
+        .manage(state.clone())
+        .setup(move |_app| {
+            // G8：启动后后台自动拉一次组件清单，失败不阻塞启动。
+            spawn_manifest_fetch(state);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_meta,
             config_load,
@@ -761,6 +877,7 @@ fn main() {
             kvm_update_check,
             kvm_update_install,
             kvm_component_plan,
+            kvm_component_fetch_manifest,
             kvm_component_download,
             kvm_component_apply,
             kvm_component_rollback,

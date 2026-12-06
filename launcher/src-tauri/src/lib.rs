@@ -6,6 +6,7 @@ use serde::Serialize;
 
 pub mod component_download;
 pub mod component_updater;
+pub mod manifest_fetch;
 pub mod config;
 pub mod crypto;
 pub mod deskflow_config;

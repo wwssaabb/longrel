@@ -90,6 +90,7 @@
       <h2>组件版本与协同更新</h2>
       <p>RustDesk 锁定 1.5.3 不跟随官方升级；Deskflow/bridge/handoff 按清单校验哈希后替换，升级前自动备份配置，失败可回滚。</p>
       <div class="btnrow">
+        <button class="btn btn--ghost" id="fetchManifest">刷新清单</button>
         <button class="btn btn--ghost" id="checkComponents">检查组件更新</button>
         <button class="btn btn--ghost" id="downloadComponents">下载组件资产</button>
         <button class="btn btn--ghost" id="applyComponents">协同更新</button>
@@ -260,6 +261,22 @@
       }
       return out;
     }
+
+    // G8：刷新清单（force=true 允许同版本强制覆盖）。启动时已后台自动拉过，这里供手动重试。
+    async function fetchManifest(force) {
+      if (!invoke) return;
+      try {
+        const r = await invoke('kvm_component_fetch_manifest', { force: !!force });
+        const ver = r.local_release ? `${r.local_release} → ${r.remote_release}` : r.remote_release;
+        $('componentStatus').textContent = (r.updated ? '清单已更新：' : '清单未变化：') + ver + '；' + r.reason;
+        $('componentStatus').className = r.updated ? 'status ok' : 'status';
+      } catch (e) {
+        $('componentStatus').textContent = '刷新清单失败：' + e;
+        $('componentStatus').className = 'status';
+      }
+    }
+
+    $('fetchManifest').addEventListener('click', () => fetchManifest(true));
 
     $('checkComponents').addEventListener('click', async () => {
       if (!invoke) { $('componentStatus').textContent = '预览模式：无法检查组件'; return; }
