@@ -941,7 +941,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 > **索引章节**。完整任务定义、代码骨架、依赖图与验收标准见 `docs/APP-MAPPING-DESIGN.md`，此处只列锚点。
 > 前提：KVM 整屏能力（A–E）保留不删，F 是叠加不是替换。
-> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host，mapping 17 测试全过）；F3 纯逻辑与协议类型完成（appstream 12 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。F3 的 bridge 路由因并发 D10 工作暂缓。
+> **2026-12-07 起步**：F1/F2 完成（公共类型下沉 mapping + window_to_host）；F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层均完成（appstream 36 测试全过）；F12 经 C15 实测纠偏为"不产 vendor patch"。详见 `docs/F-APP-MAPPING-IMPLEMENTATION.md`。F3 的 bridge 路由与 F4 真采集因并发 D10 工作 + Cargo.lock 竞争暂缓。全套回归 80 项全绿。
 
 **核心架构**：`appstream` 独立模块，不碰 RustDesk 采集链路。A 端 WGC 抓单窗口 → D3D11 纹理 → NVENC/QSV 编码 → 独立通道 → B 端无边框窗口渲染。焦点决定输入去向，KVM 热键优先级最高（`RemoteFull` 下硬丢弃 appstream 输入）。
 

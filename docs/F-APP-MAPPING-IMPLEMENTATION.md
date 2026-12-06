@@ -1,6 +1,6 @@
 # 阶段 F 应用映射实施记录（Wave F0 起步）
 
-> 状态：F1/F2 完成、F3 纯逻辑与协议类型完成；F12 决策纠偏完成。WGC 采集/渲染/输入/面板待续。
+> 状态：F1/F2、F3 纯逻辑与协议类型、F6 帧传输纯逻辑、F8/F9 输入与三态仲裁、F4 采集策略层、F16 面板数据层完成；F12 决策纠偏完成。WGC 真采集/帧编码/渲染/bridge 路由待续。
 > 日期：2026-12-07
 
 ## 已完成
@@ -40,9 +40,41 @@
 - 不碰 RustDesk 采集/视频通道、不改 Deskflow —— G1 零回归。
 - 真机行为（WGC 抓帧、输入注入、焦点仲裁）如实标注未验收，不虚报。
 
-## 下一步（F3 剩余 + F4 起）
-1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试。
-2. F4：`#[cfg(windows)]` WGC 采集骨架（IGraphicsCaptureItemInterop + D3D11 frame pool）。本机无 dotnet，C# 原型路线排除，直接 Rust。
-3. F6/F7：帧传输通道 + B 端映射窗口渲染。
-4. F8/F9：输入转发 + 三态焦点仲裁（含修饰键释放复用 handoff）。
-5. F16：B 机应用面板（V1 Attach 启动入口）。
+## 第二批（2026-12-07 02:16，appstream 12→36 测试）
+
+约束：D10 并发会话仍在跑（bridge/src/lib.rs、injector.rs、d10-*.ps1 由另一会话写入）。本批**完全不碰 bridge 与 handoff 源码**，也不改 Cargo.lock（避免并发编译竞争）。全部新增文件在 `appstream/src/`。
+
+### F6 · 帧传输纯逻辑（✅）
+- `appstream/src/transport.rs`：帧头 36 字节（magic/window_id/seq/cw/ch/dpi/payload_len，大端），`FrameStream` 处理 TCP 粘包/半包、畸形头 resync、payload 32MiB 上限 fail-closed。
+- 集成点预留：真实 socket 读写在 `#[cfg(windows)]`/运行时薄壳，本模块只做与 socket 无关的组装。
+
+### F8/F9 · 输入链路 + 三态仲裁（✅）
+- `appstream/src/arbiter.rs`：
+  - `input_to_sendinput`：AppInput → `window_to_host` → `to_sendinput` → SendInput 归一化坐标；窗口 ID 不符返回 None。
+  - `SessionArbiter`：Local/RemoteFull/RemoteApp 三态；焦点进出驱动 RemoteApp；KVM 热键切 RemoteFull 时**硬丢弃 appstream 输入**（设计 §4.6）；seq 去重。
+  - `SessionSnapshot`：状态快照供 UI/诊断。
+- 未做：Win32 物理注入（SendInput 执行）、与 handoff 修饰键释放的运行时联动（bridge 路由接入后）。
+
+### F4 · 采集策略层（部分完成）
+- `appstream/src/capture_policy.rs`：DPI 感知决策（appstream 独立进程用 V2，不改 RustDesk system）、帧率上限（min 显示器刷新率/配置，下限 1）、最小化 `SW_SHOWNOACTIVATE+HWND_BOTTOM` 策略、独占全屏 detach 降级、帧池容量。
+- **未做**：WGC WinRT interop 真抓帧（IGraphicsCaptureItemInterop + D3D11 frame pool）。原因：① 需加 `windows` 0.61 依赖 → 改共享 Cargo.lock，与 D10 并发编译有竞争风险；② 本机无 dotnet，C# 原型路线排除；③ 真抓帧需 GUI 会话，宿主 GUI 通道此前报过 SDK MCP 失效。待 D10 收尾后单独接入并标注真机验收缺口。
+
+### F16 · 面板数据层（✅ 纯逻辑）
+- `appstream/src/panel.rs`：`PeerSummary`（座位·名字·地址·状态）、`MountBinding`（设备 GUID + 窗口 ID）、`PanelState`（选中对端/窗口清单/唯一挂载）：
+  - 切对端换清单（R-APP-1）
+  - 挂载绑定 `(dev,id)`、挂新替换当前（R-APP-2）
+  - 跨端「切过去」提示**只提示不自动切**（决策④）
+  - 同名窗口 PID 消歧（R-APP-2）
+- 未做：Windows 托盘/列表 UI 渲染（idata 层已就绪，UI 可消费）。
+
+### 验证
+- `cargo test -p kvm-mapping -p kvm-appstream -p kvm-handoff --offline` → 80 项全绿（appstream 36 / handoff 15 / mapping 17 / bridge 12）。
+- 未跑 bridge 集成测试：D10 会话仍在写 bridge，避免干扰。
+
+## 下一步（剩余硬骨头）
+1. 待 D10 并发会话收尾 → bridge 接入 `app_list/app_windows/app_attach/app_detach/app_input/app_focus` 路由 + 跨连接 seq 去重集成测试；同时安全改 Cargo.lock 加 windows 依赖。
+2. F4 真采集：`#[cfg(windows)]` WGC（IGraphicsCaptureItemInterop + D3D11 frame pool）+ DPI V2 声明（策略已备）。本机无 dotnet，C# 原型路线排除。真抓帧需 GUI 会话验收。
+3. F5/F7：硬件编码（NVENC/QSV，零 B 帧）+ B 端无边框窗口渲染。帧头/流组装已备。
+4. F8/F9 运行时：SendInput 物理注入 + 与 handoff 修饰键释放联动（状态机已备）。
+5. F16 UI：Windows 托盘 + 列表（数据层已备，含多对端选择器）。
+6. F10/F11/F13：子窗口跟随、边界、权限提示（策略已备部分）。

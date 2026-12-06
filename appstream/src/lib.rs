@@ -6,11 +6,22 @@
 //! 公共类型定义在 `kvm-mapping`（纯逻辑 crate，无 Win32 依赖），本 crate 重导出，
 //! 避免 `mapping` 反向依赖 `appstream` 造成循环依赖。
 
+pub mod arbiter;
+pub mod capture_policy;
 pub mod filter;
+pub mod panel;
 pub mod protocol;
+pub mod transport;
 
+pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
+pub use capture_policy::{
+    DpiAwareness, FullscreenDecision, appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap,
+    fullscreen_decision, minimize_action,
+};
 pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
+pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
 pub use protocol::AppMessage;
+pub use transport::{FrameHeader, FrameStream, decode_header, encode_header};
 pub use kvm_mapping::{AppInput, FrameMeta, WindowId, WindowInfo, window_to_host};
 
 /// 会话三态：Local（本机）/ RemoteFull（整屏 KVM）/ RemoteApp（单窗口映射）。
