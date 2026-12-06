@@ -43,7 +43,7 @@ echo "[4/4] 编译 MSI..."
 rm -f "$OUT"
 dotnet "$WIX" build \
   "$ROOT/installer/Longrel.wxs" "$ROOT/installer/LongrelFiles.wxs" \
-  -d Version=0.1.0.0 \
+  -d Version=0.1.1.0 \
   -d IconPath="$ROOT/launcher/src-tauri/icons/app.ico" \
   -d LicenseRtf="$ROOT/installer/license.rtf" \
   -ext "$EXT/firewall-ext/wixext6/WixToolset.Firewall.wixext.dll" \
