@@ -21,7 +21,7 @@
 | `d10-withcore.ps1` | deskflow 常驻时手动发 IPC | **PASS** |
 | `d10-order.ps1` | 故意让 switch 先于 keyup 到达 | **FAIL**（排除乱序假设；非真因） |
 | `d10-keytimeline.ps1` | 真按热键后 3 秒采样 Ctrl 状态 | 修复前全程 HELD |
-| `d10-e2e.ps1` | 端到端：真按热键 + bridge 消费 | **修复后 PASS**（连续 5 次，Ctrl HELD→FREE） |
+| `d10-e2e.ps1` | 端到端：真按热键 + bridge 消费 | **修复后 PASS**（单连接实验版 5 次 + 三连接 patch 基线版 5 次，Ctrl HELD→FREE） |
 | `d10-e2e-f12.ps1` | 同上，末键换 F12（排除 ScrollLock toggle 语义） | 修复前 FAIL（排除该假设） |
 
 ## 结论
@@ -37,8 +37,11 @@
 
 ## 注意
 
-- `vendor/deskflow/build/bin/deskflow-core.exe` 曾为调查期的单连接临时产物
-  （不进 git），下次按 patch 源码正常 `nmake` 会覆盖回基线行为。
+- `vendor/deskflow/build/bin/deskflow-core.exe` 已于 2026-12-07 03:46 按 patch
+  基线（hello/keyup/switch 三条独立 TCP 连接）重编，覆盖 2:20 的单连接临时
+  产物（不进 git）。`d10-hotkey-trigger.ps1` 收全三条 IPC，`d10-e2e.ps1`
+  在该产物上连续 5 次 PASS（Ctrl HELD→FREE）；下次按 patch 源码正常 `nmake`
+  也会得到同一基线行为。
 - 本会话沙箱把 `reg.exe` 列入黑名单，`nmake` / `Enter-VsDevShell` 内部调用被拦；
   绕过方法见 `build-deps/rebuild-deskflow-manual.ps1`（手动拼 MSVC+SDK 环境后
   cl/lib/link）。这是本机环境问题，不是项目代码问题。

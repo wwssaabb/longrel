@@ -314,6 +314,6 @@ hbbr.exe
 
 **端到端真机验证**：重编生产 bridge（强制 touch 触发 mtime 更新，避免 0.18s 伪重建拿到旧二进制）后，`tests/d10-e2e.ps1` 在会话 1 真实交互桌面跑通：`真按 Ctrl+ScrollLock → hook → bridge → SendInput(VK_CONTROL up) → Ctrl HELD→FREE`，含负面对照（不按热键时 Ctrl 持续 HELD）。**连续 5 次全 PASS**，无竞态偶发。
 
-**版本边界（如实说明）**：端到端在 `deskflow-core.exe`（2:20 单连接实验版）上验证。修复在 bridge 侧、与连接模式无关——三连接 patch 基线版本每条连接仅一条消息，回包失败不再中断即可保证注入照常，逻辑同样成立；但因本会话沙箱拦 `reg.exe`、正常 `nmake` 不可用，未另编三连接版复验，标注为后续可选项而非缺口。
+**版本边界已消除（2026-12-07 03:46 补验）**：初版端到端在 2:20 单连接实验版 `deskflow-core.exe` 上验证。随后按 `handoff_hook.patch` 基线（`kvmSendLine` 每条消息独立 TCP 连接）用 `build-deps/rebuild-deskflow-manual.ps1` 重编（03:46:32，5,588,480 字节），覆盖单连接实验版；`git apply --reverse --check --directory=vendor/deskflow` 仍通过，源码处于 patch 基线。`d10-hotkey-trigger.ps1` 真按 Ctrl+ScrollLock 收到 `hello/keyup/switch` 三条 IPC；`d10-e2e.ps1` 在该三连接产物上连续 5 次全 PASS（Ctrl HELD→FREE，含负面对照）。连接模式不再留有未验证边界。
 
 **结论**：**D10 完成，验收项"热键切换"勾选 ✅**。待办 #59 完成。粘键（残留修饰键）问题已闭环；焦点丢失与剪贴板方向的真机双机交替验收归入阶段 F 的 G4，不在 D10 单机冒烟范围。

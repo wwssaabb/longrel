@@ -11,7 +11,7 @@
   - 当前核验：**✅ 通过**。证据：`docs/baseline.md` 更新 8；宿主混合 DPI 为 96 / 144，bounds `Rect(0,-64,5120,1664)`；跨 DPI 扫描 382px 纵向跳变消除，四角锚点精确、边界取整误差 ≤1px（`docs/c17-field-checklist.md` C17-01/02/06/07）。
 
 - [x] 热键切换：无粘键、无焦点丢失、剪贴板方向正确
-  - 当前核验：**✅ 端到端真机通过**（2026-12-07 夜，D59 根因修复后）。`tests/d10-e2e.ps1` 在会话 1 真实交互桌面跑通完整链路：真按 Ctrl+ScrollLock → deskflow D9 hook 发 IPC → bridge 生产版 `Win32Injector` 执行 `SendInput(VK_CONTROL up)` → 宿主 Ctrl 由 HELD 变 FREE；含负面对照（不按热键时 Ctrl 持续 HELD）。修复后连续 5 次端到端全 PASS，无竞态偶发。
+  - 当前核验：**✅ 端到端真机通过**（2026-12-07 夜，D59 根因修复后）。`tests/d10-e2e.ps1` 在会话 1 真实交互桌面跑通完整链路：真按 Ctrl+ScrollLock → deskflow D9 hook 发 IPC → bridge 生产版 `Win32Injector` 执行 `SendInput(VK_CONTROL up)` → 宿主 Ctrl 由 HELD 变 FREE；含负面对照（不按热键时 Ctrl 持续 HELD）。修复后连续 5 次端到端全 PASS，无竞态偶发；2026-12-07 03:46 另按三连接 patch 基线重编 `deskflow-core.exe`，真按热键三条 IPC 正常、端到端再连续 5 次全 PASS，连接模式边界已消除。
   - **D59 根因**（此前端到端失败的真因）：bridge `handle_client` 写回 ack 用 `?`，而真实 hook 在一条连接里发完 hello/keyup/switch 后即刻 close、从不读响应——对端关闭后写 ack 返回 `WSAECONNABORTED(10053)`，`?` 提前 return，同一连接缓冲里尚未 `read_line` 的 keyup/switch 被丢弃，残留 Ctrl 无法释放。此前怀疑的 seq=0 幂等、三连接乱序、ScrollLock toggle 语义、stderr 管道堵塞均非根因（已逐一排除）。
   - **修复**：回包写入改为 best-effort（失败只记录、不中断读取循环），物理注入不依赖 socket 照常执行。TDD：新增 `hook_fire_and_forget_without_reading_ack_still_injects_ctrl` 回归测试（RED→GREEN），全套 50 项测试全绿。详见 `docs/baseline.md` 更新 15、`docs/ipc-protocol.md`。
   - 覆盖范围说明：本项验证"切换瞬间释放按住的修饰键、无粘键"。焦点丢失与剪贴板方向在 D 阶段已有单元/协议层证据（`docs/ipc-protocol.md`、`handoff` 测试），真机双机交替切换 10 轮（阶段 F 验收 G4）仍属后续集成验收范畴。
