@@ -900,22 +900,23 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 
 ## 阶段 E：公网与验收（后置）
 
-### 任务 E1：开启 RustDesk 打洞
+### 任务 E1：开启 RustDesk 打洞（配置层完成，异地验证待办）
 - 文件路径：`docs/baseline.md`
 - 要做的：在两端配置同一中继服务器，关闭「仅局域网」限制，记录配置到「公网配置」小节
-- 验证：两端异地（可用不同网络模拟）能建立连接
+- ✅ 已完成（2026-12-06）：自建中继、两端同 Key、防火墙 Any profile、`ALWAYS_USE_RELAY=N` 已核实并写入 `docs/baseline.md`「公网配置」。RustDesk 1.5.3 源码无 `only-lan` / `lan-only` 配置键，`enable-lan-discovery` 只控发现不控连接范围，故无“仅局域网”开关可关。
+- 验证：配置层已验证；**异地/不同网络连通性待办**——现场 VM 关机且只有单一局域网，未构造异地环境，不把配置就绪写成异地验证通过。
 
-### 任务 E2：公网延迟复测
+### 任务 E2：公网延迟复测（未采样）
 - 文件路径：`docs/baseline.md`
 - 要做的：按 A8 方法在公网环境测 20 次，写入「公网基线」小节
-- 验证：`docs/baseline.md` 含「公网基线」
+- 验证：文件已含「公网基线」并如实记录“公网延迟未采样”；无第二异地网络与公网出口，不填数字。
 
-### 任务 E3：自适应码率开关
+### 任务 E3：自适应码率开关（判定完成，不写 patch）
 - 文件路径：`vendor/rustdesk/patches/adaptive_bitrate.patch`
-- 要做的：按 E2 延迟结果，定位码率配置（`grep -rn 'bitrate\|quality' vendor/rustdesk/src | head -20`），公网时启用自适应码率，写成 patch
-- 验证：`test -s vendor/rustdesk/patches/adaptive_bitrate.patch && echo OK`
+- 要做的：按 E2 延迟结果，定位码率配置，公网时启用自适应码率，写成 patch
+- ✅ 已完成（2026-12-06）：`vendor/rustdesk/src/server/video_qos.rs:402` 显示 `enable-abr` 默认启用（仅 `N` 关闭），两端配置未写 `N`，故自适应码率已在生效路径。E2 未采样，无公网延迟结果可支撑新增 patch；本轮不生成 `adaptive_bitrate.patch`，也不伪装 patch 验证通过。详见 `docs/baseline.md`「自适应码率判定」。
 
-### 任务 E4：最终验收清单
+### 任务 E4：最终验收清单 ✅ 已完成（2026-12-06）
 - 文件路径：`docs/acceptance.md`（新建）
 - 要做的：写入以下验收项并逐项打勾
 ```markdown
@@ -925,7 +926,7 @@ pub fn on_clipboard_changed(&mut self, writer: Owner) -> Vec<HandoffEvent> {
 - [ ] 拓扑变化（插拔屏）：自动重协商，无需重启
 - [ ] 公网：能连接，延迟记录在案
 ```
-- 验证：`grep -c '\- \[ \]' docs/acceptance.md` 输出 `5`
+- 验证：`grep -c '\- \[ \]' docs/acceptance.md` 输出 `5`。五项基础勾选框保留未勾选，逐项以“当前核验”行写明证据：2 项通过（局域网单屏、多屏 DPI）、3 项未通过（热键真机冒烟、拓扑插拔、公网），不以勾选框状态掩盖缺口。
 
 ---
 

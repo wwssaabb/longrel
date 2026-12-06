@@ -198,3 +198,23 @@ hbbr.exe
 **B4 硬件编码**：宿主使用官方 hwcodec 版 `librustdesk.dll`（含 `h264_nvenc`），`RustDesk2.toml` 写入 `enable-hwcodec = 'Y'`、`verification-method = 'use-permanent-password'`、`approve-mode = 'password'`。`rustdesk.exe --check-hwcodec-config` 日志显示 h264/hevc NVENC 可用。GPU = NVIDIA RTX 4060 Laptop，驱动 32.0.16.2114 → **B4 通过**。
 
 **B3/B5 未采样（如实标注）**：VM 控制端点击注入脚本 `b3_vm_probe.ps1` 与宿主记录钩子 `c15_guest_probe_hook.ps1` 已就绪，但宿主记录进程只能在 agent 会话 3 运行，无法读取交互桌面会话的 `GetAsyncKeyState`；改由用户在自己桌面会话运行 `run_b3_hook.cmd` 后，20ms 与 300ms 按下保持分别只捕获 2/20、1/20 次按键，样本不足。按专家纪律停止继续试错，不用不足样本计算中位数。`docs/baseline.md` 的 `阶段 B 基线` / `阶段 B 调优后` 暂不填数字；下一步改用 A8 规定的 120fps 数帧法人工采样，或改低层鼠标钩子后重跑。
+
+## 公网配置
+
+**更新 10（2026-12-06 夜）**：E 线配置与验收清单收口。
+
+**E1 公网配置（配置层完成，异地验证待办）**：两端仍共用自建中继 `192.168.0.38`，Key 为 `aktutjvV63QnbyH2eM89EDrTgySvqgLQY5Jrl8lzBjI=`；宿主 `RustDesk2.toml` 与 VM 备份 `vm-RustDesk2.toml.after-b1` 均写入 `custom-rendezvous-server` 与 `key`。`hbbs.log` 显示 `relay-servers=["192.168.0.38"]`、`ALWAYS_USE_RELAY=N`，监听 21116 TCP/UDP、21115 TCP、21118 WS；`hbbr.log` 显示 21117 TCP 中继请求配对成功。防火墙规则 `RustDesk hbbs *` / `RustDesk relay 21117` / `RustDesk WS *` 均为 Enabled、Inbound、Allow、**Profile=Any、Remote IP=Any**，不存在仅局域网范围限制。
+
+源码核查：在 `vendor/rustdesk/src`、`libs/hbb_common`、`libs/base` 与 Flutter 配置常量中搜索 `only-lan` / `lan-only` / `allow-lan` / `local-only` 均无匹配；唯一相关键是 `enable-lan-discovery`，它只控制局域网**发现**，不是连接范围限制。因此本版本没有需要关闭的“仅局域网”开关，配置层 E1 视为完成。
+
+**验证边界**：当前 VM 关机（`vmrun list` = 0 running），现场只有一个局域网 `192.168.0.0/24`，无法构造“两端异地/不同网络”连接；`netstat` 只有本机中继回环 ESTABLISHED。E1 的异地连通性验证保留为待办，不把配置就绪写成异地验证通过。
+
+## 公网基线
+
+**E2 公网延迟（未采样）**：无第二异地网络与公网出口，不能按 A8 复测 20 次，不填数字。记录为“公网延迟未采样”，与 B3/B5 的“未采样”采用同一口径。
+
+## 自适应码率判定
+
+**E3（已判定：现有版本内置且默认开启，不写 patch）**：`vendor/rustdesk/src/server/video_qos.rs:402` 的 `abr_config = Config::get_option("enable-abr") != "N"` 表明 `enable-abr` 默认启用，仅显式设为 `N` 才关闭；配置键定义在 `vendor/rustdesk/libs/base/src/config/keys.rs:70`。两端 `RustDesk2.toml` 均未写 `enable-abr='N'`，因此自适应码率已经在生效路径中。由于 E2 未采样、没有公网延迟结果可作为“新增补丁”的依据，本轮不生成 `adaptive_bitrate.patch`，也不伪装 patch 验证通过。若后续 E2 取得公网延迟数据，再决定是否把 `enable-abr='Y'` 显式固化到配置层。
+
+**E4 验收清单**：新建 `docs/acceptance.md`，5 项验收项逐项标注证据与未验状态；不把未验证项勾选为通过。
