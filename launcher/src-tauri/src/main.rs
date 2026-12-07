@@ -1084,8 +1084,9 @@ fn app_panel_mount(
 }
 
 /// F16 + 协议 `app_detach`：取消当前唯一挂载。没有挂载时不发协议消息。
-#[tauri::command]
-fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+/// 取消挂载的共用实现：映射窗口右键关闭与面板「关闭映射」都走这里，
+/// 避免两处各写一遍 detach + 状态清理，导致其中一处漏改主控台状态。
+fn unmount_current(state: &LauncherState) -> Result<PanelView, String> {
     let config = load_config(&config_path());
     let panel = state.panel.lock().map_err(|e| e.to_string())?;
     let mounted = match panel.view(&config).mounted {
@@ -1102,6 +1103,11 @@ fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView
     let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
     panel.unmount();
     Ok(panel.view(&config))
+}
+
+#[tauri::command]
+fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+    unmount_current(&state)
 }
 
 // ───────────────────────────── F7：B 端画面显示 ─────────────────────────────
@@ -1144,6 +1150,20 @@ fn frame_status_of(view: &Arc<FrameView>) -> FrameStatusView {
 fn app_frame_open(state: tauri::State<'_, LauncherState>) -> Result<FrameStatusView, String> {
     let config = load_config(&config_path());
     let (host, port) = render_addr(&config.peer_address)?;
+    // 幂等：面板挂载时开一次、映射窗口 boot 又开一次，曾是两次建 FrameView。
+    // 第二次会 request_stop 掉第一路连接，收帧线程重建期间画面全黑。
+    // 同一个对端已经有活着的接收端就直接复用，不重建连接。
+    {
+        let slot = state.frame.lock().map_err(|e| e.to_string())?;
+        if let Some(existing) = slot.as_ref() {
+            if !existing.stop_requested() {
+                let cfg = existing.config();
+                if cfg.host == host && cfg.port == port {
+                    return Ok(frame_status_of(existing));
+                }
+            }
+        }
+    }
     let view = Arc::new(FrameView::new(RenderConfig {
         host,
         port,
@@ -1380,12 +1400,41 @@ fn app_mapped_window_state(app: tauri::AppHandle) -> Result<MappedWindowState, S
     })
 }
 
-/// 关闭独立应用窗口，并把焦点交回面板。
+/// 关闭独立应用窗口，并把焦点交回面板。只关窗口，不改挂载状态。
 #[tauri::command]
 fn app_mapped_window_close(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window(MAPPED_WINDOW_LABEL) {
         window.close().map_err(|e| e.to_string())?;
+    }
+    if let Some(panel) = app.get_webview_window(PANEL_WINDOW_LABEL) {
+        let _ = panel.set_focus();
+    }
+    Ok(())
+}
+
+/// 映射窗口右键「关闭映射」：关窗口 + 取消挂载 + 停帧一次完成。
+/// 用户看到的是“关闭了这个映射”，不是“只把窗口藏起来”，
+/// 主控台列表必须同步回到未挂载；对端离线时也要清本地状态，不能卡在「已挂载」。
+#[tauri::command]
+fn app_mapped_window_close_mapping(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if let Err(e) = unmount_current(&state) {
+        eprintln!("关闭映射：detach 失败（{}），仍清理本地状态", e);
+        if let Ok(mut panel) = state.panel.lock() {
+            panel.unmount();
+        }
+    }
+    if let Ok(mut slot) = state.frame.lock() {
+        if let Some(view) = slot.take() {
+            view.request_stop();
+        }
+    }
+    if let Some(window) = app.get_webview_window(MAPPED_WINDOW_LABEL) {
+        let _ = window.close();
     }
     if let Some(panel) = app.get_webview_window(PANEL_WINDOW_LABEL) {
         let _ = panel.set_focus();
@@ -1651,6 +1700,7 @@ fn main() {
             app_mapped_window_restore,
             app_mapped_window_state,
             app_mapped_window_close,
+            app_mapped_window_close_mapping,
             app_mapped_window_action,
             app_input_focus,
             app_input_send

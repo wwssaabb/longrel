@@ -15,6 +15,7 @@
 //! - 一次注入失败只记日志、不影响后续输入；UIPI 拦截等权限问题由调用方感知。
 
 use kvm_appstream::{AppInput, InjectAction, InputDelta, plan_input};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 执行端 trait：真机用 Win32 SendInput，测试/非 Windows 用记录实现。
 pub trait InputSink: Send {
@@ -22,6 +23,8 @@ pub trait InputSink: Send {
     /// 焦点进入映射窗口时，把被控端目标窗口激活到前台。
     /// 不激活的话，第一次点击往往只会被 Windows 当成"点醒窗口"而丢弃。
     fn focus(&self, _hwnd: u64) {}
+    /// 焦点离开/取消挂载：撤销映射期间给目标窗口加的顶层层级。
+    fn unfocus(&self, _hwnd: u64) {}
     fn reset(&self) {}
 }
 
@@ -38,12 +41,20 @@ impl InputSink for NoopInputSink {
 #[derive(Default)]
 pub struct RecordingInputSink {
     pub applied: std::sync::Arc<std::sync::Mutex<Vec<Vec<InjectAction>>>>,
+    pub focused: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    pub unfocused: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
 }
 #[cfg(test)]
 impl InputSink for RecordingInputSink {
     fn apply(&self, actions: &[InjectAction]) -> Result<(), String> {
         self.applied.lock().unwrap().push(actions.to_vec());
         Ok(())
+    }
+    fn focus(&self, hwnd: u64) {
+        self.focused.lock().unwrap().push(hwnd);
+    }
+    fn unfocus(&self, hwnd: u64) {
+        self.unfocused.lock().unwrap().push(hwnd);
     }
 }
 
@@ -82,7 +93,12 @@ fn virtual_desktop_bounds() -> Option<kvm_appstream::Rect> {
 
 /// Win32 SendInput 执行端：把 InjectAction 逐条转成 INPUT 事件。
 #[cfg(all(windows, feature = "local-capture"))]
-pub struct Win32InputSink;
+#[derive(Default)]
+pub struct Win32InputSink {
+    /// 记录这次映射是否由我们把它设成顶层窗口，退出时只撤销自己加的层级，
+    /// 不误伤用户原本就置顶的窗口。
+    raised_topmost: AtomicBool,
+}
 #[cfg(all(windows, feature = "local-capture"))]
 impl Win32InputSink {
     /// 所有注入事件打同一个 extra info 标记，便于排查 UIPI 拦截。
@@ -93,7 +109,9 @@ impl Win32InputSink {
 impl InputSink for Win32InputSink {
     fn focus(&self, hwnd: u64) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            BringWindowToTop, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            BringWindowToTop, GetWindowLongPtrW, SetForegroundWindow, SetWindowPos, ShowWindow,
+            GWL_EXSTYLE, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
+            WS_EX_TOPMOST,
         };
         if hwnd == 0 {
             return;
@@ -102,6 +120,23 @@ impl InputSink for Win32InputSink {
         unsafe {
             // 最小化窗口先还原，否则 SendInput 的坐标落不到它上面。
             ShowWindow(h, SW_RESTORE);
+            // 被控端目标窗口若被别的程序盖住，SendInput 的点击会落到遮挡窗口上，
+            // 而且 WGC 采集遮挡/最小化窗口时容易出黑帧。映射期间把它抬到顶层，
+            // 一个动作同时解决「按键失效」和「画面全黑」两类症状。
+            let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let already = style & WS_EX_TOPMOST as isize != 0;
+            self.raised_topmost.store(!already, Ordering::Relaxed);
+            if !already {
+                SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+            }
             BringWindowToTop(h);
             if SetForegroundWindow(h) == 0 {
                 eprintln!(
@@ -109,6 +144,19 @@ impl InputSink for Win32InputSink {
                     hwnd
                 );
             }
+        }
+    }
+
+    fn unfocus(&self, hwnd: u64) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if hwnd == 0 || !self.raised_topmost.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let h = hwnd as isize as *mut std::ffi::c_void;
+        unsafe {
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         }
     }
 
@@ -214,11 +262,13 @@ pub struct InputExecutor {
     delta: InputDelta,
     geometry: Box<dyn GeometryProvider>,
     sink: Box<dyn InputSink>,
+    /// 当前焦点进入过的被控窗口，焦点离开/卸载时据此撤销顶层层级。
+    focused_window: Option<u64>,
 }
 
 impl InputExecutor {
     pub fn new(geometry: Box<dyn GeometryProvider>, sink: Box<dyn InputSink>) -> Self {
-        Self { delta: InputDelta::new(), geometry, sink }
+        Self { delta: InputDelta::new(), geometry, sink, focused_window: None }
     }
 
     /// 注入一条输入快照。窗口几何查不到时静默跳过（fail-closed）。
@@ -239,6 +289,15 @@ impl InputExecutor {
     /// 控制端映射窗口获得焦点：激活被控端目标窗口并清空残留按键状态。
     pub fn focus_window(&mut self, hwnd: u64) {
         self.sink.focus(hwnd);
+        self.focused_window = Some(hwnd);
+        self.reset();
+    }
+
+    /// 焦点离开 / 取消挂载：先撤销映射期间抬高的窗口层级，再清残留按键。
+    pub fn release_focus(&mut self) {
+        if let Some(hwnd) = self.focused_window.take() {
+            self.sink.unfocus(hwnd);
+        }
         self.reset();
     }
 
@@ -252,7 +311,7 @@ impl InputExecutor {
 /// 构造真机执行器（仅 windows + local-capture）。
 #[cfg(all(windows, feature = "local-capture"))]
 pub fn win32_executor() -> InputExecutor {
-    InputExecutor::new(Box::new(Win32Geometry), Box::new(Win32InputSink))
+    InputExecutor::new(Box::new(Win32Geometry), Box::new(Win32InputSink::default()))
 }
 
 /// 默认工厂：生产（windows + local-capture）用真 Win32 注入，其余用 Noop。
@@ -315,6 +374,23 @@ mod tests {
         let first = &applied[0];
         assert!(first.iter().any(|a| matches!(a, InjectAction::ButtonDown(0))));
         assert!(first.iter().any(|a| matches!(a, InjectAction::KeyDown(65))));
+    }
+
+    #[test]
+    fn focus_then_release_restores_window_once() {
+        struct NoGeometry;
+        impl GeometryProvider for NoGeometry {
+            fn geometry(&self, _: u64) -> Option<(Rect, Rect)> { None }
+        }
+        let sink = RecordingInputSink::default();
+        let focused = std::sync::Arc::clone(&sink.focused);
+        let unfocused = std::sync::Arc::clone(&sink.unfocused);
+        let mut exec = InputExecutor::new(Box::new(NoGeometry), Box::new(sink));
+        exec.focus_window(42);
+        exec.release_focus();
+        exec.release_focus(); // 幂等：不能重复撤销别的窗口层级
+        assert_eq!(*focused.lock().unwrap(), vec![42]);
+        assert_eq!(*unfocused.lock().unwrap(), vec![42]);
     }
 
     #[test]

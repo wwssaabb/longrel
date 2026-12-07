@@ -576,8 +576,9 @@ fn handle_client(
                                 if capture.end(*window).is_some() {
                                     eprintln!("bridge: 已停止本机采集 window={:?}", window);
                                 }
-                                // 窗口卸载：清掉残留按键，避免下次挂载时重复 down。
-                                input_executor.lock().unwrap().reset();
+                                // 窗口卸载：撤销映射期间抬高的被控窗口层级，
+                                // 再清掉残留按键，避免下次挂载时重复 down。
+                                input_executor.lock().unwrap().release_focus();
                             }
                             ProtocolEffect::ForwardInput(_window) => {
                                 // F8/F9：真正把输入打到被控端窗口。输入是高频事件，
@@ -601,7 +602,9 @@ fn handle_client(
                                 input_executor.lock().unwrap().focus_window(window.0);
                             }
                             ProtocolEffect::FocusLeave => {
-                                input_executor.lock().unwrap().reset();
+                                // 主控端映射窗口失焦：被控端目标窗口不必继续盖在其他程序上，
+                                // 否则会影响对端本机操作；同时清残留按键。
+                                input_executor.lock().unwrap().release_focus();
                             }
                             other => {
                                 eprintln!("bridge: app effect (未接入): {:?}", other)
@@ -613,6 +616,7 @@ fn handle_client(
                             // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
                             // 控制端却永远等不到画面。
                             let _ = frame.lock().unwrap().detach(window);
+                            input_executor.lock().unwrap().release_focus();
                             eprintln!(
                                 "bridge: 挂载失败并回滚 window={:?}：{}",
                                 window, reason

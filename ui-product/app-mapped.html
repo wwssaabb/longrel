@@ -16,13 +16,13 @@
     #canvas {
       display: block; width: 100vw; height: 100vh;
       object-fit: fill;      /* 窗口尺寸由第一帧尺寸决定，铺满即无黑边 */
-      cursor: crosshair; outline: none;
+      cursor: default; outline: none;
     }
     /* 顶部拖拽区：无边框窗口没有系统标题栏，给 26px 的可拖拽手感区。
        默认几乎透明，鼠标进入才淡显，不干扰画面。 */
     #dragRegion {
       position: fixed; top: 0; left: 0; right: 0; height: 26px;
-      z-index: 5; cursor: move; background: transparent;
+      z-index: 5; cursor: default; background: transparent;
       transition: background .15s;
     }
     #dragRegion:hover { background: rgba(255,255,255,.08); }
@@ -65,7 +65,7 @@
     <div class="item" data-act="minimize"><span>最小化</span></div>
     <div class="sep"></div>
     <div class="item" data-act="restore"><span>还原窗口</span></div>
-    <div class="item danger" data-act="close"><span>关闭映射窗口</span></div>
+    <div class="item danger" data-act="close"><span>关闭映射</span></div>
   </div>
   <div id="toast"></div>
 
@@ -136,7 +136,13 @@
         let buf;
         try {
           buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
-        } catch (e) { break; }
+        } catch (e) {
+          // 连接抖动 / 对端重启时不能永久退出拉帧循环：那会停在最后一帧甚至全黑。
+          // 重开一次渲染端（后端幂等，已有活连接会复用），稍等后继续拉。
+          try { await invoke('app_frame_open'); } catch (_) {}
+          await new Promise(r => setTimeout(r, 600));
+          continue;
+        }
         if (!buf) continue;
         const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
         if (u8.byteLength === 0) continue;
@@ -312,6 +318,13 @@
       el.addEventListener('click', async () => {
         const act = el.dataset.act;
         hideMenu();
+        if (act === 'close') {
+          // 一次调用完成 detach + 取消挂载 + 停帧 + 关窗口；
+          // 主控台拿焦点时会重新读状态，不会再停在「已挂载」。
+          try { await invoke('app_mapped_window_close_mapping'); }
+          catch (e) { toast('关闭失败：' + e); }
+          return;
+        }
         if (act === 'always_on_top') {
           if (await action('always_on_top')) syncMenuState();
           return;

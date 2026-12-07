@@ -28,7 +28,9 @@
     .btn { padding: 7px 14px; border: 0; border-radius: var(--radius-6); background: var(--color-primary); color: var(--color-text-inverse); font-size: 13px; cursor: pointer; white-space: nowrap; }
     .btn:disabled { opacity: .5; cursor: default; }
     .btn--ghost { background: transparent; border: 1px solid var(--color-border-strong); color: var(--color-text); }
-    .btn--mounted { background: var(--color-primary-tint-strong); background: color-mix(in srgb, var(--color-mapped-accent) 22%, var(--color-surface)); color: var(--color-mapped-accent); }
+    .btn--mounted { background: var(--color-primary-tint-strong); background: color-mix(in srgb, var(--color-mapped-accent) 22%, var(--color-surface)); color: var(--color-mapped-accent); cursor: default; }
+    .actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .btn--stop { background: transparent; border: 1px solid var(--color-border-strong); color: var(--color-text); }
     .empty { text-align: center; padding: 32px 16px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-8); }
     .empty h3 { font-size: 14px; margin: 0 0 8px; }
     .empty p { font-size: 12px; color: var(--color-text-secondary); line-height: 1.6; margin: 0 0 6px; }
@@ -117,14 +119,24 @@
       }
       $('list').innerHTML = v.windows.map(w => {
         const mounted = !!w.mounted;
+        // 已挂载的行把状态和动作放在同一行：状态不可点，「关闭映射」是真按钮。
+        // 用户从映射窗口右键关闭后回到这里，看到的就是可操作的关闭入口。
+        const action = mounted
+          ? '<div class="actions"><span class="btn btn--mounted">✓ 已挂载</span>' +
+            '<button class="btn btn--stop" data-close="' + w.id + '"' +
+            (busy ? ' disabled' : '') + '>关闭映射</button></div>'
+          : '<button class="btn" data-id="' + w.id + '"' +
+            (busy ? ' disabled' : '') + '>挂载</button>';
         return '<div class="row' + (mounted ? ' row--mounted' : '') + '">' +
           '<div><div class="wtitle">' + escapeHtml(w.label) + '</div>' +
           '<div class="wsub">' + (mounted ? '正在这台电脑上显示' : 'PID ' + w.pid) + '</div></div>' +
-          '<button class="btn ' + (mounted ? 'btn--mounted' : '') + '" data-id="' + w.id + '"' +
-          (busy ? ' disabled' : '') + '>' + (mounted ? '✓ 已挂载' : '挂载') + '</button></div>';
+          action + '</div>';
       }).join('');
       $('list').querySelectorAll('button[data-id]').forEach(b => {
         b.addEventListener('click', () => onWindowClick(Number(b.dataset.id), b.textContent.trim()));
+      });
+      $('list').querySelectorAll('button[data-close]').forEach(b => {
+        b.addEventListener('click', () => onWindowClick(Number(b.dataset.close), '✓ 已挂载'));
       });
     }
 
@@ -253,10 +265,17 @@
     }
     setInterval(pollFrameInfo, 600);
 
-    // 设置页保存后这个面板不会重新加载，所以三条路一起兜：
-    // 拿焦点时立刻读一次；每 800ms 轮询一次（设置页就在旁边，改完不用点回来）；
-    // 事件通道存在时（Tauri 注入了 listen）再挂一个实时推。
-    window.addEventListener('focus', applyAccent);
+    // 面板不可见时 autoRefresh 会跳过；用户从映射窗口切回来时必须立刻重新读
+    // 后端挂载状态，否则右键菜单关闭了映射，这里还停在「已挂载」。
+    async function silentRefresh() {
+      if (!invoke || busy || document.hidden) return;
+      try { render(await invoke('app_panel_refresh')); } catch (_) { /* 对端暂时不可达 */ }
+    }
+    window.addEventListener('focus', () => { applyAccent(); silentRefresh(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { applyAccent(); silentRefresh(); }
+    });
+    // 设置页保存后这个面板不会重新加载：拿焦点/每 800ms 轮询强调色。
     setInterval(applyAccent, 800);
 
     // 窗口列表自动刷新：对端新开/关窗口后这里会自己跟上，不用手点「刷新」。
