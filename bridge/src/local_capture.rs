@@ -27,8 +27,6 @@ use kvm_appstream::wgc_publisher;
 use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
-use crate::window_highlight::WindowHighlight;
-
 // 目标 fps 上限 / 探测失败回退 / 颜色解析都放在无条件编译的纯策略模块里，
 // 默认 feature 的 cargo test 也能回归；此处只保留真机调用。
 pub use crate::local_capture_policy::{CAPTURE_FPS_CAP, FALLBACK_MONITOR_HZ};
@@ -44,8 +42,6 @@ struct Running {
     /// 停止信号。drop 即让采集线程退出（`recv` 返回 Err 也算信号）。
     stop: Sender<()>,
     worker: JoinHandle<()>,
-    /// 真实窗口外围的自绘高亮框。drop 时先停框再停采集线程。
-    highlight: Option<WindowHighlight>,
 }
 
 /// 本机采集槽位：同一时刻最多一个窗口在采。
@@ -103,22 +99,8 @@ impl LocalCapture {
 
         if let Some(running) = slot.as_ref() {
             if running.window == window {
-                // 同窗口重复挂载：采集不重启（避免画面黑一下、seq 归零），
-                // 但框线程可能已经退出（窗口类注册失败等），此时框其实不在。
-                // 只重建框，不碰采集——否则"挂载成功却没框"会被幂等短路掩盖。
-                let highlight_dead = running
-                    .highlight
-                    .as_ref()
-                    .map(|h| !h.is_alive())
-                    .unwrap_or(true);
-                if highlight_dead {
-                    let border = Arc::clone(&self.border);
-                    if let Some(new_highlight) = WindowHighlight::start(window.0, border) {
-                        if let Some(r) = slot.as_mut() {
-                            r.highlight = Some(new_highlight);
-                        }
-                    }
-                }
+                // 同窗口重复挂载：采集不重启（避免画面黑一下、seq 归零）。
+                // 已停用高亮框，无需重建框线程。
                 return Ok(());
             }
         }
@@ -155,11 +137,9 @@ impl LocalCapture {
 
         match result_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(_)) => {
-                // 采集起来后在真实窗口外围起自绘框；颜色与画面共用同一原子，
-                // 改色只动原子，框线程下一轮 tick 读到新色即重画。
-                let border = Arc::clone(&self.border);
-                let highlight = WindowHighlight::start(window.0, border);
-                *slot = Some(Running { window, stop: stop_tx, worker, highlight });
+                // 高亮框已停用：它盖在被控端桌面上会干扰远程界面显示。
+                // 采集照常，画面不描边、窗口不画框。
+                *slot = Some(Running { window, stop: stop_tx, worker });
                 Ok(())
             }
             Ok(Err(e)) => {
@@ -199,9 +179,7 @@ impl LocalCapture {
     }
 
     fn stop_running(running: Running) {
-        let Running { window: _, stop, worker, highlight } = running;
-        // 先停自绘框（它 drop 会 join 自己的窗口线程），再停采集线程。
-        drop(highlight);
+        let Running { window: _, stop, worker } = running;
         // 先丢停止信号再 join：采集对象在 worker 里 drop，join 才算真收尾。
         drop(stop);
         let _ = worker.join();
@@ -246,8 +224,10 @@ fn capture_config(window: u64) -> CaptureConfig {
 /// 与渲染端默认值一致（1280 宽 / q70）。为什么必须一致：渲染端拿到的是已经
 /// 编好的 JPEG，它不再有降采样机会；采集端若编成 1920 宽，跨机带宽会翻三倍，
 /// 若编成 640 宽，远端文字就糊了。
-fn encode_config(border: Arc<AtomicU32>) -> EncodeConfig {
-    EncodeConfig { max_width: 1280, quality: 70, border: Some(border) }
+fn encode_config(_border: Arc<AtomicU32>) -> EncodeConfig {
+    // 画面内描边已停用：它会在映射窗口四周画一圈色框，用户要的是干净画面。
+    // 保留参数只为不改调用签名；颜色原子仍可设置，但不再往 JPEG 里画。
+    EncodeConfig { max_width: 1280, quality: 70, border: None }
 }
 
 #[cfg(test)]

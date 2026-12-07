@@ -323,6 +323,17 @@ impl FrameView {
         *self.inner.stats.lock().unwrap()
     }
 
+    /// 最近一帧的像素尺寸（宽, 高）。没有帧时返回 None。
+    /// 供面板顶栏显示分辨率用——面板不再渲染画面，也要能报出画面多大。
+    pub fn latest_size(&self) -> Option<(u32, u32)> {
+        self.inner
+            .latest
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|f| (f.width, f.height))
+    }
+
     pub fn config(&self) -> RenderConfig {
         self.inner.cfg.lock().unwrap().clone()
     }

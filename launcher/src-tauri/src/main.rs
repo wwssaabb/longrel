@@ -164,13 +164,22 @@ fn kvm_plan() -> LaunchPlan {
 /// 启动 KVM 的核心逻辑：重置看门狗、记住计划、按依赖顺序拉起进程。
 /// `kvm_start`（用户重试）与 `kvm_autostart`（启动器拉起时自动调用）共用，
 /// 幂等由 supervisor.start 的 cleanup_all 保证，重复调用不会叠加进程。
-fn start_kvm_core(state: &LauncherState) -> Result<RuntimeStatus, String> {
+fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStatus, String> {
     let config = load_config(&config_path());
     let warnings = match prepare_runtime_files(&config) {
         Ok(w) => w,
         Err(e) => return Err(mark_start_failed(state, e)),
     };
-    let mut plan = kvm_plan_from(&config);
+    //「打开远程桌面」入口：仅画面通道配置下也要把整屏组件拉起来。
+    // 只在内存里改计划，不写盘、不改用户保存的 mapping_only 设置。
+    let effective = if force_full && config.mapping_only {
+        let mut full = config.clone();
+        full.mapping_only = false;
+        full
+    } else {
+        config
+    };
+    let mut plan = kvm_plan_from(&effective);
     plan.warnings.extend(warnings);
     let mut rt = match state.runtime.lock() {
         Ok(rt) => rt,
@@ -205,7 +214,14 @@ fn mark_start_failed(state: &LauncherState, reason: String) -> String {
 /// G3：一键启动（失败后的手动重试入口）。
 #[tauri::command]
 fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    start_kvm_core(&state)
+    start_kvm_core(&state, false)
+}
+
+/// 「打开远程桌面」入口：无论配置是否为仅画面通道，都拉起整屏组件。
+/// 不改磁盘配置——用户 saved 的 mapping_only 保持原样，下次自动启动仍按配置走。
+#[tauri::command]
+fn kvm_start_full(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
+    start_kvm_core(&state, true)
 }
 
 /// 查询启动器自动拉起 KVM 的当前状态（只读，绝不在这里启动）。
@@ -1179,6 +1195,28 @@ fn app_frame_next(
     Ok(tauri::ipc::Response::new(buf))
 }
 
+/// 面板顶栏用的轻量帧信息：最新帧尺寸 + 累计帧序号。
+/// 面板不再渲染画面，但仍要显示分辨率/帧率；这里只读槽位、不拉帧、不阻塞。
+#[derive(Serialize)]
+struct FrameBrief {
+    width: u32,
+    height: u32,
+    received: u64,
+}
+
+#[tauri::command]
+fn app_frame_brief(state: tauri::State<'_, LauncherState>) -> Result<FrameBrief, String> {
+    let view = {
+        let slot = state.frame.lock().map_err(|e| e.to_string())?;
+        slot.as_ref().cloned()
+    };
+    let Some(view) = view else {
+        return Ok(FrameBrief { width: 0, height: 0, received: 0 });
+    };
+    let (width, height) = view.latest_size().unwrap_or((0, 0));
+    Ok(FrameBrief { width, height, received: view.stats().received })
+}
+
 // ───────────────────────── 独立应用窗口 + 输入回传 ─────────────────────────
 
 /// 独立应用窗口的 label。一个映射会话只有一个独立窗口，复用同一个 label。
@@ -1210,25 +1248,57 @@ async fn app_mapped_window_open(
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    // transparent 在 build 时开启，运行时才能 set_opacity 调透明度。
-    // decorations 保留系统标题栏：置顶/最大化/最小化用系统按钮 + 页面工具条双保险。
+    // 无头窗口：去掉系统标题栏和边框，页面就是应用画面本身。
+    // 窗口操作（置顶/透明度/最大最小化/关闭）都收进画面右键菜单。
+    // transparent 让 WebView 背景透明，配合 Rust 侧补的 WS_EX_LAYERED 实现整体透明度。
     let window = WebviewWindowBuilder::new(
         &app,
         MAPPED_WINDOW_LABEL,
         WebviewUrl::App("app-mapped.html".into()),
     )
     .title("Longrel 应用映射")
-    .inner_size(1000.0, 700.0)
+    .inner_size(560.0, 960.0)
     .center()
     .resizable(true)
+    .decorations(false)
     .transparent(true)
     .build()
     .map_err(|e| e.to_string())?;
+    // 给窗口补 WS_EX_LAYERED：Tauri 的 transparent 在部分 Windows 版本上只设了
+    // 背景透明，没有给顶层窗口加分层样式，导致后续 SetLayeredWindowAttributes 失败。
+    enable_layered(&window);
     let _ = state.runtime.lock().map(|rt| {
-        rt.logger.log(Level::Info, "app", "独立应用窗口已创建")
+        rt.logger.log(Level::Info, "app", "独立应用窗口已创建（无边框 + 分层）")
     });
     // 显式 show：透明窗口在某些平台 build 后默认隐藏。
     window.show().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 第一帧到达后按画面真实尺寸调整独立窗口，画面铺满、无黑边。
+/// 前端传的是逻辑像素（已按 devicePixelRatio 换算），这里直接用。
+#[tauri::command]
+fn app_mapped_window_fit(
+    width: f64,
+    height: f64,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+        return Err("画面尺寸非法".to_string());
+    }
+    let window = app
+        .get_webview_window(MAPPED_WINDOW_LABEL)
+        .ok_or_else(|| "独立应用窗口还没打开".to_string())?;
+    // 给 Windows 一点余量：无边框窗口 inner_size 就是内容尺寸，
+    // 画面正好铺满，不留黑边。
+    window
+        .set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: width.round() as u32,
+            height: height.round() as u32,
+        }))
+        .map_err(|e| e.to_string())?;
+    window.center().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1260,23 +1330,43 @@ fn app_input_focus(focused: bool, state: tauri::State<'_, LauncherState>) -> Res
     send_and_confirm(&addr, focus_message(window_id, focused, seq))
 }
 
-/// 设置窗口整体透明度（0.1..=1.0）。
-///
-/// Tauri 2 没有运行时 set_opacity，Windows 下用 Win32 SetLayeredWindowAttributes
-/// 直接对分层窗口设 alpha（建窗时 transparent=true 已经让它成为分层窗口）。
-/// 非 Windows 平台如实返回不支持，不假装成功。
+/// 给窗口加 WS_EX_LAYERED 样式。Tauri 的 `transparent(true)` 在部分 Windows
+/// 版本上只让 WebView 背景透明，却没给顶层窗口加分层样式，导致随后调用
+/// SetLayeredWindowAttributes 返回 0（就是用户看到的"设置透明度失败"）。
+/// 这里在建窗后显式补上，幂等。
+#[cfg(windows)]
+fn enable_layered(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let raw = hwnd.0 as isize;
+        unsafe {
+            let style = GetWindowLongPtrW(raw as _, GWL_EXSTYLE);
+            if style & (WS_EX_LAYERED as i32) as isize == 0 {
+                SetWindowLongPtrW(raw as _, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_layered(_window: &tauri::WebviewWindow) {}
+
+/// 设置窗口整体透明度（0.2..=1.0）。
+/// 先确保分层样式在，再设 alpha；非 Windows 平台如实返回不支持。
 #[cfg(windows)]
 fn set_window_opacity(window: &tauri::WebviewWindow, value: f64) -> Result<(), String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetLayeredWindowAttributes, LWA_ALPHA,
-    };
-    let v = value.clamp(0.1, 1.0);
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA};
+    let v = value.clamp(0.2, 1.0);
     let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-    // windows crate 的 HWND 与 windows-sys 的 HWND 都是 *mut c_void 包装。
-    let raw = hwnd.0 as *mut std::ffi::c_void;
-    let ok = unsafe { SetLayeredWindowAttributes(raw as _, 0, (v * 255.0).round() as u8, LWA_ALPHA) };
+    let raw = hwnd.0 as isize;
+    enable_layered(window);
+    let ok = unsafe {
+        SetLayeredWindowAttributes(raw as _, 0, (v * 255.0).round() as u8, LWA_ALPHA)
+    };
     if ok == 0 {
-        Err("设置透明度失败（窗口可能不是分层窗口）".to_string())
+        Err("系统拒绝了透明度设置".to_string())
     } else {
         Ok(())
     }
@@ -1430,7 +1520,7 @@ fn main() {
             // 放后台线程，避免进程 spawn 阻塞窗口创建；失败原因记日志，前端按状态显示重试。
             std::thread::Builder::new()
                 .name("longrel-autostart".into())
-                .spawn(move || match start_kvm_core(&state) {
+                .spawn(move || match start_kvm_core(&state, false) {
                     Ok(_) => {}
                     Err(e) => {
                         if let Ok(rt) = state.runtime.lock() {
@@ -1449,6 +1539,7 @@ fn main() {
             config_get_password,
             kvm_plan,
             kvm_start,
+            kvm_start_full,
             kvm_autostart,
             kvm_stop,
             kvm_state,
@@ -1474,8 +1565,10 @@ fn main() {
             app_frame_open,
             app_frame_close,
             app_frame_status,
+            app_frame_brief,
             app_frame_next,
             app_mapped_window_open,
+            app_mapped_window_fit,
             app_mapped_window_close,
             app_mapped_window_action,
             app_input_focus,

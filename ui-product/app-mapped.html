@@ -4,78 +4,81 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Longrel 应用映射</title>
-  <link rel="stylesheet" href="tokens.css">
   <style>
-    :root { --color-mapped-accent: var(--color-primary); }
+    /* 无头窗口：整个页面就是应用画面，没有工具条、没有标题栏、没有边框。
+       窗口操作与帧信息都收进右键菜单，画面保持干净。 */
     html, body {
-      margin: 0; height: 100%; overflow: hidden;
-      font-family: var(--font-sans); color: var(--color-text);
-      background: transparent;
-      /* 独立窗口默认不透明底色由 --win-opacity 控制；透明窗口下这块是画面背板 */
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #000;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #e8e8ec; user-select: none;
     }
-    .app { display: flex; flex-direction: column; height: 100%; }
-    .bar {
-      display: flex; align-items: center; gap: 8px;
-      padding: 6px 10px; font-size: 12px;
-      background: var(--color-surface); border-bottom: 1px solid var(--color-border);
-      user-select: none; flex: none;
+    #canvas {
+      display: block; width: 100vw; height: 100vh;
+      object-fit: fill;      /* 窗口尺寸由第一帧尺寸决定，铺满即无黑边 */
+      cursor: crosshair; outline: none;
     }
-    .title { font-weight: 600; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .title .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-      background: var(--color-mapped-accent); margin-right: 6px; vertical-align: 0; }
-    .btn {
-      padding: 5px 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-6);
-      background: transparent; color: var(--color-text); font-size: 12px; cursor: pointer; white-space: nowrap;
+    /* 右键菜单：只在右键时出现，点空白处/其它动作后收起。 */
+    #menu {
+      position: fixed; z-index: 10; min-width: 208px;
+      background: rgba(28,28,32,.96); border: 1px solid rgba(255,255,255,.12);
+      border-radius: 8px; padding: 5px 0; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+      backdrop-filter: blur(8px); font-size: 13px; display: none;
     }
-    .btn:hover { background: var(--color-primary-tint); }
-    .btn--danger:hover { background: var(--color-error-tint, var(--color-warning-tint)); }
-    .opacity { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-secondary); }
-    .opacity input { width: 84px; }
-    .stage { flex: 1; min-height: 0; background: #0b0b0d; display: flex; align-items: center; justify-content: center; }
-    canvas { display: block; max-width: 100%; max-height: 100%; cursor: default; }
-    .hint {
-      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-      color: #cfcfd4; font-size: 13px; text-align: center; pointer-events: none;
-      background: rgba(0,0,0,.55); padding: 12px 18px; border-radius: 8px;
+    #menu .item {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 7px 12px; cursor: pointer; white-space: nowrap;
     }
-    .stage { position: relative; }
+    #menu .item:hover { background: rgba(255,255,255,.10); }
+    #menu .sep { height: 1px; background: rgba(255,255,255,.10); margin: 5px 0; }
+    #menu .info { padding: 6px 12px; color: #9a9aa2; font-size: 11px; font-family: ui-monospace, monospace; line-height: 1.6; }
+    #menu .item.danger { color: #ff8a80; }
+    #menu input[type=range] { width: 96px; }
+    #toast {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      background: rgba(20,20,24,.88); color: #eee; font-size: 12px;
+      padding: 7px 14px; border-radius: 6px; opacity: 0; transition: opacity .18s;
+      pointer-events: none; z-index: 11;
+    }
+    #toast.show { opacity: 1; }
   </style>
 </head>
 <body>
-  <div class="app">
-    <div class="bar">
-      <span class="title"><span class="dot"></span><span id="appName">应用映射</span></span>
-      <span class="opacity">透明度 <input type="range" id="opacity" min="10" max="100" value="100"></span>
-      <button class="btn" id="topBtn" title="窗口置顶">置顶</button>
-      <button class="btn" id="maxBtn" title="最大化 / 还原">最大化</button>
-      <button class="btn" id="minBtn" title="最小化">最小化</button>
-      <button class="btn btn--danger" id="closeBtn" title="关闭窗口">关闭</button>
-    </div>
-    <div class="stage" id="stage">
-      <canvas id="canvas" width="320" height="200" tabindex="0"></canvas>
-      <div class="hint" id="hint">正在连接画面…<br>点一下画面即可用鼠标键盘操作远处的应用</div>
-    </div>
+  <canvas id="canvas" width="320" height="200" tabindex="0"></canvas>
+
+  <div id="menu">
+    <div class="info" id="frameInfo">等待画面…</div>
+    <div class="sep"></div>
+    <div class="item" data-act="always_on_top"><span id="topLabel">置顶</span><span>✓</span></div>
+    <div class="item"><span>透明度</span><input type="range" id="opacity" min="20" max="100" value="100"></div>
+    <div class="item" data-act="maximize"><span>最大化 / 还原</span></div>
+    <div class="item" data-act="minimize"><span>最小化</span></div>
+    <div class="sep"></div>
+    <div class="item" data-act="restore"><span>还原窗口</span></div>
+    <div class="item danger" data-act="close"><span>关闭映射窗口</span></div>
   </div>
+  <div id="toast"></div>
+
   <script>
     const $ = id => document.getElementById(id);
     const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
 
-    // 滚轮保留码：必须与 Rust 侧 input_inject.rs / bridge 一致。
+    // 滚轮保留码：与 Rust 侧 input_inject.rs / bridge 一致。
     const WHEEL_UP = 0xFFFFFFF0;
     const WHEEL_DOWN = 0xFFFFFFF1;
 
-    // 画面状态
     let frameSeq = 0;
     let gotFrame = false;
     let pumping = false;
+    let lastW = 0, lastH = 0;
 
-    // 输入状态快照：keys 是当前按下的键码（VK_*），buttons 是鼠标键位掩码(bit0左 bit1右 bit2中)。
-    // 后端做 diff，只对变化发按下/抬起，所以这里维护"完整当前状态"即可。
+    // 输入状态快照：keys 为当前按下的 VK 码，buttons 为鼠标键位掩码。
+    // 后端做 diff，只对变化发 down/up，所以这里维护"完整当前状态"即可。
     const pressed = new Set();
     let buttons = 0;
-    let pendingWheel = 0; // 滚轮是瞬时事件，用保留码随下一次发送带出
+    let pendingWheel = 0;
+    let lastNx = 0.5, lastNy = 0.5;
 
-    // 键盘事件去抖：把 keydown/keyup 排队，用 rAF 合并成一帧，避免按住键时疯狂重发。
     let inputQueued = false;
     function queueInput() {
       if (inputQueued) return;
@@ -90,11 +93,8 @@
         keys.push(pendingWheel > 0 ? WHEEL_UP : WHEEL_DOWN);
         pendingWheel = 0;
       }
-      try {
-        // nx/ny 用上一次光标位置：键盘/滚轮事件本身不改坐标，
-        // 但 InputDelta 是"完整状态快照"，必须带一个稳定坐标，否则光标会跳到 (0,0)。
-        await invoke('app_input_send', { nx: lastNx, ny: lastNy, buttons, keys });
-      } catch (e) { /* 高频输入失败不打断，后端已记日志 */ }
+      try { await invoke('app_input_send', { nx: lastNx, ny: lastNy, buttons, keys }); }
+      catch (e) { /* 高频输入失败不打断，后端已记日志 */ }
     }
 
     async function sendInputAt(nx, ny) {
@@ -104,14 +104,18 @@
         keys.push(pendingWheel > 0 ? WHEEL_UP : WHEEL_DOWN);
         pendingWheel = 0;
       }
-      try {
-        await invoke('app_input_send', { nx, ny, buttons, keys });
-      } catch (e) { /* 高频输入失败不打断 */ }
+      try { await invoke('app_input_send', { nx, ny, buttons, keys }); }
+      catch (e) { /* 高频输入失败不打断 */ }
     }
 
-    let lastNx = 0.5, lastNy = 0.5;
-
     // ── 画面渲染 ────────────────────────────────────────────────
+    function toast(msg) {
+      const t = $('toast');
+      t.textContent = msg; t.classList.add('show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => t.classList.remove('show'), 1400);
+    }
+
     async function pump() {
       if (pumping) return;
       pumping = true;
@@ -119,10 +123,7 @@
         let buf;
         try {
           buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
-        } catch (e) {
-          $('hint').textContent = '画面接收中断：' + e;
-          break;
-        }
+        } catch (e) { break; }
         if (!buf) continue;
         const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
         if (u8.byteLength === 0) continue;
@@ -140,27 +141,50 @@
           frameSeq = seq;
           if (!gotFrame) {
             gotFrame = true;
-            $('hint').style.display = 'none';
-            // 拿到画面后通知被控端：焦点进入 → arbiter 允许输入转发。
+            lastW = w; lastH = h;
+            // 第一帧按真实宽高把窗口 fit 成内容尺寸 → 铺满、无黑边。
+            fitWindow(w, h);
             focusIn();
           }
-        } catch (e) {
-          $('hint').textContent = '画面解码失败：' + e;
-        }
+          updateFrameInfo(w, h, seq);
+        } catch (e) { /* 单帧解码失败跳过，下一帧继续 */ }
       }
       pumping = false;
+    }
+
+    let frameCount = 0, fpsStart = 0, fps = 0;
+    function updateFrameInfo(w, h, seq) {
+      frameCount += 1;
+      const now = performance.now();
+      if (!fpsStart) fpsStart = now;
+      if (now - fpsStart > 600) {
+        fps = frameCount * 1000 / (now - fpsStart);
+        frameCount = 0; fpsStart = now;
+      }
+      $('frameInfo').textContent = w + '×' + h + ' · ' + fps.toFixed(1) + ' fps';
+    }
+
+    // 让窗口尺寸匹配画面真实尺寸（物理像素）。前端是逻辑像素，
+    // 后端命令会按 devicePixelRatio 换算，避免高分屏下窗口偏小。
+    async function fitWindow(w, h) {
+      if (!invoke) return;
+      const dpr = window.devicePixelRatio || 1;
+      try {
+        await invoke('app_mapped_window_fit', {
+          width: w / dpr, height: h / dpr,
+        });
+      } catch (e) { /* fit 失败不影响画面，用户可手动最大化 */ }
     }
 
     // ── 焦点：驱动 arbiter 进/出 RemoteApp ───────────────────────
     async function focusIn() {
       if (!invoke) return;
-      try { await invoke('app_input_focus', { focused: true }); } catch (e) { /* 未连接时忽略 */ }
+      try { await invoke('app_input_focus', { focused: true }); } catch (e) {}
     }
     async function focusOut() {
       if (!invoke) return;
-      // 失去焦点时清空按键状态：避免残留的"按下"在下次进入时卡住。
       pressed.clear(); buttons = 0; pendingWheel = 0;
-      try { await invoke('app_input_focus', { focused: false }); } catch (e) { /* 忽略 */ }
+      try { await invoke('app_input_focus', { focused: false }); } catch (e) {}
     }
     window.addEventListener('focus', focusIn);
     window.addEventListener('blur', focusOut);
@@ -194,21 +218,19 @@
       else if (e.button === 1) buttons &= ~4;
       sendInputAt(lastNx, lastNy);
     });
-    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('contextmenu', e => { e.preventDefault(); showMenu(e.clientX, e.clientY); });
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
-      // deltaY > 0 = 向下滚；WHEEL_DOWN 保留码。多次快速滚动合并符号。
       pendingWheel = e.deltaY > 0 ? -1 : 1;
       queueInput();
     }, { passive: false });
 
     // ── 键盘输入 ────────────────────────────────────────────────
-    // KeyboardEvent.keyCode 在 Windows 上就是 VK_* 虚拟键码，与注入端 wVk 一致。
     window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { hideMenu(); return; }
       if (e.keyCode === 0) return;
       pressed.add(e.keyCode);
       queueInput();
-      // 阻止浏览器/系统默认动作（空格滚动、Ctrl+W 等），让按键作用到远处应用。
       e.preventDefault();
     });
     window.addEventListener('keyup', e => {
@@ -218,31 +240,49 @@
       e.preventDefault();
     });
 
-    // ── 窗口工具条 ──────────────────────────────────────────────
-    async function action(name, value) {
-      if (!invoke) return;
-      try { await invoke('app_mapped_window_action', { action: name, value }); }
-      catch (e) { $('hint').textContent = '操作失败：' + e; $('hint').style.display = 'block'; }
+    // ── 右键菜单 ────────────────────────────────────────────────
+    function showMenu(x, y) {
+      const m = $('menu');
+      m.style.display = 'block';
+      // 防止菜单超出窗口边界
+      const mx = Math.min(x, window.innerWidth - m.offsetWidth - 4);
+      const my = Math.min(y, window.innerHeight - m.offsetHeight - 4);
+      m.style.left = Math.max(0, mx) + 'px';
+      m.style.top = Math.max(0, my) + 'px';
     }
-    let topOn = false;
-    $('topBtn').addEventListener('click', () => {
-      topOn = !topOn;
-      action('always_on_top');
-      $('topBtn').textContent = topOn ? '取消置顶' : '置顶';
-    });
-    $('maxBtn').addEventListener('click', () => action('maximize'));
-    $('minBtn').addEventListener('click', () => action('minimize'));
-    $('closeBtn').addEventListener('click', () => action('close'));
-    $('opacity').addEventListener('input', e => {
-      const v = Number(e.target.value) / 100;
-      action('opacity', v);
+    function hideMenu() { $('menu').style.display = 'none'; }
+    document.addEventListener('mousedown', e => {
+      if (!$('menu').contains(e.target)) hideMenu();
     });
 
-    // 页面就绪：确保渲染端已连（面板可能已关掉显示），然后开始拉画面。
-    // app_frame_open 内部会替换旧的 FrameView，重复调用是安全的。
+    let topOn = false;
+    async function action(name, value) {
+      if (!invoke) return;
+      try { await invoke('app_mapped_window_action', { action: name, value }); return true; }
+      catch (e) { toast('操作失败：' + e); return false; }
+    }
+    $('menu').querySelectorAll('[data-act]').forEach(el => {
+      el.addEventListener('click', async () => {
+        const act = el.dataset.act;
+        hideMenu();
+        if (act === 'always_on_top') {
+          const ok = await action('always_on_top');
+          if (ok) { topOn = !topOn; $('topLabel').textContent = topOn ? '取消置顶' : '置顶'; }
+          return;
+        }
+        await action(act);
+      });
+    });
+    $('opacity').addEventListener('input', e => {
+      const v = Number(e.target.value) / 100;
+      action('opacity', v); // 失败只在 toast 一闪而过，不常驻盖画面
+    });
+    $('opacity').addEventListener('mousedown', e => e.stopPropagation());
+
+    // 页面就绪：确保渲染端已连，然后开始拉画面。
     async function boot() {
-      if (!invoke) { $('hint').textContent = '预览模式：Tauri 接口未就绪'; return; }
-      try { await invoke('app_frame_open'); } catch (e) { /* 已连着就忽略 */ }
+      if (!invoke) return;
+      try { await invoke('app_frame_open'); } catch (e) {}
       pump();
     }
     boot();

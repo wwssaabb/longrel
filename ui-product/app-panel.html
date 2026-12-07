@@ -39,17 +39,13 @@
     .dialog h3 { font-size: 16px; margin: 0 0 12px; }
     .dialog p { font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
     .dialog .row2 { display: flex; justify-content: flex-end; gap: 8px; }
-    /* 画面框线：强调色描边 + 内侧一圈同色淡影，1px 细线在浅色背景上几乎看不见，
-       2px 才能在真机截图上分辨出「框换色了」。 */
-    .stage { margin: 12px 0 4px; border: 2px solid var(--color-mapped-accent); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-mapped-accent) 35%, transparent); }
-    .stagebar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
     .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--color-mapped-accent); margin-right: 6px; vertical-align: -1px; }
-    .canvaswrap { background: #0b0b0d; display: flex; align-items: center; justify-content: center; min-height: 160px; }
-    .canvaswrap canvas { max-width: 100%; display: block; }
+    /* 帧信息常驻顶栏左侧：分辨率与帧率一眼可见，不再占画面区。 */
+    #frameInfo { font-size: 12px; font-weight: 400; font-family: var(--font-mono); color: var(--color-text-secondary); margin-left: 12px; }
   </style>
 </head>
 <body>
-  <div class="bar">应用映射<span id="accentTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
+  <div class="bar">应用映射<span id="frameInfo">等待画面…</span><span id="accentTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
   <div class="main">
     <p class="sub">把另一台电脑上开着的窗口，放到这台电脑上用。</p>
     <div class="peerbar">
@@ -64,16 +60,6 @@
     <div class="notice" id="notice" hidden></div>
     <div class="offline" id="offline" hidden></div>
     <div id="list"></div>
-    <div class="stage" id="stage" hidden>
-      <div class="stagebar">
-        <span class="count" id="frameInfo">等待画面…</span>
-        <span style="display:flex;gap:8px">
-          <button class="btn" id="openMapped">打开独立窗口</button>
-          <button class="btn btn--ghost" id="frameStop">停止显示</button>
-        </span>
-      </div>
-      <div class="canvaswrap"><canvas id="canvas" width="320" height="200"></canvas></div>
-    </div>
     <div class="status" id="status"></div>
     <div class="footer">这台是控制端 · 列表由对端筛选，只显示可见的、非系统窗口。</div>
   </div>
@@ -97,11 +83,9 @@
 
     let view = null;
     let busy = false;
-    // F7 画面：streaming 是前端开关，frameSeq 用于去重（后端只推更新的帧）。
-    let streaming = false;
-    let frameSeq = 0;
-    let frameCount = 0;
-    let fpsStart = 0;
+    // 面板不渲染画面：画面在独立窗口里。这里只定时取后端帧信息显示到顶栏。
+    let lastReceived = 0;
+    let fpsLast = 0;
 
     function peerName(p) { return p ? p.name : '另一台电脑'; }
 
@@ -207,8 +191,8 @@
       try {
         render(await invoke('app_panel_mount', { windowId: id }));
         const w = view.windows.find(x => x.id === id);
-        $('status').textContent = '已挂载「' + (w ? w.label : '') + '」。正在接收画面…';
-        startDisplay();
+        $('status').textContent = '已挂载「' + (w ? w.label : '') + '」。正在打开独立窗口…';
+        await openMapped();
       } catch (e) { $('status').textContent = '挂载失败：' + e; }
       finally { busy = false; render(view); }
     }
@@ -219,7 +203,7 @@
       render(view);
       try {
         render(await invoke('app_panel_unmount'));
-        await stopDisplay();
+        await closeMapped();
         $('status').textContent = '已取消挂载。窗口回到另一台电脑的屏幕上。';
       } catch (e) { $('status').textContent = '取消挂载失败：' + e; }
       finally { busy = false; render(view); }
@@ -232,82 +216,42 @@
         $('status').textContent = '现在看的是「' + peerName(view.peers.find(p => p.seat === seat)) + '」。';
       } catch (err) { $('status').textContent = '切换对端失败：' + err; }
     });
-    async function startDisplay() {
-      if (!invoke) { $('status').textContent = '预览模式：无法接收画面'; return; }
-      if (streaming) return;
+    // 挂载即开窗：画面与交互都在独立窗口里，面板只负责列表和帧信息。
+    async function openMapped() {
+      if (!invoke) return;
+      try { await invoke('app_frame_open'); } catch (e) { /* 失败由开窗命令再报 */ }
       try {
-        await invoke('app_frame_open');
+        await invoke('app_mapped_window_open');
+        $('status').textContent = '独立窗口已打开。在画面上点右键可以置顶、调透明度、最大最小化、关闭。';
       } catch (e) {
-        $('status').textContent = '开始接收失败：' + e;
-        return;
+        $('status').textContent = '打开独立窗口失败：' + e;
       }
-      streaming = true;
-      frameSeq = 0;
-      frameCount = 0;
-      fpsStart = performance.now();
-      $('stage').hidden = false;
+    }
+
+    async function closeMapped() {
+      if (!invoke) return;
+      try { await invoke('app_mapped_window_close'); } catch (e) { /* 窗口可能已关 */ }
+      try { await invoke('app_frame_close'); } catch (e) { /* 停止失败不影响界面 */ }
+      lastReceived = 0;
       $('frameInfo').textContent = '等待画面…';
-      pump();
     }
 
-    async function stopDisplay() {
-      if (!streaming) { $('stage').hidden = true; return; }
-      streaming = false;
-      $('stage').hidden = true;
-      if (invoke) { try { await invoke('app_frame_close'); } catch (e) { /* 停止失败不影响界面 */ } }
+    // 顶栏帧信息：只读后端累计帧数与最新尺寸，前端按间隔算 fps。
+    // 面板不解码、不渲染画面，避免和独立窗口重复占 CPU。
+    async function pollFrameInfo() {
+      if (!invoke || document.hidden) return;
+      try {
+        const b = await invoke('app_frame_brief');
+        if (!b.width) { $('frameInfo').textContent = '等待画面…'; return; }
+        const now = performance.now();
+        let fps = 0;
+        if (fpsLast && now > fpsLast) fps = (b.received - lastReceived) * 1000 / (now - fpsLast);
+        lastReceived = b.received;
+        fpsLast = now;
+        $('frameInfo').textContent = b.width + '×' + b.height + ' · ' + fps.toFixed(1) + ' fps';
+      } catch (_) { /* 面板不显示画面时取不到也正常 */ }
     }
-
-    // Tauri 的二进制响应通常是 ArrayBuffer；这里兼容视图/数组两种退化形态，
-    // 免得某次调用序列化成 JSON 数组时整个画面逻辑直接崩掉。
-    function toBytes(buf) {
-      if (!buf) return null;
-      if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
-      if (ArrayBuffer.isView(buf)) return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-      if (Array.isArray(buf)) return new Uint8Array(buf);
-      return null;
-    }
-
-    async function pump() {
-      while (streaming) {
-        let buf;
-        try {
-          buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
-        } catch (e) {
-          $('status').textContent = '画面接收中断：' + e;
-          streaming = false;
-          $('stage').hidden = true;
-          return;
-        }
-        if (!streaming) return;
-        // 空返回 = 这段时间没有新帧（对端没在推或还没挂载），继续等。
-        const u8 = toBytes(buf);
-        if (!u8 || u8.byteLength === 0) continue;
-        try {
-          const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-          const seq = Number(dv.getBigUint64(0));
-          const w = dv.getUint32(8);
-          const h = dv.getUint32(12);
-          const blob = new Blob([u8.subarray(16)], { type: 'image/jpeg' });
-          const bmp = await createImageBitmap(blob);
-          const canvas = $('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          canvas.getContext('2d').drawImage(bmp, 0, 0);
-          bmp.close();
-          frameSeq = seq;
-          frameCount += 1;
-          const now = performance.now();
-          if (now - fpsStart > 500) {
-            const fps = frameCount * 1000 / (now - fpsStart);
-            $('frameInfo').textContent = w + '×' + h + ' · ' + fps.toFixed(1) + ' fps · 第 ' + seq + ' 帧';
-            frameCount = 0;
-            fpsStart = now;
-          }
-        } catch (e) {
-          $('status').textContent = '画面解码失败：' + e;
-        }
-      }
-    }
+    setInterval(pollFrameInfo, 600);
 
     // 设置页保存后这个面板不会重新加载，所以三条路一起兜：
     // 拿焦点时立刻读一次；每 800ms 轮询一次（设置页就在旁边，改完不用点回来）；
@@ -326,13 +270,6 @@
     }
     setInterval(autoRefresh, 3000);
 
-    $('frameStop').addEventListener('click', () => { stopDisplay(); });
-    $('openMapped').addEventListener('click', async () => {
-      try {
-        await invoke('app_mapped_window_open');
-        $('status').textContent = '独立窗口已打开，可以像本地程序一样操作它。';
-      } catch (e) { $('status').textContent = '打开独立窗口失败：' + e; }
-    });
     $('refresh').addEventListener('click', refresh);
 
     load();
