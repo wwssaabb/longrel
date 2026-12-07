@@ -167,7 +167,7 @@
 - `launcher/src-tauri/src/main.rs`：新增 6 个命令 —— `app_panel_open`（创建/聚焦独立面板窗口）、`app_panel_view`（纯读）、`app_panel_select_peer`（切对端先清清单防串台）、`app_panel_refresh`（真实 TCP 拉清单）、`app_panel_mount` / `app_panel_unmount`（有真实清单才发协议，失败如实报错）；面板独立 Mutex，不与看门狗/更新共享锁。
 - `ui-product/index.html`：KVM 连接区新增「应用映射」次按钮（位置对应 `ui/STATES.md` §1.3 已连接态）。
 - `ui-product/app-panel.html`（新文件）：独立面板页，文案严格照 `ui/STATES.md` §2 —— 对端选择器（编号·名字·地址·状态）、`{name}上的窗口` + 数量、刷新、常驻说明、挂载在别台提示、空态/离线条、挂载/✓ 已挂载按钮、取消挂载确认框（读 `no_unmount_confirm`）、页脚。所有用户输入经 HTML 转义。
-- **诚实边界**：面板"可点开"= 入口与数据链路已接通；跨机 appstream 数据通道（F5/F7）未实现，控制面板直连对端 38117 在多数网络下不可达。本机 GUI 会话点「刷新」已能拿到真实窗口（见下节生产注入）；跨机仍会连接失败，UI 明确显示错误，不冒充功能可用。WGC 抓帧 / 输入注入 / 编码渲染仍未接线。
+- **诚实边界**：面板"可点开"= 入口与数据链路已接通；控制口 38117、帧口 38118、渲染口 38119 现均可由被控端显式开启 LAN 绑定（`--control-lan` / `--frame-lan` / `--render-lan`，由 launcher 的 `lan_control` 开关驱动，默认关闭），控制口带私网准入（公网连接直接拒绝），MSI 三条防火墙规则均限定 `localSubnet`。本机 GUI 会话点「刷新」已能拿到真实窗口（见下节生产注入）；跨机仍需在被控端开启开关并完成两机真机联调后才算验证通过，当前尚未做跨机联调，不写成"已验证跨机可用"。WGC 抓帧 / 输入注入 / 编码渲染仍未接线。
 - 验证：launcher 129 项（lib 29 + 集成 100）全绿；默认四 crate 191 项全绿；`cargo check --bins` 通过。
 
 ### bridge 生产进程注入 Win32 真枚举 provider（✅ 本机 GUI 会话实测通过）
