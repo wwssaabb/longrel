@@ -107,6 +107,16 @@ pub fn detach_message(window_id: WindowId, seq: u64) -> AppMessage {
     AppMessage::AppDetach { window_id, seq }
 }
 
+/// 构造高亮框改色消息（无障碍：色弱用户自选醒目色）。
+pub fn accent_message(hex: &str, seq: u64) -> AppMessage {
+    AppMessage::AppAccent { hex: hex.to_string(), seq }
+}
+
+/// 把高亮框颜色送到采集端。失败如实返回，由命令层决定是否影响本地设置。
+pub fn send_accent(addr: &str, hex: &str, seq: u64) -> Result<(), String> {
+    send_and_confirm(addr, accent_message(hex, seq))
+}
+
 /// 由配置里的对端地址拼 bridge 端口。地址为空时 fail-closed。
 pub fn bridge_addr(peer_address: &str) -> Result<String, String> {
     let host = peer_address.trim();

@@ -32,6 +32,10 @@ pub enum AppMessage {
     /// 更新 A 机发布白名单（V2，F18）。
     #[serde(rename = "app_published")]
     AppPublished { exes: Vec<String>, seq: u64 },
+    /// 更新画面里被映射窗口的高亮框颜色（无障碍：色弱用户自选醒目色）。
+    /// 采集端就地更新共享原子，下一帧生效，不重启采集、不黑屏。
+    #[serde(rename = "app_accent")]
+    AppAccent { hex: String, seq: u64 },
 
     // --- A(宿主) → B(控制端) ---
     /// 窗口清单响应。
@@ -61,6 +65,7 @@ impl AppMessage {
             | AppMessage::AppFocus { seq, .. }
             | AppMessage::AppLaunch { seq, .. }
             | AppMessage::AppPublished { seq, .. }
+            | AppMessage::AppAccent { seq, .. }
             | AppMessage::AppWindows { seq, .. }
             | AppMessage::AppAttached { seq, .. }
             | AppMessage::AppLaunched { seq, .. }
@@ -92,6 +97,19 @@ mod tests {
     }
 
     #[test]
+    fn app_accent_roundtrip() {
+        let msg = AppMessage::AppAccent { hex: "#ff5500".into(), seq: 12 };
+        let s = serde_json::to_string(&msg).unwrap();
+        assert_eq!(s, "{\"type\":\"app_accent\",\"hex\":\"#ff5500\",\"seq\":12}");
+        let back: AppMessage = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, msg);
+        assert_eq!(back.seq(), 12);
+        // 恢复默认：空串也必须能过线，让采集端把框去掉。
+        let clear = AppMessage::AppAccent { hex: "".into(), seq: 13 };
+        let s = serde_json::to_string(&clear).unwrap();
+        assert_eq!(serde_json::from_str::<AppMessage>(&s).unwrap(), clear);
+    }
+
     fn app_attach_roundtrip() {
         let msg = AppMessage::AppAttach { window_id: WindowId(42), seq: 9 };
         let s = serde_json::to_string(&msg).unwrap();
@@ -133,6 +151,7 @@ mod tests {
             AppMessage::AppFocus { window_id: WindowId(1), focused: true, seq: 1 },
             AppMessage::AppLaunch { exe: "x".into(), args: "".into(), seq: 1 },
             AppMessage::AppPublished { exes: vec![], seq: 1 },
+            AppMessage::AppAccent { hex: "#ff5500".into(), seq: 1 },
             AppMessage::AppWindows { windows: vec![], seq: 1 },
             AppMessage::AppAttached { window_id: WindowId(1), seq: 1 },
             AppMessage::AppFrameMeta(FrameMeta { window_id: WindowId(1), cw: 1, ch: 1, dpi: 96, seq: 1 }),

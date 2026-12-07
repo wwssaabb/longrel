@@ -16,8 +16,9 @@
 
 #![cfg(all(windows, feature = "local-capture"))]
 
+use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
 /// 采集帧率上限。WGC 只在内容变化时出帧，这里只是"再来也不超过"的上限。
-const CAPTURE_FPS_CAP: u32 = 30;
+const CAPTURE_FPS_CAP: u32 = 60;
 
 /// 等采集线程报告启动结果的上限。WGC 建采集通常几十毫秒，
 /// 超过这个数说明卡在别处了，不能再让控制端干等。
@@ -49,11 +50,32 @@ pub struct LocalCapture {
     /// 上行端点（bridge 自己的 38118）。`None` = 帧通道没起来，采了也没处送。
     uplink: Option<FrameEndpoint>,
     current: Mutex<Option<Running>>,
+    /// 高亮框颜色（0x00RRGGBB，0=不画）。所有采集线程共享同一个原子：
+    /// 首帧前 / 采集中改色都只更新这里，下一帧自动生效，不需要重启采集。
+    border: Arc<AtomicU32>,
 }
 
 impl LocalCapture {
     pub fn new(uplink: Option<FrameEndpoint>) -> Self {
-        Self { uplink, current: Mutex::new(None) }
+        Self { uplink, current: Mutex::new(None), border: Arc::new(AtomicU32::new(0)) }
+    }
+
+    /// 设置画面高亮框颜色（`#rrggbb`）。只接受合法六位十六进制，
+    /// 非法值 fail-closed（保持原色），绝不让配置输入把画面画成乱色。
+    pub fn set_border(&self, hex: &str) -> Result<(), String> {
+        // 空串 = 恢复默认（不画框）。设置页的「恢复默认」就发这个，
+        // 当成非法色拒绝会让用户永远去掉不了框。
+        if hex.trim().is_empty() {
+            self.border.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
+        match kvm_appstream::frame_view::parse_border_color(hex) {
+            Some(rgb) => {
+                self.border.store(rgb, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            None => Err(format!("高亮框颜色非法：{}（需 #rrggbb）", hex)),
+        }
     }
 
     /// 本机采集是否可用（feature 编译进来 + 帧通道就绪）。
@@ -89,8 +111,11 @@ impl LocalCapture {
 
         let (result_tx, result_rx) = channel::<Result<(u32, u32), String>>();
         let (stop_tx, stop_rx) = channel::<()>();
+        // 边框色原子按 Arc 克隆进采集线程：设置页改色只改这个原子，
+        // 正在跑的采集下一帧就读到新色，不需要卸载重挂。
+        let border = Arc::clone(&self.border);
         let worker = thread::spawn(move || {
-            match wgc_publisher::start(window.0, capture_config(), uplink, encode_config()) {
+            match wgc_publisher::start(window.0, capture_config(), uplink, encode_config(border)) {
                 Ok(publisher) => {
                     let size = publisher.size();
                     let _ = result_tx.send(Ok(size));
@@ -167,7 +192,7 @@ fn capture_config() -> CaptureConfig {
         height: 1,
         monitor_hz: 60,
         config_fps_cap: CAPTURE_FPS_CAP,
-        buffer_seconds: 2,
+        buffer_seconds: 1,
     }
 }
 
@@ -176,13 +201,31 @@ fn capture_config() -> CaptureConfig {
 /// 与渲染端默认值一致（1280 宽 / q70）。为什么必须一致：渲染端拿到的是已经
 /// 编好的 JPEG，它不再有降采样机会；采集端若编成 1920 宽，跨机带宽会翻三倍，
 /// 若编成 640 宽，远端文字就糊了。
-fn encode_config() -> EncodeConfig {
-    EncodeConfig { max_width: 1280, quality: 70 }
+fn encode_config(border: Arc<AtomicU32>) -> EncodeConfig {
+    EncodeConfig { max_width: 1280, quality: 70, border: Some(border) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// 高亮框：非法色 fail-closed，空串=恢复默认（去掉框）。
+    /// 真机上"恢复默认"曾因空串被当成非法色拒绝，用户永远去不掉框。
+    #[test]
+    fn set_border_accepts_hex_and_empty_and_rejects_garbage() {
+        let cap = LocalCapture::new(None);
+        assert_eq!(cap.border.load(Ordering::Relaxed), 0, "默认不画框");
+        cap.set_border("#ff5500").unwrap();
+        assert_eq!(cap.border.load(Ordering::Relaxed), 0xFF5500);
+        // 改色不重启采集：只动原子
+        cap.set_border("#00ff00").unwrap();
+        assert_eq!(cap.border.load(Ordering::Relaxed), 0x00FF00);
+        cap.set_border("").unwrap();
+        assert_eq!(cap.border.load(Ordering::Relaxed), 0, "恢复默认必须清掉框");
+        assert!(cap.set_border("red").is_err(), "非法色必须拒绝");
+        assert_eq!(cap.border.load(Ordering::Relaxed), 0, "非法色不能污染当前值");
+    }
 
     /// 不存在的窗口：必须报错，且不能留下"正在采集"的假状态。
     #[test]

@@ -474,6 +474,9 @@ fn handle_client(
                     // 顺序反过来的话，采集起不来也已经 ack 了，控制端会以为挂上了、
                     // 却永远黑屏——那是最坏的假成功。
                     let mut refusal: Option<(WindowId, String)> = None;
+                    // 改色失败与挂载失败分开：改色不需要回滚挂载，
+                    // 借用 refusal 会在 detach(WindowId(0)) 时误伤状态。
+                    let mut accent_error: Option<String> = None;
                     for effect in &app_out.effects {
                         match effect {
                             ProtocolEffect::Attach(window) => {
@@ -489,6 +492,12 @@ fn handle_client(
                                     if let Err(e) = capture.begin(*window) {
                                         refusal = Some((*window, e));
                                     }
+                                }
+                            }
+                            ProtocolEffect::Accent(hex) => {
+                                // 改色必须回错误：非法值静默丢掉会让用户以为设置生效了。
+                                if let Err(e) = capture.set_border(hex) {
+                                    accent_error = Some(e);
                                 }
                             }
                             ProtocolEffect::Detach(window) => {
@@ -507,8 +516,8 @@ fn handle_client(
                             }
                         }
                     }
-                    let responses = match refusal {
-                        Some((window, reason)) => {
+                    let responses = match (refusal, accent_error) {
+                        (Some((window, reason)), _) => {
                             // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
                             // 控制端却永远等不到画面。
                             let _ = frame.lock().unwrap().detach(window);
@@ -518,7 +527,12 @@ fn handle_client(
                             );
                             vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
                         }
-                        None => app_out.responses.clone(),
+                        (None, Some(reason)) => {
+                            // 非法颜色：如实回错误，不改任何挂载/画面状态。
+                            eprintln!("bridge: 高亮框改色失败：{}", reason);
+                            vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
+                        }
+                        (None, None) => app_out.responses.clone(),
                     };
                     // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
                     let write_ok = responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())

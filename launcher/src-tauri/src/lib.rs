@@ -18,6 +18,19 @@ pub mod supervisor;
 pub mod updater;
 pub mod watchdog;
 
+/// 改色结果：本地生效值 + 是否同步到采集端。
+///
+/// 为什么分开：颜色既写本地配置（面板 UI 用），也要送到采集端（画面里的框用）。
+/// 对端没连上时本地仍然生效，但框不会变——必须如实告诉用户，不能让"设置成功"
+/// 掩盖"画面没变"。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccentResult {
+    /// 后端实际生效的六位小写色值；空串 = 跟随主题主色（不画框）。
+    pub effective: String,
+    /// 采集端同步状态："synced" / "skipped_no_peer" / "failed:<原因>"。
+    pub remote: String,
+}
+
 /// 启动器元数据，前端「关于」与诊断包使用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppMeta {

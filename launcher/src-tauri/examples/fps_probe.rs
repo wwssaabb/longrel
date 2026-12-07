@@ -10,7 +10,8 @@
 
 use kvm_appstream::{FrameView, RenderConfig, WindowId};
 use kvm_launcher::app_transport::{
-    attach_message, bridge_addr, detach_message, render_addr, request_windows, send_and_confirm,
+    accent_message, attach_message, bridge_addr, detach_message, render_addr, request_windows,
+    send_and_confirm,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -62,6 +63,14 @@ fn main() {
         eprintln!("挂载失败：{e}");
         std::process::exit(2);
     }
+    // 可选参数 3：#rrggbb，验证「改色 → 画面框变色」整条链路。
+    if let Some(hex) = std::env::args().nth(3) {
+        if let Err(e) = send_and_confirm(&bridge, accent_message(&hex, base + 10)) {
+            eprintln!("设置框色失败：{e}");
+            std::process::exit(2);
+        }
+        println!("已设置画面框色：{hex}");
+    }
 
     let (host, port) = match render_addr("127.0.0.1") {
         Ok(v) => v,
@@ -85,11 +94,23 @@ fn main() {
     let mut seq = 0u64;
     let mut frames = 0u64;
     let mut bytes = 0usize;
+    // 可选参数 4：把最后一帧 JPEG 存盘，用来核验画面里的框颜色。
+    let dump_path = std::env::args().nth(4);
+    let mut last_jpeg: Option<Vec<u8>> = None;
     while started.elapsed() < Duration::from_secs(secs) {
         if let Some(f) = view.next(seq, Duration::from_millis(500)) {
             seq = f.seq;
             frames += 1;
             bytes += f.jpeg.len();
+            if dump_path.is_some() {
+                last_jpeg = Some(f.jpeg.clone());
+            }
+        }
+    }
+    if let (Some(path), Some(jpeg)) = (dump_path, last_jpeg) {
+        match std::fs::write(&path, &jpeg) {
+            Ok(()) => println!("已保存末帧：{path}（{} 字节）", jpeg.len()),
+            Err(e) => eprintln!("保存末帧失败：{e}"),
         }
     }
     let elapsed = started.elapsed().as_secs_f64();

@@ -104,6 +104,8 @@ impl FrameCodec for RawBgraCodec {
 pub struct JpegCodec {
     max_width: u32,
     quality: u8,
+    /// 高亮框颜色（共享原子，改色即时生效）；None = 不画框。
+    border: Option<crate::frame_view::BorderColor>,
 }
 
 /// 与渲染端默认值保持一致，避免"采集端编小了、渲染端还想放大"的无意义损失。
@@ -115,6 +117,20 @@ impl JpegCodec {
         Self {
             max_width: max_width.max(1),
             quality: quality.clamp(1, 100),
+            border: None,
+        }
+    }
+
+    /// 带共享边框色的编码器。颜色随 `AtomicU32` 变化，下一帧就画新色。
+    pub fn with_border(
+        max_width: u32,
+        quality: u8,
+        border: crate::frame_view::BorderColor,
+    ) -> Self {
+        Self {
+            max_width: max_width.max(1),
+            quality: quality.clamp(1, 100),
+            border: Some(border),
         }
     }
 }
@@ -127,17 +143,25 @@ impl Default for JpegCodec {
 
 /// 采集端编码参数。集中成一个结构体，避免 `start()` 再多两个位置参数
 /// （两个 u32/u8 挨在一起，调换顺序编译器不会报错，但会把画面编成噪点）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct EncodeConfig {
     /// 编码前降采样的目标最大宽度；源更窄时不放大。
     pub max_width: u32,
     /// JPEG 质量（1–100）。
     pub quality: u8,
+    /// 高亮框颜色（共享原子，改色即时生效）；None = 不画框。
+    /// 用 Arc 而非 Copy 的 u32：设置页改色时 bridge 只更新这个原子，
+    /// 不必重启采集（重启会黑屏，且丢失当前 seq）。
+    pub border: Option<crate::frame_view::BorderColor>,
 }
 
 impl Default for EncodeConfig {
     fn default() -> Self {
-        Self { max_width: DEFAULT_ENCODE_MAX_WIDTH, quality: DEFAULT_JPEG_QUALITY }
+        Self {
+            max_width: DEFAULT_ENCODE_MAX_WIDTH,
+            quality: DEFAULT_JPEG_QUALITY,
+            border: None,
+        }
     }
 }
 
@@ -147,13 +171,19 @@ impl FrameCodec for JpegCodec {
     }
 
     fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError> {
-        let scaled = crate::frame_view::downscale_bgra(
+        let mut scaled = crate::frame_view::downscale_bgra(
             &frame.bgra,
             frame.width,
             frame.height,
             self.max_width,
         )
         .map_err(|_| CodecError::InvalidFrame)?;
+        // 高亮框画在 JPEG 编码之前：随画面传到对端，且改色下一帧生效。
+        // 4px 是 JPEG(q70) 压缩后仍醒目的宽度（1-2px 会被压成一条虚线）。
+        if let Some(border) = &self.border {
+            let color = border.load(std::sync::atomic::Ordering::Relaxed);
+            crate::frame_view::draw_border_rgb(&mut scaled.rgb, scaled.width, scaled.height, color, 4);
+        }
         let jpeg = crate::frame_view::encode_jpeg(
             &scaled.rgb,
             scaled.width,

@@ -39,6 +39,8 @@ pub enum ProtocolEffect {
     Launch { exe: String, args: String },
     /// 更新发布白名单（F18）。
     Publish(Vec<String>),
+    /// 更新高亮框颜色（无障碍：色弱用户自选醒目色）。
+    Accent(String),
 }
 
 /// 会话协议状态机：包住 `SessionArbiter`，把 AppMessage 翻译成 effect + 状态转移。
@@ -77,6 +79,8 @@ impl ProtocolSession {
                 ProtocolEffect::Launch { exe: exe.clone(), args: args.clone() }
             }
             AppMessage::AppPublished { exes, .. } => ProtocolEffect::Publish(exes.clone()),
+            // 改色不受挂载状态限制：设置页可能在挂载前改色，也要生效。
+            AppMessage::AppAccent { hex, .. } => ProtocolEffect::Accent(hex.clone()),
             AppMessage::AppAttach { window_id, .. } => {
                 match self.arbiter.mounted {
                     Some(existing) if existing != *window_id => {
@@ -172,6 +176,22 @@ mod tests {
             rect: Rect { x: 0, y: 0, w: 10, h: 10 }, dpi: 96,
         }];
         assert_eq!(s.handle(&AppMessage::AppWindows { windows, seq: 2 }), ProtocolEffect::Accepted);
+    }
+
+    #[test]
+    fn accent_works_without_mount_and_advances_seq() {
+        let mut s = ProtocolSession::new();
+        // 改色不受挂载状态限制：用户可能在挂载前就选好颜色。
+        assert_eq!(
+            s.handle(&AppMessage::AppAccent { hex: "#ff5500".into(), seq: 1 }),
+            ProtocolEffect::Accent("#ff5500".into())
+        );
+        assert_eq!(s.snapshot().1, None, "改色不能改变挂载状态");
+        // 旧 seq 必须被拒，否则拖动取色器连发时旧色会覆盖新色。
+        assert_eq!(
+            s.handle(&AppMessage::AppAccent { hex: "#000000".into(), seq: 1 }),
+            ProtocolEffect::Reject("duplicate_or_stale_seq".into())
+        );
     }
 
     #[test]

@@ -981,6 +981,20 @@ fn app_panel_mount(
     };
     let id = WindowId(window_id);
     send_and_confirm(&addr, attach_message(id, seq))?;
+    // 挂载后补发当前框色：bridge 重启会丢掉内存里的颜色，用户在挂载前改的色
+    // 也要在出画时生效。发失败不回滚挂载——框色是外观项，画面本身仍可用，
+    // 但错误必须打日志，不能静默。
+    let accent = kvm_launcher::config::normalize_accent(&config.mapped_accent);
+    if !accent.is_empty() {
+        let accent_seq = state
+            .panel
+            .lock()
+            .map_err(|e| e.to_string())?
+            .next_seq();
+        if let Err(e) = kvm_launcher::app_transport::send_accent(&addr, &accent, accent_seq) {
+            eprintln!("app_panel_mount: 框色同步失败（画面仍可显示）：{}", e);
+        }
+    }
     let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
     if !panel.mount(id) {
         return Err("窗口不在当前清单里，挂载被拒绝".to_string());
@@ -1142,15 +1156,38 @@ fn app_panel_accent() -> String {
 fn app_panel_set_accent(
     hex: String,
     state: tauri::State<'_, LauncherState>,
-) -> Result<String, String> {
+) -> Result<kvm_launcher::AccentResult, String> {
     let path = config_path();
     let mut config = load_config(&path);
     let effective = kvm_launcher::config::set_accent(&mut config, &hex);
     save_config(&path, &config).map_err(|e| e.to_string())?;
     if let Ok(mut cached) = state.config.lock() {
-        *cached = config;
+        *cached = config.clone();
     }
-    Ok(effective)
+
+    // 同步到采集端：框画在画面里（不是面板 UI），所以颜色必须到 bridge 才看得到。
+    // 本地配置已经生效，远端失败不能回滚本地——但要如实回报，让用户知道画面还没变。
+    let remote = if config.peer_address.trim().is_empty() {
+        "skipped_no_peer".to_string()
+    } else {
+        let addr = match kvm_launcher::app_transport::bridge_addr(&config.peer_address) {
+            Ok(a) => a,
+            Err(e) => format!("failed:{}", e),
+        };
+        if addr.starts_with("failed:") {
+            addr
+        } else {
+            let seq = match state.panel.lock() {
+                Ok(mut p) => p.next_seq(),
+                Err(e) => return Err(format!("面板状态锁损坏：{}", e)),
+            };
+            match kvm_launcher::app_transport::send_accent(&addr, &effective, seq) {
+                Ok(()) => "synced".to_string(),
+                Err(e) => format!("failed:{}", e),
+            }
+        }
+    };
+    Ok(kvm_launcher::AccentResult { effective, remote })
 }
 
 fn main() {

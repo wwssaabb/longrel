@@ -35,6 +35,11 @@ impl LocalCapture {
     }
 
     pub fn shutdown(&self) {}
+
+    /// 高亮框颜色：本版本不采集画面，收下即可（保持与真实现同签名）。
+    pub fn set_border(&self, _hex: &str) -> Result<(), String> {
+        Err("本版本未编译本机采集，无法设置画面高亮框".to_string())
+    }
 }
 
 #[cfg(test)]

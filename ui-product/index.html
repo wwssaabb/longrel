@@ -51,7 +51,7 @@
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
     <div class="field">
-      <label for="mappedAccent">映射应用强调色（已挂载那一行的边框与画面框线）</label>
+      <label for="mappedAccent">映射窗口高亮框颜色（画在画面里，色弱/色盲可自选醒目的颜色）</label>
       <div class="row" style="margin:0;gap:10px">
         <input type="color" id="mappedAccent" value="#0f6cbd"
                style="width:56px;height:32px;padding:0;border:1px solid var(--color-border);border-radius:6px;background:var(--color-bg);flex:0 0 auto">
@@ -130,8 +130,8 @@
       const hex = $('mappedAccent').value;
       $('accentNow').textContent = accentCustom ? hex + '（自定义）' : hex + '（跟随主题主色）';
       $('accentHint').textContent = accentCustom
-        ? '已自定义，选完立即生效：映射面板的已挂载行和画面框线都会用这个颜色。点「恢复默认」回到跟随主题主色。'
-        : '现在跟随主题主色。点左边色块选一个颜色即可自定义，选完立即生效，不用再点保存。';
+        ? '选完立即生效：采集端会把这个颜色画在被挂载窗口的画面边缘，随画面传到对端；映射面板的已挂载行也用这个颜色。点「恢复默认」去掉画面框。'
+        : '现在跟随主题主色（画面不画框）。点左边色块选一个醒目的颜色即可自定义，不用再点保存。';
     }
 
     function fill(c) {
@@ -179,12 +179,22 @@
     async function commitAccent(hex) {
       if (!invoke) return;
       try {
-        const effective = await invoke('app_panel_set_accent', { hex });
+        const res = await invoke('app_panel_set_accent', { hex });
+        // 兼容旧后端（返回字符串）：远端同步状态未知时如实说未知。
+        const effective = typeof res === 'string' ? res : res.effective;
+        const remote = typeof res === 'string' ? 'unknown' : res.remote;
         accentCustom = !!effective;
         $('mappedAccent').value = effective || DEFAULT_ACCENT;
         renderAccentState();
-        status.textContent = '映射强调色已生效：' + (effective ? effective : '跟随主题主色') + '（映射面板会自动跟上）';
-        status.className = 'status ok';
+        const remoteHint = remote === 'synced'
+          ? '画面里的框已同步'
+          : remote === 'skipped_no_peer'
+            ? '本地已生效；没填对端地址，画面框不会变'
+            : remote === 'unknown'
+              ? '本地已生效；旧版本后端不会同步画面框'
+              : '本地已生效，但对端同步失败：' + remote.replace(/^failed:/, '');
+        status.textContent = '映射框颜色：' + (effective ? effective : '跟随主题主色') + '。' + remoteHint;
+        status.className = remote === 'synced' || remote === 'skipped_no_peer' ? 'status ok' : 'status';
       } catch (e) {
         status.textContent = '颜色没保存成功：' + e;
         status.className = 'status';

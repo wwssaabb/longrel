@@ -13,7 +13,7 @@
 
 use std::io;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,6 +134,60 @@ pub fn downscale_bgra(src: &[u8], width: u32, height: u32, max_width: u32) -> Re
         }
     }
     Ok(ScaledRgb { width: out_w, height: out_h, rgb })
+}
+
+/// 被映射窗口高亮框的颜色（0x00RRGGBB），共享给采集线程。
+///
+/// 无障碍用途：色弱/色盲用户可以选一个醒目色，让"当前映射了哪个窗口"一眼可见。
+/// 用 `AtomicU32` 而不是配置快照，是为了改色后下一帧就生效——重启采集会黑屏，
+/// 而且用户正盯着画面，不能让他等。0 表示不画框。
+pub type BorderColor = Arc<AtomicU32>;
+
+/// 解析 `#rrggbb` 为 0x00RRGGBB。无效输入返回 `None`（fail-closed：不画框，
+/// 而不是画一个猜出来的颜色）。
+pub fn parse_border_color(hex: &str) -> Option<u32> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
+}
+
+/// 在紧凑 RGB 帧四周画一圈高亮框（就地修改）。
+///
+/// 画在编码**之前**，所以框随画面一起编进 JPEG、传到对端——这是用户看到的框，
+/// 不是本地 UI 叠加层。`thickness` 按编码后的像素计，JPEG 有损会吃掉细线，
+/// 所以默认取 4px 这种"压缩后仍醒目"的宽度。
+pub fn draw_border_rgb(rgb: &mut [u8], width: u32, height: u32, color: u32, thickness: u32) {
+    if color == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    if rgb.len() < w * h * 3 {
+        return;
+    }
+    // 再小也留 1 像素原画面：否则极小窗口（如 4x4）会被框涂满，
+    // 用户看到的就不是"窗口被框住"而是"整屏一个色块"。
+    let max_thickness = (w.saturating_sub(1) / 2).min(h.saturating_sub(1) / 2);
+    let thickness = (thickness as usize).min(max_thickness);
+    if thickness == 0 {
+        return;
+    }
+    let r = ((color >> 16) & 0xFF) as u8;
+    let g = ((color >> 8) & 0xFF) as u8;
+    let b = (color & 0xFF) as u8;
+    for y in 0..h {
+        let in_band = y < thickness || y >= h - thickness;
+        for x in 0..w {
+            if in_band || x < thickness || x >= w - thickness {
+                let i = (y * w + x) * 3;
+                rgb[i] = r;
+                rgb[i + 1] = g;
+                rgb[i + 2] = b;
+            }
+        }
+    }
 }
 
 /// RGB 缓冲 → JPEG 字节。
@@ -587,5 +641,51 @@ mod tests {
         assert_eq!(cfg.port, 38119);
         assert_ne!(cfg.port, 38118, "渲染端连的是下行端口，不是上行");
         assert_eq!(cfg.max_width, 1280);
+    }
+
+    // --- 高亮框（无障碍：色弱用户自选醒目色）---
+
+    #[test]
+    fn parse_border_color_accepts_six_digit_hex_only() {
+        assert_eq!(parse_border_color("#ff5500"), Some(0xFF5500));
+        assert_eq!(parse_border_color("ff5500"), Some(0xFF5500));
+        assert_eq!(parse_border_color("  #00FF88  "), Some(0x00FF88));
+        for bad in ["", "#fff", "red", "#12345g", "#1234567", "#ff5500;background:x"] {
+            assert_eq!(parse_border_color(bad), None, "非法颜色必须 fail-closed: {}", bad);
+        }
+    }
+
+    #[test]
+    fn border_draws_only_on_four_edges() {
+        let (w, h) = (10u32, 8u32);
+        let mut rgb = vec![200u8; (w * h * 3) as usize];
+        draw_border_rgb(&mut rgb, w, h, 0xFF0000, 1);
+        let px = |x: usize, y: usize| {
+            let i = (y * w as usize + x) * 3;
+            [rgb[i], rgb[i + 1], rgb[i + 2]]
+        };
+        assert_eq!(px(0, 0), [255, 0, 0], "左上角要画到");
+        assert_eq!(px(9, 7), [255, 0, 0], "右下角要画到");
+        assert_eq!(px(5, 0), [255, 0, 0], "上边要画到");
+        assert_eq!(px(0, 4), [255, 0, 0], "左边要画到");
+        assert_eq!(px(5, 4), [200, 200, 200], "中间不能碰");
+    }
+
+    #[test]
+    fn border_zero_means_no_border() {
+        let (w, h) = (10u32, 8u32);
+        let mut rgb = vec![200u8; (w * h * 3) as usize];
+        draw_border_rgb(&mut rgb, w, h, 0, 4);
+        assert!(rgb.iter().all(|&v| v == 200), "颜色为 0 时一像素都不能改");
+    }
+
+    #[test]
+    fn border_thickness_never_exceeds_half_frame() {
+        let (w, h) = (4u32, 4u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        // 超大 thickness 不能越界、也不能把整帧涂满（中间至少留 1 像素）。
+        draw_border_rgb(&mut rgb, w, h, 0x00FF00, 100);
+        let i = ((2 * w as usize) + 2) * 3;
+        assert_eq!(&rgb[i..i + 3], &[0, 0, 0], "中心应保留原画面");
     }
 }

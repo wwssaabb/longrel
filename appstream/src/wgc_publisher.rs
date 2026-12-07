@@ -403,7 +403,13 @@ pub fn start(
     let outcome: Arc<Mutex<Option<PublisherOutcome>>> = Arc::new(Mutex::new(None));
     let sink_outcome = Arc::clone(&outcome);
     let worker = thread::spawn(move || {
-        let result = publish_frames(publish_cfg, rx, JpegCodec::new(encode.max_width, encode.quality))
+        let codec = match encode.border {
+            Some(border) => {
+                JpegCodec::with_border(encode.max_width, encode.quality, border)
+            }
+            None => JpegCodec::new(encode.max_width, encode.quality),
+        };
+        let result = publish_frames(publish_cfg, rx, codec)
             .map_err(|e| format!("帧通道发布失败: {}", e));
         if let Ok(mut slot) = sink_outcome.lock() {
             *slot = Some(result);
