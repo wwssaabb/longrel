@@ -67,7 +67,10 @@
     <div class="stage" id="stage" hidden>
       <div class="stagebar">
         <span class="count" id="frameInfo">等待画面…</span>
-        <button class="btn btn--ghost" id="frameStop">停止显示</button>
+        <span style="display:flex;gap:8px">
+          <button class="btn" id="openMapped">打开独立窗口</button>
+          <button class="btn btn--ghost" id="frameStop">停止显示</button>
+        </span>
       </div>
       <div class="canvaswrap"><canvas id="canvas" width="320" height="200"></canvas></div>
     </div>
@@ -324,6 +327,12 @@
     setInterval(autoRefresh, 3000);
 
     $('frameStop').addEventListener('click', () => { stopDisplay(); });
+    $('openMapped').addEventListener('click', async () => {
+      try {
+        await invoke('app_mapped_window_open');
+        $('status').textContent = '独立窗口已打开，可以像本地程序一样操作它。';
+      } catch (e) { $('status').textContent = '打开独立窗口失败：' + e; }
+    });
     $('refresh').addEventListener('click', refresh);
 
     load();

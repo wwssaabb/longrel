@@ -46,4 +46,6 @@ installer/LongrelFiles.wxs
 
 # 本地验收产物（probe 存盘的 JPEG 等）
 out/
-.target-hlfix/
+
+# 其余隔离构建目录（输入注入/全量测试/串行编译等，一次性验证用）
+.target-*/

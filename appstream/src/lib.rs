@@ -18,6 +18,7 @@ pub mod frame_endpoint;
 pub mod frame_hub;
 pub mod frame_publisher;
 pub mod frame_view;
+pub mod input_inject;
 pub mod launcher;
 pub mod panel;
 pub mod permission;
@@ -78,6 +79,9 @@ pub use transport::{decode_header, encode_header, FrameHeader, FrameStream, Payl
 pub use window_tree::{
     ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
     canvas_to_client, compose_tree, diff_tree, hit_test, owner_reaches_root, union_bounds,
+};
+pub use input_inject::{
+    InjectAction, InputDelta, WHEEL_DELTA, WHEEL_DOWN, WHEEL_UP, plan_input,
 };
 pub use kvm_mapping::{AppInput, FrameMeta, Rect, WindowId, WindowInfo, window_to_host};
 

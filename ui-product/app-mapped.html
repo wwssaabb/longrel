@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Longrel 应用映射</title>
+  <link rel="stylesheet" href="tokens.css">
+  <style>
+    :root { --color-mapped-accent: var(--color-primary); }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      font-family: var(--font-sans); color: var(--color-text);
+      background: transparent;
+      /* 独立窗口默认不透明底色由 --win-opacity 控制；透明窗口下这块是画面背板 */
+    }
+    .app { display: flex; flex-direction: column; height: 100%; }
+    .bar {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 10px; font-size: 12px;
+      background: var(--color-surface); border-bottom: 1px solid var(--color-border);
+      user-select: none; flex: none;
+    }
+    .title { font-weight: 600; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .title .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--color-mapped-accent); margin-right: 6px; vertical-align: 0; }
+    .btn {
+      padding: 5px 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-6);
+      background: transparent; color: var(--color-text); font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { background: var(--color-primary-tint); }
+    .btn--danger:hover { background: var(--color-error-tint, var(--color-warning-tint)); }
+    .opacity { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-secondary); }
+    .opacity input { width: 84px; }
+    .stage { flex: 1; min-height: 0; background: #0b0b0d; display: flex; align-items: center; justify-content: center; }
+    canvas { display: block; max-width: 100%; max-height: 100%; cursor: default; }
+    .hint {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      color: #cfcfd4; font-size: 13px; text-align: center; pointer-events: none;
+      background: rgba(0,0,0,.55); padding: 12px 18px; border-radius: 8px;
+    }
+    .stage { position: relative; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="bar">
+      <span class="title"><span class="dot"></span><span id="appName">应用映射</span></span>
+      <span class="opacity">透明度 <input type="range" id="opacity" min="10" max="100" value="100"></span>
+      <button class="btn" id="topBtn" title="窗口置顶">置顶</button>
+      <button class="btn" id="maxBtn" title="最大化 / 还原">最大化</button>
+      <button class="btn" id="minBtn" title="最小化">最小化</button>
+      <button class="btn btn--danger" id="closeBtn" title="关闭窗口">关闭</button>
+    </div>
+    <div class="stage" id="stage">
+      <canvas id="canvas" width="320" height="200" tabindex="0"></canvas>
+      <div class="hint" id="hint">正在连接画面…<br>点一下画面即可用鼠标键盘操作远处的应用</div>
+    </div>
+  </div>
+  <script>
+    const $ = id => document.getElementById(id);
+    const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+
+    // 滚轮保留码：必须与 Rust 侧 input_inject.rs / bridge 一致。
+    const WHEEL_UP = 0xFFFFFFF0;
+    const WHEEL_DOWN = 0xFFFFFFF1;
+
+    // 画面状态
+    let frameSeq = 0;
+    let gotFrame = false;
+    let pumping = false;
+
+    // 输入状态快照：keys 是当前按下的键码（VK_*），buttons 是鼠标键位掩码(bit0左 bit1右 bit2中)。
+    // 后端做 diff，只对变化发按下/抬起，所以这里维护"完整当前状态"即可。
+    const pressed = new Set();
+    let buttons = 0;
+    let pendingWheel = 0; // 滚轮是瞬时事件，用保留码随下一次发送带出
+
+    // 键盘事件去抖：把 keydown/keyup 排队，用 rAF 合并成一帧，避免按住键时疯狂重发。
+    let inputQueued = false;
+    function queueInput() {
+      if (inputQueued) return;
+      inputQueued = true;
+      requestAnimationFrame(() => { inputQueued = false; sendInput(); });
+    }
+
+    async function sendInput() {
+      if (!invoke || !gotFrame) return;
+      const keys = Array.from(pressed);
+      if (pendingWheel !== 0) {
+        keys.push(pendingWheel > 0 ? WHEEL_UP : WHEEL_DOWN);
+        pendingWheel = 0;
+      }
+      try {
+        // nx/ny 用上一次光标位置：键盘/滚轮事件本身不改坐标，
+        // 但 InputDelta 是"完整状态快照"，必须带一个稳定坐标，否则光标会跳到 (0,0)。
+        await invoke('app_input_send', { nx: lastNx, ny: lastNy, buttons, keys });
+      } catch (e) { /* 高频输入失败不打断，后端已记日志 */ }
+    }
+
+    async function sendInputAt(nx, ny) {
+      if (!invoke || !gotFrame) return;
+      const keys = Array.from(pressed);
+      if (pendingWheel !== 0) {
+        keys.push(pendingWheel > 0 ? WHEEL_UP : WHEEL_DOWN);
+        pendingWheel = 0;
+      }
+      try {
+        await invoke('app_input_send', { nx, ny, buttons, keys });
+      } catch (e) { /* 高频输入失败不打断 */ }
+    }
+
+    let lastNx = 0.5, lastNy = 0.5;
+
+    // ── 画面渲染 ────────────────────────────────────────────────
+    async function pump() {
+      if (pumping) return;
+      pumping = true;
+      while (true) {
+        let buf;
+        try {
+          buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
+        } catch (e) {
+          $('hint').textContent = '画面接收中断：' + e;
+          break;
+        }
+        if (!buf) continue;
+        const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+        if (u8.byteLength === 0) continue;
+        try {
+          const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          const seq = Number(dv.getBigUint64(0));
+          const w = dv.getUint32(8);
+          const h = dv.getUint32(12);
+          const blob = new Blob([u8.subarray(16)], { type: 'image/jpeg' });
+          const bmp = await createImageBitmap(blob);
+          const canvas = $('canvas');
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+          canvas.getContext('2d').drawImage(bmp, 0, 0);
+          bmp.close();
+          frameSeq = seq;
+          if (!gotFrame) {
+            gotFrame = true;
+            $('hint').style.display = 'none';
+            // 拿到画面后通知被控端：焦点进入 → arbiter 允许输入转发。
+            focusIn();
+          }
+        } catch (e) {
+          $('hint').textContent = '画面解码失败：' + e;
+        }
+      }
+      pumping = false;
+    }
+
+    // ── 焦点：驱动 arbiter 进/出 RemoteApp ───────────────────────
+    async function focusIn() {
+      if (!invoke) return;
+      try { await invoke('app_input_focus', { focused: true }); } catch (e) { /* 未连接时忽略 */ }
+    }
+    async function focusOut() {
+      if (!invoke) return;
+      // 失去焦点时清空按键状态：避免残留的"按下"在下次进入时卡住。
+      pressed.clear(); buttons = 0; pendingWheel = 0;
+      try { await invoke('app_input_focus', { focused: false }); } catch (e) { /* 忽略 */ }
+    }
+    window.addEventListener('focus', focusIn);
+    window.addEventListener('blur', focusOut);
+
+    // ── 鼠标输入 ────────────────────────────────────────────────
+    function normFromEvent(e) {
+      const r = $('canvas').getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return null;
+      const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      return { nx, ny };
+    }
+    const canvas = $('canvas');
+    canvas.addEventListener('mousemove', e => {
+      const p = normFromEvent(e); if (!p) return;
+      lastNx = p.nx; lastNy = p.ny;
+      sendInputAt(p.nx, p.ny);
+    });
+    canvas.addEventListener('mousedown', e => {
+      const p = normFromEvent(e); if (!p) return;
+      if (e.button === 0) buttons |= 1;
+      else if (e.button === 2) buttons |= 2;
+      else if (e.button === 1) buttons |= 4;
+      sendInputAt(p.nx, p.ny);
+      canvas.focus();
+      e.preventDefault();
+    });
+    window.addEventListener('mouseup', e => {
+      if (e.button === 0) buttons &= ~1;
+      else if (e.button === 2) buttons &= ~2;
+      else if (e.button === 1) buttons &= ~4;
+      sendInputAt(lastNx, lastNy);
+    });
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      // deltaY > 0 = 向下滚；WHEEL_DOWN 保留码。多次快速滚动合并符号。
+      pendingWheel = e.deltaY > 0 ? -1 : 1;
+      queueInput();
+    }, { passive: false });
+
+    // ── 键盘输入 ────────────────────────────────────────────────
+    // KeyboardEvent.keyCode 在 Windows 上就是 VK_* 虚拟键码，与注入端 wVk 一致。
+    window.addEventListener('keydown', e => {
+      if (e.keyCode === 0) return;
+      pressed.add(e.keyCode);
+      queueInput();
+      // 阻止浏览器/系统默认动作（空格滚动、Ctrl+W 等），让按键作用到远处应用。
+      e.preventDefault();
+    });
+    window.addEventListener('keyup', e => {
+      if (e.keyCode === 0) return;
+      pressed.delete(e.keyCode);
+      queueInput();
+      e.preventDefault();
+    });
+
+    // ── 窗口工具条 ──────────────────────────────────────────────
+    async function action(name, value) {
+      if (!invoke) return;
+      try { await invoke('app_mapped_window_action', { action: name, value }); }
+      catch (e) { $('hint').textContent = '操作失败：' + e; $('hint').style.display = 'block'; }
+    }
+    let topOn = false;
+    $('topBtn').addEventListener('click', () => {
+      topOn = !topOn;
+      action('always_on_top');
+      $('topBtn').textContent = topOn ? '取消置顶' : '置顶';
+    });
+    $('maxBtn').addEventListener('click', () => action('maximize'));
+    $('minBtn').addEventListener('click', () => action('minimize'));
+    $('closeBtn').addEventListener('click', () => action('close'));
+    $('opacity').addEventListener('input', e => {
+      const v = Number(e.target.value) / 100;
+      action('opacity', v);
+    });
+
+    // 页面就绪：确保渲染端已连（面板可能已关掉显示），然后开始拉画面。
+    // app_frame_open 内部会替换旧的 FrameView，重复调用是安全的。
+    async function boot() {
+      if (!invoke) { $('hint').textContent = '预览模式：Tauri 接口未就绪'; return; }
+      try { await invoke('app_frame_open'); } catch (e) { /* 已连着就忽略 */ }
+      pump();
+    }
+    boot();
+  </script>
+</body>
+</html>

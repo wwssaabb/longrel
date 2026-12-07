@@ -216,6 +216,45 @@ mod tests {
     }
 
     #[test]
+    fn attach_then_focus_then_input_is_forwarded() {
+        // 输入链路的前置保证：attach → focus(true) → app_input 必须产出
+        // ForwardInput effect，bridge 才会真正调用 Win32 注入器。
+        // 真机故障正是这里断的：只 attach 不 focus，input 会被 arbiter 用
+        // input_not_forwardable 拒绝，用户"点了没反应"。
+        let mut r = AppRouter::new();
+        let a = r.route(&serde_json::json!({
+            "type": "app_attach", "window_id": 42, "seq": 1
+        }));
+        assert!(a.effects.contains(&ProtocolEffect::Attach(WindowId(42))));
+        let f = r.route(&serde_json::json!({
+            "type": "app_focus", "window_id": 42, "focused": true, "seq": 2
+        }));
+        assert!(f.effects.contains(&ProtocolEffect::FocusEnter(WindowId(42))));
+        let i = r.route(&serde_json::json!({
+            "type": "app_input", "window_id": 42, "nx": 0.5, "ny": 0.5,
+            "buttons": 1, "keys": [65], "seq": 3
+        }));
+        assert!(
+            i.effects.contains(&ProtocolEffect::ForwardInput(WindowId(42))),
+            "focus 后的输入必须被放行，实际 effects={:?}", i.effects
+        );
+        assert!(i.responses.iter().all(|v| v["type"] != "app_error"));
+    }
+
+    #[test]
+    fn focus_loss_blocks_input_again() {
+        let mut r = AppRouter::new();
+        r.route(&serde_json::json!({"type":"app_attach","window_id":42,"seq":1}));
+        r.route(&serde_json::json!({"type":"app_focus","window_id":42,"focused":true,"seq":2}));
+        r.route(&serde_json::json!({"type":"app_focus","window_id":42,"focused":false,"seq":3}));
+        let i = r.route(&serde_json::json!({
+            "type":"app_input","window_id":42,"nx":0.5,"ny":0.5,"buttons":0,"keys":[],"seq":4
+        }));
+        assert!(i.effects.is_empty(), "焦点离开后输入必须被拒");
+        assert!(i.responses.iter().any(|v| v["type"] == "app_error"));
+    }
+
+    #[test]
     fn duplicate_seq_is_rejected() {
         let mut r = AppRouter::new();
         r.route(&serde_json::json!({"type": "app_list", "seq": 5}));

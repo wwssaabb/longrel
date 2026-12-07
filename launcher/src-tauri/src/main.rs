@@ -11,7 +11,8 @@ use kvm_launcher::app_panel::{
     local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL,
 };
 use kvm_launcher::app_transport::{
-    attach_message, bridge_addr, detach_message, render_addr, request_windows, send_and_confirm,
+    attach_message, bridge_addr, detach_message, focus_message, input_message, render_addr,
+    request_windows, send_and_confirm, send_input_fast,
 };
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
@@ -1178,6 +1179,190 @@ fn app_frame_next(
     Ok(tauri::ipc::Response::new(buf))
 }
 
+// ───────────────────────── 独立应用窗口 + 输入回传 ─────────────────────────
+
+/// 独立应用窗口的 label。一个映射会话只有一个独立窗口，复用同一个 label。
+const MAPPED_WINDOW_LABEL: &str = "app-mapped";
+
+/// 打开（或聚焦）独立应用窗口。窗口加载 app-mapped.html，里面渲染挂载画面 +
+/// 采集鼠标键盘输入。没有挂载窗口时拒绝——避免出现一个能看不能操作、还不
+/// 知道在控制谁的空白窗口。
+///
+/// 必须 async：同步命令在 Tauri 主线程建窗会卡住 WebView 导航（app_panel_open
+/// 踩过这个坑，见其注释）。
+#[tauri::command]
+async fn app_mapped_window_open(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
+    use tauri::{Manager, WebviewWindowBuilder, WebviewUrl};
+
+    // 必须有真实挂载，才允许弹独立窗口。
+    {
+        let config = load_config(&config_path());
+        let view = state.panel.lock().map_err(|e| e.to_string())?.view(&config);
+        if view.mounted.is_none() {
+            return Err("还没有挂载应用，先在应用映射面板里挂载一个窗口".to_string());
+        }
+    }
+    if let Some(window) = app.get_webview_window(MAPPED_WINDOW_LABEL) {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    // transparent 在 build 时开启，运行时才能 set_opacity 调透明度。
+    // decorations 保留系统标题栏：置顶/最大化/最小化用系统按钮 + 页面工具条双保险。
+    let window = WebviewWindowBuilder::new(
+        &app,
+        MAPPED_WINDOW_LABEL,
+        WebviewUrl::App("app-mapped.html".into()),
+    )
+    .title("Longrel 应用映射")
+    .inner_size(1000.0, 700.0)
+    .center()
+    .resizable(true)
+    .transparent(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+    let _ = state.runtime.lock().map(|rt| {
+        rt.logger.log(Level::Info, "app", "独立应用窗口已创建")
+    });
+    // 显式 show：透明窗口在某些平台 build 后默认隐藏。
+    window.show().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 关闭独立应用窗口，并把焦点交回面板。
+#[tauri::command]
+fn app_mapped_window_close(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window(MAPPED_WINDOW_LABEL) {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    if let Some(panel) = app.get_webview_window(PANEL_WINDOW_LABEL) {
+        let _ = panel.set_focus();
+    }
+    Ok(())
+}
+
+/// 独立窗口获得/失去焦点：通知被控端 arbiter 进/出 RemoteApp 态。
+/// 只有 focused=true 后，app_input 才会被 arbiter 放行——这是输入能生效的前置条件。
+#[tauri::command]
+fn app_input_focus(focused: bool, state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+    let config = load_config(&config_path());
+    let addr = bridge_addr(&config.peer_address)?;
+    let (window_id, seq) = {
+        let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+        let view = panel.view(&config);
+        let id = view.mounted.ok_or_else(|| "还没有挂载应用".to_string())?;
+        (WindowId(id), panel.next_seq())
+    };
+    send_and_confirm(&addr, focus_message(window_id, focused, seq))
+}
+
+/// 设置窗口整体透明度（0.1..=1.0）。
+///
+/// Tauri 2 没有运行时 set_opacity，Windows 下用 Win32 SetLayeredWindowAttributes
+/// 直接对分层窗口设 alpha（建窗时 transparent=true 已经让它成为分层窗口）。
+/// 非 Windows 平台如实返回不支持，不假装成功。
+#[cfg(windows)]
+fn set_window_opacity(window: &tauri::WebviewWindow, value: f64) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetLayeredWindowAttributes, LWA_ALPHA,
+    };
+    let v = value.clamp(0.1, 1.0);
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    // windows crate 的 HWND 与 windows-sys 的 HWND 都是 *mut c_void 包装。
+    let raw = hwnd.0 as *mut std::ffi::c_void;
+    let ok = unsafe { SetLayeredWindowAttributes(raw as _, 0, (v * 255.0).round() as u8, LWA_ALPHA) };
+    if ok == 0 {
+        Err("设置透明度失败（窗口可能不是分层窗口）".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_opacity(_window: &tauri::WebviewWindow, _value: f64) -> Result<(), String> {
+    Err("当前平台不支持窗口透明度调节".to_string())
+}
+
+/// 独立窗口工具条动作：置顶/透明度/最大化/最小化/还原/关闭。
+/// 参数 action 取值见前端：always_on_top / opacity / maximize / minimize / restore / close。
+/// value 仅 opacity 用（0.1..=1.0）。
+#[tauri::command]
+fn app_mapped_window_action(
+    app: tauri::AppHandle,
+    action: String,
+    value: Option<f64>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let window = app
+        .get_webview_window(MAPPED_WINDOW_LABEL)
+        .ok_or_else(|| "独立应用窗口还没打开".to_string())?;
+    match action.as_str() {
+        "always_on_top" => {
+            let on = window.is_always_on_top().map_err(|e| e.to_string())?;
+            window.set_always_on_top(!on).map_err(|e| e.to_string())?;
+        }
+        "opacity" => {
+            let raw = value.ok_or_else(|| "透明度需要一个数值".to_string())?;
+            set_window_opacity(&window, raw)?;
+        }
+        "maximize" => {
+            window.maximize().map_err(|e| e.to_string())?;
+        }
+        "minimize" => {
+            window.minimize().map_err(|e| e.to_string())?;
+        }
+        "restore" => {
+            window.unmaximize().map_err(|e| e.to_string())?;
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        "close" => {
+            window.close().map_err(|e| e.to_string())?;
+        }
+        other => return Err(format!("未知的窗口动作：{}", other)),
+    }
+    Ok(())
+}
+
+/// 发送输入事件（高频）。nx/ny 为窗口客户区归一化坐标，keys 可含滚轮保留码。
+///
+/// 不等 ack、失败只记日志：输入是最态覆盖语义，偶发丢包由下一帧完整状态兜底，
+/// 绝不能因为一次 ack 超时就弹窗打断用户操作。
+#[tauri::command]
+fn app_input_send(
+    nx: f64,
+    ny: f64,
+    buttons: u32,
+    keys: Vec<u32>,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
+    // 坐标钳制：NaN/越界由 bridge 侧 window_to_host 再兜一次，这里先挡一层，
+    // 避免非法值占着 seq 水位发过去被拒、白白消耗一次序号。
+    if !nx.is_finite() || !ny.is_finite() {
+        return Err("输入坐标非法".to_string());
+    }
+    let config = load_config(&config_path());
+    let addr = bridge_addr(&config.peer_address)?;
+    let (window_id, seq) = {
+        let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
+        let view = panel.view(&config);
+        let id = view.mounted.ok_or_else(|| "还没有挂载应用".to_string())?;
+        (WindowId(id), panel.next_seq())
+    };
+    let msg = input_message(window_id, nx, ny, buttons, keys, seq);
+    if let Err(e) = send_input_fast(&addr, &msg) {
+        // 高频路径：只记日志，不返回错误（返回错误会让前端每帧都弹"接收中断"）。
+        if let Ok(rt) = state.runtime.lock() {
+            let _ = rt.logger.log(Level::Warn, "app", &format!("输入发送失败：{}", e));
+        }
+    }
+    Ok(())
+}
+
 /// 应用映射面板的挂载强调色。空串 = 跟随产品主色（前端据此不改变量）。
 ///
 /// 单独走一个命令而不是塞进 `PanelView`：`PanelView` 是纯逻辑结构、有 `Eq` 约束
@@ -1289,7 +1474,12 @@ fn main() {
             app_frame_open,
             app_frame_close,
             app_frame_status,
-            app_frame_next
+            app_frame_next,
+            app_mapped_window_open,
+            app_mapped_window_close,
+            app_mapped_window_action,
+            app_input_focus,
+            app_input_send
         ])
         .run(tauri::generate_context!())
         .expect("Longrel 启动器启动失败");

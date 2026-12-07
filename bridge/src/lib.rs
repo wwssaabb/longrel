@@ -16,6 +16,7 @@ pub mod app_router;
 pub mod frame_session;
 pub mod highlight_pixels;
 pub mod injector;
+pub mod input_executor;
 pub mod local_capture_policy;
 pub mod seats;
 pub mod window_provider;
@@ -130,6 +131,9 @@ struct BridgeState {
     render_status: FrameChannelStatus,
     /// F17：本机采集槽位。挂载成功就起采集，取消挂载就停。
     local_capture: Arc<local_capture::LocalCapture>,
+    /// F8/F9：输入注入执行器。独立锁——鼠标移动是高频事件，查 Win32 几何 +
+    /// SendInput 不能持有 BridgeState 大锁，否则会阻塞帧准入与 KVM 消息。
+    input_executor: Arc<Mutex<input_executor::InputExecutor>>,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -300,6 +304,7 @@ fn serve_inner(
         hub,
         render_status,
         local_capture,
+        input_executor: Arc::new(Mutex::new(input_executor::default_executor())),
     }));
     if control_endpoint.binds_lan() {
         eprintln!(
@@ -448,6 +453,8 @@ fn handle_client(
     let mut writer = stream;
     // F6：帧会话注册表独立取一份 Arc，effect 落地时不必再抢 BridgeState 的锁。
     let frame = Arc::clone(&state.lock().unwrap().frame);
+    // F8/F9：输入注入执行器同样独立取一份，高频注入不抢大锁。
+    let input_executor = Arc::clone(&state.lock().unwrap().input_executor);
 
     loop {
         let mut line = String::new();
@@ -532,6 +539,10 @@ fn handle_client(
                     // 改色失败与挂载失败分开：改色不需要回滚挂载，
                     // 借用 refusal 会在 detach(WindowId(0)) 时误伤状态。
                     let mut accent_error: Option<String> = None;
+                    // ForwardInput effect 只带 window_id，输入数据从原始消息解析。
+                    // 内部 tagged 枚举 AppInput(...) 序列化后是 {"type":"app_input", ...nx/ny/buttons/keys...}。
+                    let parsed_input: Option<kvm_appstream::AppInput> =
+                        if kind == "app_input" { serde_json::from_value(probe.clone()).ok() } else { None };
                     for effect in &app_out.effects {
                         match effect {
                             ProtocolEffect::Attach(window) => {
@@ -565,6 +576,31 @@ fn handle_client(
                                 if capture.end(*window).is_some() {
                                     eprintln!("bridge: 已停止本机采集 window={:?}", window);
                                 }
+                                // 窗口卸载：清掉残留按键，避免下次挂载时重复 down。
+                                input_executor.lock().unwrap().reset();
+                            }
+                            ProtocolEffect::ForwardInput(_window) => {
+                                // F8/F9：真正把输入打到被控端窗口。输入是高频事件，
+                                // 失败只记日志、不回错误包（否则会塞满回包通道），
+                                // 也不回滚挂载。解析失败说明格式不对，fail-closed 跳过。
+                                match parsed_input.as_ref() {
+                                    Some(input) => {
+                                        if let Err(e) = input_executor.lock().unwrap().inject(input) {
+                                            eprintln!("bridge: 输入注入失败：{}", e);
+                                        }
+                                    }
+                                    None => {
+                                        eprintln!("bridge: 输入消息格式非法，已跳过");
+                                    }
+                                }
+                            }
+                            ProtocolEffect::FocusEnter(_) => {
+                                // 焦点重新进入：从干净状态开始收集按键，
+                                // 避免上次离开时没抬起的键卡在按下态。
+                                input_executor.lock().unwrap().reset();
+                            }
+                            ProtocolEffect::FocusLeave => {
+                                input_executor.lock().unwrap().reset();
                             }
                             other => {
                                 eprintln!("bridge: app effect (未接入): {:?}", other)

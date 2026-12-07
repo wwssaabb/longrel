@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use kvm_appstream::{AppMessage, WindowId, WindowInfo};
+use kvm_appstream::{AppInput, AppMessage, WindowId, WindowInfo};
 
 use crate::app_panel::{parse_app_reply, AppReply};
 
@@ -115,6 +115,43 @@ pub fn accent_message(hex: &str, seq: u64) -> AppMessage {
 /// 把高亮框颜色送到采集端。失败如实返回，由命令层决定是否影响本地设置。
 pub fn send_accent(addr: &str, hex: &str, seq: u64) -> Result<(), String> {
     send_and_confirm(addr, accent_message(hex, seq))
+}
+
+/// 构造焦点消息。独立应用窗口获得/失去焦点时发，驱动被控端 arbiter 进/出 RemoteApp。
+/// `focused=true` 是输入能被转发的前置条件（arbiter.should_forward 要求 RemoteApp 态）。
+pub fn focus_message(window_id: WindowId, focused: bool, seq: u64) -> AppMessage {
+    AppMessage::AppFocus { window_id, focused, seq }
+}
+
+/// 构造输入消息。nx/ny 为窗口客户区归一化坐标 [0,1]，
+/// buttons 为鼠标键位掩码，keys 为当前按下的键码（滚轮用 WHEEL_UP/DOWN 保留码）。
+pub fn input_message(
+    window_id: WindowId,
+    nx: f64,
+    ny: f64,
+    buttons: u32,
+    keys: Vec<u32>,
+    seq: u64,
+) -> AppMessage {
+    AppMessage::AppInput(AppInput {
+        window_id,
+        nx,
+        ny,
+        buttons,
+        keys,
+        seq,
+    })
+}
+
+/// 高频输入发送：写一行即返回，不等 ack。
+///
+/// 为什么不复用 send_and_confirm：鼠标移动每秒几十次，每次等 ack + 新建连接会把
+/// 输入延迟堆到几十毫秒，操作明显卡顿。输入是"最新状态覆盖"语义，丢一帧无妨，
+/// 下一帧会带完整状态；ack 只用于低频的 attach/detach/focus。
+/// 连接/写入失败如实返回 Err，由命令层决定是否记日志（不弹窗打扰用户）。
+pub fn send_input_fast(addr: &str, msg: &AppMessage) -> Result<(), String> {
+    let mut stream = connect(addr)?;
+    send_line(&mut stream, msg)
 }
 
 /// 由配置里的对端地址拼 bridge 端口。地址为空时 fail-closed。
@@ -240,5 +277,36 @@ mod tests {
         assert_eq!(serde_json::to_value(&msg).unwrap()["window_id"], 9);
         let msg = detach_message(WindowId(9), 5);
         assert_eq!(msg.seq(), 5);
+    }
+
+    #[test]
+    fn focus_message_carries_focused_flag() {
+        let msg = focus_message(WindowId(7), true, 8);
+        let v = serde_json::to_value(&msg).unwrap();
+        assert_eq!(v["type"], "app_focus");
+        assert_eq!(v["focused"], true);
+        assert_eq!(v["window_id"], 7);
+        assert_eq!(v["seq"], 8);
+        assert_eq!(focus_message(WindowId(7), false, 9).seq(), 9);
+    }
+
+    #[test]
+    fn input_message_serializes_in_flat_shape_bridge_expects() {
+        // bridge 侧用 serde_json::from_value::<AppInput>(整条消息) 解析，
+        // 所以 nx/ny/buttons/keys 必须与 type 平级，不能嵌在子对象里。
+        let msg = input_message(WindowId(42), 0.25, 0.75, 1, vec![65], 11);
+        let v = serde_json::to_value(&msg).unwrap();
+        assert_eq!(v["type"], "app_input");
+        assert_eq!(v["window_id"], 42);
+        assert_eq!(v["nx"], 0.25);
+        assert_eq!(v["ny"], 0.75);
+        assert_eq!(v["buttons"], 1);
+        assert_eq!(v["keys"][0], 65);
+        assert_eq!(v["seq"], 11);
+        // 反序列化成 AppInput 必须成功——这正是 bridge 的解析路径。
+        let back: kvm_appstream::AppInput = serde_json::from_value(v).unwrap();
+        assert_eq!(back.window_id, WindowId(42));
+        assert!((back.nx - 0.25).abs() < 1e-9);
+        assert_eq!(back.buttons, 1);
     }
 }

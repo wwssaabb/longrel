@@ -19,7 +19,13 @@ app-windows = ["kvm-appstream/wgc-real"]
 local-capture = ["app-windows", "dep:windows"]
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation"] }
+# 输入注入执行端：SendInput(鼠标键盘) + GetSystemMetrics(虚拟桌面边界) + 窗口 rect。
+windows-sys = { version = "0.61", features = [
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
 # 自绘高亮框：在被采集窗口外围画用户选色的框（替代 WGC 系统黄框）。
 # 与 appstream 同版本；只在 local-capture feature 下真正用到，但依赖本身按 windows 平台声明。
 windows = { version = "0.101", optional = true, features = [
