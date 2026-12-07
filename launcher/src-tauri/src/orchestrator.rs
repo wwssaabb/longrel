@@ -231,25 +231,42 @@ pub fn build_launch_plan_with_rustdesk(
         },
     };
 
-    let mut warnings = vec![
-        "C17 实测：RustDesk 直连监听在部分机器写配置无效，若连接失败请在 RustDesk GUI「设置→安全→启用直接 IP 访问」手动打开（端口 21118）。"
-            .to_string(),
-    ];
-    if !rustdesk.program.is_file() {
+    // 仅画面通道模式下不启动 Deskflow/RustDesk，相关告警（C17、缺文件）也就无意义，
+    // 只保留一条说清降级范围的说明，避免满屏无关橙字。
+    let mut warnings = Vec::new();
+    if config.mapping_only {
         warnings.push(
-            "未找到 RustDesk：请重新安装 Longrel（会静默安装 RustDesk），或手动安装 RustDesk 1.5.3。"
+            "仅画面通道：只启动 kvm-bridge，不启动 Deskflow/RustDesk —— 应用映射可用，整屏键鼠不可用。"
                 .to_string(),
         );
-    }
-    if !deskflow.program.is_file() {
-        warnings.push(format!(
-            "未找到 Deskflow 核心：{} 不存在，整屏键鼠通道不会启动（应用映射仍可用）。",
-            deskflow.program.display()
-        ));
+    } else {
+        warnings.push(
+            "C17 实测：RustDesk 直连监听在部分机器写配置无效，若连接失败请在 RustDesk GUI「设置→安全→启用直接 IP 访问」手动打开（端口 21118）。"
+                .to_string(),
+        );
+        if !rustdesk.program.is_file() {
+            warnings.push(
+                "未找到 RustDesk：请重新安装 Longrel（会静默安装 RustDesk），或手动安装 RustDesk 1.5.3。"
+                    .to_string(),
+            );
+        }
+        if !deskflow.program.is_file() {
+            warnings.push(format!(
+                "未找到 Deskflow 核心：{} 不存在，整屏键鼠通道不会启动（应用映射仍可用）。",
+                deskflow.program.display()
+            ));
+        }
     }
 
+    // 仅画面通道：三选一，只要 bridge。
+    let processes = if config.mapping_only {
+        vec![bridge]
+    } else {
+        vec![bridge, deskflow, rustdesk]
+    };
+
     LaunchPlan {
-        processes: vec![bridge, deskflow, rustdesk],
+        processes,
         role: config.role.clone(),
         hotkeys: config.hotkeys.clone(),
         seat_limit: config.seat_limit,
@@ -337,5 +354,33 @@ mod tests {
         let steps = build_firewall_plan(21118, "Longrel KVM");
         assert!(steps[0].render().contains("\"Longrel KVM\""));
         assert!(steps[1].render().contains("\"Longrel KVM\""));
+    }
+
+    #[test]
+    fn mapping_only_plan_keeps_bridge_alone() {
+        let mut c = AppConfig::default();
+        c.role = "controller".into();
+        c.peer_address = "127.0.0.1".into();
+        c.mapping_only = true;
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+
+        assert_eq!(plan.processes.len(), 1, "仅画面通道只该有一个进程");
+        assert_eq!(plan.processes[0].component, Component::Bridge);
+        assert!(plan.ready);
+        // 降级范围要写在警告里，不能靠用户猜
+        assert!(plan.warnings.iter().any(|w| w.contains("仅画面通道")));
+        // 没起 RustDesk/Deskflow 就不该再报它们的缺失
+        assert!(!plan.warnings.iter().any(|w| w.contains("C17")));
+        assert!(!plan.warnings.iter().any(|w| w.contains("未找到 Deskflow")));
+    }
+
+    #[test]
+    fn default_plan_still_lists_three_components() {
+        let mut c = AppConfig::default();
+        c.role = "controller".into();
+        c.peer_address = "192.168.1.20".into();
+        assert!(!c.mapping_only);
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(plan.processes.len(), 3);
     }
 }

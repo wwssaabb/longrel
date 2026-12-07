@@ -41,6 +41,10 @@ pub struct AppConfig {
     pub start_minimized: bool,
     /// 取消挂载前不再询问，对应 longrel.appmap.noUnmountConfirm。
     pub no_unmount_confirm: bool,
+    /// 仅启动画面通道（只起 kvm-bridge，不起 Deskflow/RustDesk）。
+    /// 用于应用映射联调，或本机只想要 B 端渲染的场景。老配置缺这一项时为 false。
+    #[serde(default)]
+    pub mapping_only: bool,
     /// 座位表（被控端绑定），G2 接线 D13。
     pub seats: Vec<SeatEntry>,
     /// DPAPI 加密后的密码 blob（base64），**绝不明文**。
@@ -67,6 +71,7 @@ impl Default for AppConfig {
             autostart: true,
             start_minimized: true,
             no_unmount_confirm: true,
+            mapping_only: false,
             seats: Vec::new(),
             password: None,
             components: BTreeMap::new(),

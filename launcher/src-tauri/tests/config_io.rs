@@ -77,3 +77,32 @@ fn no_password_returns_none() {
     let c = AppConfig::default();
     assert_eq!(get_password(&c).unwrap(), None);
 }
+
+/// 老配置文件里没有 mapping_only 字段，必须当成 false（不能解析失败、也不能默认开）。
+#[test]
+fn legacy_config_without_mapping_only_defaults_to_false() {
+    let json = r#"{
+        "role": "controller",
+        "peer_address": "192.168.1.20",
+        "seat_limit": 3,
+        "hotkeys": {},
+        "autostart": true,
+        "start_minimized": true,
+        "no_unmount_confirm": true,
+        "seats": [],
+        "passwordEncrypted": null,
+        "components": {},
+        "schema_version": 1
+    }"#;
+    let config = kvm_launcher::config::config_from_json(json).expect("老配置必须能解析");
+    assert!(!config.mapping_only, "缺字段时不应悄悄打开仅画面通道");
+}
+
+#[test]
+fn mapping_only_survives_round_trip() {
+    let mut config = kvm_launcher::config::AppConfig::default();
+    config.mapping_only = true;
+    let json = kvm_launcher::config::config_to_json(&config).unwrap();
+    let back = kvm_launcher::config::config_from_json(&json).unwrap();
+    assert!(back.mapping_only);
+}
