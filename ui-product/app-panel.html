@@ -12,7 +12,7 @@
     :root { --color-mapped-accent: var(--color-primary); }
     body { margin: 0; font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; flex-direction: column; }
     .bar { height: 44px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--color-border); font-size: 14px; font-weight: 500; }
-    .main { flex: 1; overflow: auto; padding: 16px 24px 32px; }
+    .main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px 24px 32px; }
     .sub { font-size: 13px; color: var(--color-text-secondary); line-height: 1.6; margin: 0 0 16px; }
     .peerbar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px; }
     .peerbar select { flex: 1; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-6); background: var(--color-surface); color: var(--color-text); font-size: 13px; }
@@ -145,11 +145,19 @@
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
+    // 面板一打开就主动向对端拉一次真实清单，不再等用户手点「刷新」。
+    // 对端暂时不可达时如实提示，不拿缓存冒充真实窗口；后台定时重试。
     async function load() {
       if (!invoke) { $('status').textContent = '预览模式：Tauri 接口未就绪'; return; }
       await applyAccent();
-      try { render(await invoke('app_panel_view')); }
-      catch (e) { $('status').textContent = '读取面板失败：' + e; }
+      try {
+        render(await invoke('app_panel_refresh'));
+        $('status').textContent = '';
+      } catch (e) {
+        $('status').textContent = '自动读取窗口列表失败：' + e + '。连上后会自动重试。';
+        // 有缓存就先显示缓存，但状态里如实说明这是旧的；没有就不伪造。
+        try { render(await invoke('app_panel_view')); } catch (_) { /* 无缓存，保持空 */ }
+      }
     }
 
     // 挂载强调色：后端已做 #rrggbb 校验，空串表示跟随主色。
@@ -303,6 +311,17 @@
     // 事件通道存在时（Tauri 注入了 listen）再挂一个实时推。
     window.addEventListener('focus', applyAccent);
     setInterval(applyAccent, 800);
+
+    // 窗口列表自动刷新：对端新开/关窗口后这里会自己跟上，不用手点「刷新」。
+    // 静默重试——失败不覆盖状态栏的用户提示；挂载/取消进行中跳过，避免和勾选态打架。
+    async function autoRefresh() {
+      if (!invoke || busy || document.hidden) return;
+      try {
+        const v = await invoke('app_panel_refresh');
+        render(v);
+      } catch (_) { /* 对端暂时不可达，下个周期再试，不刷屏报错 */ }
+    }
+    setInterval(autoRefresh, 3000);
 
     $('frameStop').addEventListener('click', () => { stopDisplay(); });
     $('refresh').addEventListener('click', refresh);

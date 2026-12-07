@@ -128,6 +128,13 @@ impl<S: ProcessSpawner> Supervisor<S> {
         Ok(())
     }
 
+    /// 把运行时标记为失败并带上原因。用于启动前置阶段（写座位表、生成计划）
+    /// 就失败、还没走到 supervisor.start 的情况——UI 需要据此显示「重试」而不是
+    /// 误判成 Idle/已启动。
+    pub fn mark_failed(&mut self, reason: impl Into<String>) {
+        self.state = RunState::Failed(reason.into());
+    }
+
     /// 反序停止所有进程。
     pub fn stop(&mut self) -> Result<(), String> {
         self.cleanup_all()?;

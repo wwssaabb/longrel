@@ -160,16 +160,27 @@ fn kvm_plan() -> LaunchPlan {
     kvm_plan_from(&config)
 }
 
-/// G3：一键启动。重置看门狗计数，记住计划供崩溃重启使用。
-#[tauri::command]
-fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
+/// 启动 KVM 的核心逻辑：重置看门狗、记住计划、按依赖顺序拉起进程。
+/// `kvm_start`（用户重试）与 `kvm_autostart`（启动器拉起时自动调用）共用，
+/// 幂等由 supervisor.start 的 cleanup_all 保证，重复调用不会叠加进程。
+fn start_kvm_core(state: &LauncherState) -> Result<RuntimeStatus, String> {
     let config = load_config(&config_path());
-    let warnings = prepare_runtime_files(&config)?;
+    let warnings = match prepare_runtime_files(&config) {
+        Ok(w) => w,
+        Err(e) => return Err(mark_start_failed(state, e)),
+    };
     let mut plan = kvm_plan_from(&config);
     plan.warnings.extend(warnings);
-    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    let mut rt = match state.runtime.lock() {
+        Ok(rt) => rt,
+        Err(e) => return Err(e.to_string()),
+    };
     rt.watchdog.reset();
-    rt.supervisor.start(&plan)?;
+    if let Err(e) = rt.supervisor.start(&plan) {
+        // supervisor.start 内部对缺组件等失败已置 Failed，这里再兜一次前置阶段失败。
+        rt.supervisor.mark_failed(&e);
+        return Err(e);
+    }
     rt.plan = Some(plan);
     let status = rt.supervisor.status();
     let note = if status.skipped.is_empty() {
@@ -179,6 +190,36 @@ fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, St
     };
     let _ = rt.logger.log(Level::Info, "kvm", &note);
     Ok(status)
+}
+
+/// 启动前置阶段失败时，把 supervisor 状态置 Failed（前端据此显示重试），
+/// 再把原错误原样返回给命令调用方。
+fn mark_start_failed(state: &LauncherState, reason: String) -> String {
+    if let Ok(mut rt) = state.runtime.lock() {
+        rt.supervisor.mark_failed(&reason);
+    }
+    reason
+}
+
+/// G3：一键启动（失败后的手动重试入口）。
+#[tauri::command]
+fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
+    start_kvm_core(&state)
+}
+
+/// 查询启动器自动拉起 KVM 的当前状态（只读，绝不在这里启动）。
+/// 真正的自动启动在 setup 的后台线程里做，这个命令只给前端回显结果：
+/// Idle=还在启动中，Running=已就绪，Failed(原因)=失败，前端据此显示「重试」。
+#[tauri::command]
+fn kvm_autostart(state: tauri::State<'_, LauncherState>) -> RuntimeStatus {
+    match state.runtime.lock() {
+        Ok(rt) => rt.supervisor.status(),
+        Err(_) => RuntimeStatus {
+            state: kvm_launcher::supervisor::RunState::Failed("状态锁不可用".into()),
+            running: vec![],
+            skipped: vec![],
+        },
+    }
 }
 
 /// G3：一键停止，反序退出；清空计划，看门狗不会再拉起进程。
@@ -1199,7 +1240,20 @@ fn main() {
         .manage(state.clone())
         .setup(move |_app| {
             // G8：启动后后台自动拉一次组件清单，失败不阻塞启动。
-            spawn_manifest_fetch(state);
+            spawn_manifest_fetch(state.clone());
+            // 程序打开就自动拉起 KVM —— 不依赖前端页面 load（收进托盘时页面不加载）。
+            // 放后台线程，避免进程 spawn 阻塞窗口创建；失败原因记日志，前端按状态显示重试。
+            std::thread::Builder::new()
+                .name("longrel-autostart".into())
+                .spawn(move || match start_kvm_core(&state) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        if let Ok(rt) = state.runtime.lock() {
+                            let _ = rt.logger.log(Level::Error, "kvm", &format!("自动启动 KVM 失败：{}", e));
+                        }
+                    }
+                })
+                .ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1210,6 +1264,7 @@ fn main() {
             config_get_password,
             kvm_plan,
             kvm_start,
+            kvm_autostart,
             kvm_stop,
             kvm_state,
             kvm_watchdog_status,

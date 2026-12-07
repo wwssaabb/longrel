@@ -37,6 +37,7 @@ installer/LongrelFiles.wxs
 .target-launcher/
 .target-tests/
 .target-tests-launcher/
+.target-verify-ui/
 
 # 本地验收产物（probe 存盘的 JPEG 等）
 out/

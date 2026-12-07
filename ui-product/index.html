@@ -8,7 +8,8 @@
   <style>
     body { margin: 0; font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; flex-direction: column; }
     .bar { height: 44px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--color-border); font-size: 14px; font-weight: 500; }
-    .main { flex: 1; overflow: auto; padding: 20px 24px; max-width: 520px; width: 100%; margin: 0 auto; }
+    /* 只纵向滚；横向滚动条来自不换行的按钮行，按钮组已改为 flex-wrap，这里再兜底禁掉横向溢出。 */
+    .main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px; max-width: 520px; width: 100%; margin: 0 auto; box-sizing: border-box; }
     .title { font-size: 16px; font-weight: 500; margin: 0 0 6px; }
     .sub { font-size: 13px; color: var(--color-text-secondary); line-height: 1.6; margin: 0 0 20px; }
     .field { margin-bottom: 18px; }
@@ -24,7 +25,12 @@
     .plan { font-size: 12px; color: var(--color-text-secondary); line-height: 1.7; margin: 8px 0 12px; }
     .plan code { font-family: var(--font-mono); }
     .warn { font-size: 12px; color: #b45309; line-height: 1.6; margin: 8px 0; }
-    .btnrow { display: flex; gap: 10px; }
+    /* 按钮行允许换行，窄窗口下不再把 .main 撑出横向滚动条。 */
+    .btnrow { display: flex; gap: 10px; flex-wrap: wrap; }
+    /* 组件协同更新 6 个按钮：等宽网格两列，避免中文被挤成竖排单字。 */
+    .btngrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .btngrid .btn { white-space: nowrap; width: 100%; }
+    .req { font-size: 12px; color: var(--color-text-secondary); line-height: 1.6; margin: 6px 0 0; }
     .btn--ghost { background: transparent; border: 1px solid var(--color-border); color: var(--color-text); }
     .diag { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--color-border); }
     .diag h2 { font-size: 14px; font-weight: 500; margin: 0 0 6px; }
@@ -51,7 +57,7 @@
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
     <div class="field">
-      <label for="mappedAccent">映射窗口高亮框颜色（画在画面里，色弱/色盲可自选醒目的颜色）</label>
+      <label for="mappedAccent">映射窗口高亮框颜色</label>
       <div class="row" style="margin:0;gap:10px">
         <input type="color" id="mappedAccent" value="#0f6cbd"
                style="width:56px;height:32px;padding:0;border:1px solid var(--color-border);border-radius:6px;background:var(--color-bg);flex:0 0 auto">
@@ -61,22 +67,23 @@
       <div id="accentHint" style="font-size:12px;color:var(--color-text-secondary);margin-top:6px;line-height:1.6"></div>
     </div>
     <div class="field">
-      <label for="pwd">访问密码（留空表示不改）</label>
+      <label for="pwd">访问密码</label>
       <input type="password" id="pwd" placeholder="至少 8 位">
+      <p class="req" id="pwdState"></p>
     </div>
     <button class="btn" id="save">保存设置</button>
     <div class="status" id="status"></div>
 
     <section class="kvm">
       <h2>KVM 连接</h2>
-      <button class="btn" id="refreshPlan">查看将启动的进程</button>
-      <div class="plan" id="plan">点上面按钮预览启动计划。</div>
-      <div class="warn" id="warn"></div>
-      <div class="btnrow">
-        <button class="btn" id="start">启动 KVM</button>
-        <button class="btn btn--ghost" id="stop">停止</button>
+      <div class="status" id="kvmStatus">正在启动 KVM…</div>
+      <div class="btnrow" id="startRetryRow" hidden>
+        <button class="btn" id="start">重试启动</button>
       </div>
-      <div class="status" id="kvmStatus"></div>
+      <div class="btnrow" id="stopRow" hidden>
+        <button class="btn btn--ghost" id="stop">停止 KVM</button>
+      </div>
+      <div class="warn" id="warn"></div>
       <div class="status" id="watchdog"></div>
       <div class="btnrow" style="margin-top:12px">
         <button class="btn btn--ghost" id="openAppPanel">应用映射</button>
@@ -104,7 +111,7 @@
     <section class="diag">
       <h2>组件版本与协同更新</h2>
       <p>RustDesk 锁定 1.5.3 不跟随官方升级；Deskflow/bridge/handoff 按清单校验哈希后替换，升级前自动备份配置，失败可回滚。</p>
-      <div class="btnrow">
+      <div class="btngrid">
         <button class="btn btn--ghost" id="fetchManifest">刷新清单</button>
         <button class="btn btn--ghost" id="checkComponents">检查组件更新</button>
         <button class="btn btn--ghost" id="downloadComponents">下载组件资产</button>
@@ -130,8 +137,8 @@
       const hex = $('mappedAccent').value;
       $('accentNow').textContent = accentCustom ? hex + '（自定义）' : hex + '（跟随主题主色）';
       $('accentHint').textContent = accentCustom
-        ? '选完立即生效：采集端会把这个颜色画在被挂载窗口的画面边缘，随画面传到对端；映射面板的已挂载行也用这个颜色。点「恢复默认」去掉画面框。'
-        : '现在跟随主题主色（画面不画框）。点左边色块选一个醒目的颜色即可自定义，不用再点保存。';
+        ? '选完立即生效：被映射的真实窗口外围会显示这个颜色的框，映射面板的已挂载行也用这个颜色。点「恢复默认」去掉框。'
+        : '现在没有框。点左边色块选一个颜色即可自定义，不用再点保存。';
     }
 
     function fill(c) {
@@ -148,28 +155,73 @@
       accentCustom = !!accent;
       $('mappedAccent').value = accent || DEFAULT_ACCENT;
       renderAccentState();
+      // 密码只显示「是否已设置」，绝不解密回显明文（get_password 会解出明文）。
+      // 留空输入框的语义明确写成「保持当前密码」，消除「留空 = 清空?」的歧义。
+      const hasPwd = !!c.passwordEncrypted;
+      $('pwdState').textContent = hasPwd
+        ? '当前已设置密码。留空并保持本页其它设置不变，即不修改密码。'
+        : '当前未设置密码。填入后保存即启用；留空不启用。';
     }
 
-    function renderPlan(p) {
-      $('plan').innerHTML = p.processes.map(function (s) {
-        return '<div><code>' + s.program.split(/[\\/]/).pop() + '</code> ' +
-          (s.args.length ? s.args.join(' ') : '(无参数)') + '</div>';
-      }).join('') + (p.ready ? '' : '<div>⚠ ' + p.blockers.join('；') + '</div>');
-      $('warn').textContent = (p.warnings || []).join(' ');
-      $('start').disabled = !p.ready;
+    // 把运行状态回显成一句人话；成功才显示「停止」，失败才显示「重试」。
+    // 启动是打开程序就自动做的，用户不需要再看进程清单或手动点启动。
+    function renderKvm(r) {
+      const skipped = r.skipped || [];
+      const failed = typeof r.state === 'string'
+        ? r.state.indexOf('Failed') === 0
+        : !!r.state.Failed;
+      if (failed) {
+        const why = typeof r.state === 'string' ? r.state : r.state.Failed;
+        $('kvmStatus').textContent = 'KVM 启动失败：' + why;
+        $('kvmStatus').className = 'status';
+        $('startRetryRow').hidden = false;
+        $('stopRow').hidden = true;
+        return;
+      }
+      const exe = { Bridge: 'kvm-bridge', Deskflow: 'deskflow-core', Rustdesk: 'rustdesk' };
+      const started = (r.running || []).map(function (c) { return exe[c] || c; });
+      $('kvmStatus').textContent = 'KVM 已启动：' + (started.join('、') || '无运行进程') +
+        (skipped.length ? '；已跳过：' + skipped.join('；') : '');
+      $('kvmStatus').className = skipped.length ? 'status' : 'status ok';
+      $('warn').textContent = '';
+      $('startRetryRow').hidden = true;
+      $('stopRow').hidden = false;
+    }
+
+    // 后端在程序启动时已自动拉起 KVM；这里只回显结果。
+    // 早期可能还在 Idle（后台线程未跑完），轮询等最多 10 秒，不重复触发启动。
+    async function autoStart(tries) {
+      if (!invoke) { $('kvmStatus').textContent = '预览模式：Tauri 接口未就绪'; return; }
+      const n = tries || 0;
+      $('kvmStatus').textContent = '正在启动 KVM…';
+      try {
+        const r = await invoke('kvm_autostart');
+        const idle = typeof r.state === 'string'
+          ? r.state === 'Idle'
+          : !r.state.Running && !r.state.Failed;
+        if (idle && n < 20) {
+          setTimeout(() => autoStart(n + 1), 500);
+          return;
+        }
+        renderKvm(r);
+      } catch (e) {
+        $('kvmStatus').textContent = 'KVM 启动失败：' + e;
+        $('kvmStatus').className = 'status';
+        $('startRetryRow').hidden = false;
+        $('stopRow').hidden = true;
+      }
+      refreshWatchdog();
     }
 
     async function load() {
       if (!invoke) { status.textContent = '预览模式：Tauri 接口未就绪'; fill({role:'controller',autostart:true,start_minimized:true}); return; }
       try { fill(await invoke('config_load')); }
       catch (e) { status.textContent = '读取配置失败：' + e; }
-      // 构建档位必须显式标出来：debug 版编码慢 10 倍，画面只有 5~7 fps，
-      // 不标用户会以为是产品性能问题。
       try {
         const meta = await invoke('app_meta');
-        $('buildTag').textContent = 'v' + meta.version + ' · ' +
-          (meta.build === 'debug' ? '调试构建（画面帧率约为正式版 1/10）' : '正式构建');
+        $('buildTag').textContent = 'v' + meta.version;
       } catch (e) { /* 元数据拿不到不影响设置 */ }
+      autoStart();
     }
 
     // 选色即刻写盘生效，不需要再点「保存设置」。
@@ -232,6 +284,7 @@
           if (!invoke) { status.textContent = '预览模式：无法加密密码'; return; }
           config = await invoke('config_set_password', { config, plain: pwd });
           $('pwd').value = '';
+          $('pwdState').textContent = '当前已设置密码。留空并保持本页其它设置不变，即不修改密码。';
         }
         if (invoke) { await invoke('config_save', { config }); }
         // 回显**后端实际生效**的值，而不是界面上的猜测：写盘、校验、读取
@@ -248,29 +301,18 @@
       } finally { $('save').disabled = false; }
     });
 
-    $('refreshPlan').addEventListener('click', async () => {
-      if (!invoke) { $('plan').textContent = '预览模式：Tauri 接口未就绪'; return; }
-      try { renderPlan(await invoke('kvm_plan')); }
-      catch (e) { $('plan').textContent = '预览失败：' + e; }
-    });
-
+    // 只在自动启动失败后才出现的重试入口。
     $('start').addEventListener('click', async () => {
       if (!invoke) { $('kvmStatus').textContent = '预览模式：无法启动进程'; return; }
       $('start').disabled = true;
-      $('kvmStatus').textContent = '正在启动三进程…';
+      $('kvmStatus').textContent = '正在重新启动…';
       try {
-        const r = await invoke('kvm_start');
-        const skipped = r.skipped || [];
-        const exe = { Bridge: 'kvm-bridge.exe', Deskflow: 'deskflow-core.exe', Rustdesk: 'rustdesk.exe' };
-        const started = (r.running || []).map(function (c) { return exe[c] || c; });
-        $('kvmStatus').textContent = '已启动：' + started.join(' → ') + '（' + r.state + '）' +
-          (skipped.length ? '；已跳过：' + skipped.join('；') : '');
-        $('kvmStatus').className = skipped.length ? 'status' : 'status ok';
-        refreshWatchdog();
+        renderKvm(await invoke('kvm_start'));
       } catch (e) {
-        $('kvmStatus').textContent = '启动失败：' + e;
+        $('kvmStatus').textContent = 'KVM 启动失败：' + e;
         $('kvmStatus').className = 'status';
       } finally { $('start').disabled = false; }
+      refreshWatchdog();
     });
 
     $('stop').addEventListener('click', async () => {
@@ -278,6 +320,9 @@
       try {
         const r = await invoke('kvm_stop');
         $('kvmStatus').textContent = '已停止，剩余进程：' + (r.running || []).length;
+        $('startRetryRow').hidden = false;
+        $('stopRow').hidden = true;
+        $('warn').textContent = '';
         refreshWatchdog();
       } catch (e) { $('kvmStatus').textContent = '停止失败：' + e; }
     });
@@ -287,7 +332,7 @@
       try {
         const w = await invoke('kvm_watchdog_status');
         if (w.disabled) {
-          $('watchdog').textContent = '已暂停自动恢复：连续重启 ' + w.attempts + ' 次仍失败，请检查连接后重新点「启动 KVM」。';
+          $('watchdog').textContent = '已暂停自动恢复：连续重启 ' + w.attempts + ' 次仍失败，请检查连接后点「重试启动」。';
         } else if (w.attempts > 0) {
           $('watchdog').textContent = '自动恢复：已重启 ' + w.attempts + '/' + w.max_attempts + ' 次' +
             (w.next_backoff_secs ? '，下次等待 ' + w.next_backoff_secs + ' 秒' : '');
