@@ -19,9 +19,10 @@
 #![cfg(all(windows, feature = "wgc-real"))]
 
 use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 
 use windows::core::{HRESULT, HSTRING, Interface, Result as WinResult};
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -52,6 +53,15 @@ use crate::frame::{FramePixels, extract_bgra_rows};
 
 /// WGC capture item 的 WinRT runtime class 全名（RoGetActivationFactory 的 activatableclassid）。
 pub const CAPTURE_ITEM_ACTIVATION_CLASS: &str = "Windows.Graphics.Capture.GraphicsCaptureItem";
+
+/// WGC 会话最小更新间隔（100ns 单位）：1ms。
+///
+/// Windows 11 24H2 起 WGC 会话默认 `MinUpdateInterval=16ms`：距上一帧不足 16ms
+/// 的合成帧会被系统丢掉。165Hz 屏下一次 vsync 是 6.06ms，16ms 后的第一拍是
+/// 18.18ms（3 个刷新周期），于是 60fps 源只剩 55fps——本机实测正是 54~55fps。
+/// 把它降到 1ms 后，60fps 源能稳定 60fps，165fps 源也不会被系统量化。
+/// 老系统没有 IGraphicsCaptureSession5 接口时 Set 会失败，按"不支持"忽略即可。
+pub const MIN_UPDATE_INTERVAL_100NS: i64 = 10_000;
 
 /// COM（MTA）初始化守卫。
 ///
@@ -140,6 +150,9 @@ pub fn build_frame_pool_and_session(
         size,
     )?;
     let session = pool.CreateCaptureSession(item)?;
+    // 24H2+ 默认 16ms 最小更新间隔会把高刷屏上的帧率量化成 55fps；
+    // 老系统没有这个接口会返回 Err，忽略即可（行为与修改前一致）。
+    let _ = session.SetMinUpdateInterval(TimeSpan { duration: MIN_UPDATE_INTERVAL_100NS });
     Ok((pool, session))
 }
 
@@ -197,6 +210,10 @@ pub fn register_frame_arrived<S: FrameSink>(
 ) -> WinResult<FrameArrivedRegistration> {
     let device_clone = device.clone();
     let pool_clone = pool.clone();
+    // staging 纹理与 immediate context 一次创建、按尺寸复用。
+    // 之前每帧新建 2MB 纹理，回调线程被 D3D11 创建开销拖到 ~54fps，
+    // 即便显示器是 165Hz 也拿不到高刷帧流。
+    let reader = Arc::new(FrameReader::new(device_clone.clone()));
     let handler = TypedEventHandler::<
         Direct3D11CaptureFramePool,
         windows::core::IInspectable,
@@ -209,7 +226,7 @@ pub fn register_frame_arrived<S: FrameSink>(
                 return Ok(());
             }
         };
-        match read_frame_pixels(&frame, &device_clone) {
+        match reader.read(&frame) {
             Ok(pixels) => sink.deliver(Ok(pixels)),
             Err(e) => sink.deliver(Err(e)),
         }
@@ -233,81 +250,152 @@ pub fn is_supported_pixel_format(format: DXGI_FORMAT) -> bool {
     )
 }
 
-/// 把一帧的 IDirect3DSurface 读成紧凑 BGRA8 像素。
+/// 按 (宽, 高, 格式) 复用的 staging 纹理。窗口改尺寸时重建一次。
+struct StagingEntry {
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    texture: ID3D11Texture2D,
+}
+
+/// WGC 帧读取器：device/context 与 staging 纹理一次创建、逐帧复用。
 ///
-/// 链路：frame.Surface() → IDirect3DSurface → cast ID3D11Texture2D → staging copy
-///       → Map(READ) → extract_bgra_rows（去 RowPitch padding）→ Unmap。
+/// 为什么要复用：旧实现每帧 `CreateTexture2D`（几百 KB~几 MB）+ `GetImmediateContext`，
+/// 回调线程被 D3D11 创建开销拖到 ~54fps，即便显示器 165Hz、目标 165fps 也拿不到高刷帧。
+/// WGC 回调来自线程池、immediate context 本身非线程安全，所以用 Mutex 串行化。
+pub struct FrameReader {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    staging: Mutex<Option<StagingEntry>>,
+    /// `LONGREL_WGC_STATS=1` 时统计每帧读取耗时，用来区分"WGC 只给 55 帧"
+    /// 与"回调处理太慢只来得及 55 帧"。
+    stats: bool,
+    timing: Mutex<(u64, u64)>,
+}
+
+impl FrameReader {
+    pub fn new(device: ID3D11Device) -> Self {
+        let context = unsafe { device.GetImmediateContext() }
+            .expect("D3D11 immediate context 获取失败");
+        Self {
+            device,
+            context,
+            staging: Mutex::new(None),
+            stats: std::env::var_os("LONGREL_WGC_STATS").is_some(),
+            timing: Mutex::new((0, 0)),
+        }
+    }
+
+    /// 把一帧的 IDirect3DSurface 读成紧凑 BGRA8 像素。
+    ///
+    /// 链路：frame.Surface() → IDirect3DSurface → cast ID3D11Texture2D → staging copy
+    ///       → Map(READ) → extract_bgra_rows（去 RowPitch padding）→ Unmap。
+    pub fn read(&self, frame: &Direct3D11CaptureFrame) -> WinResult<FramePixels> {
+        let started = if self.stats { Some(std::time::Instant::now()) } else { None };
+        let surface: IDirect3DSurface = frame.Surface()?;
+        // 真机踩过的坑：不能把 WinRT 的 IDirect3DSurface 直接 `cast::<ID3D11Texture2D>()`
+        // （实测返回 E_NOINTERFACE 0x80004002）。WGC 的 surface 要经 DXGI 接口访问器
+        // 取出底层 D3D11 纹理——`IDirect3DDxgiInterfaceAccess::GetInterface` 才是官方路径。
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+
+        // fail-closed①：空纹理 / 只接受 8bit/4 字节像素格式，否则 extract_bgra_rows 的 4 字节假设不成立。
+        if desc.Width == 0 || desc.Height == 0 || !is_supported_pixel_format(desc.Format) {
+            return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
+        }
+        // fail-closed②：MSAA 源无法 CopyResource 到单采样 staging（需 ResolveSubresource，本版不做）。
+        if desc.SampleDesc.Count > 1 {
+            return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
+        }
+
+        let mut guard = self
+            .staging
+            .lock()
+            .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))?;
+        let stale = guard
+            .as_ref()
+            .map(|e| e.width != desc.Width || e.height != desc.Height || e.format != desc.Format)
+            .unwrap_or(true);
+        if stale {
+            // staging texture：单采样、CPU 可读、无 bind flag。
+            let staging_desc = D3D11_TEXTURE2D_DESC {
+                Width: desc.Width,
+                Height: desc.Height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut created = None;
+            unsafe { self.device.CreateTexture2D(&staging_desc, None, Some(&mut created))? };
+            let created = created.ok_or_else(|| windows::core::Error::from(HRESULT(-2147467259)))?;
+            *guard = Some(StagingEntry {
+                width: desc.Width,
+                height: desc.Height,
+                format: desc.Format,
+                texture: created,
+            });
+        }
+        let staging = &guard.as_ref().unwrap().texture;
+        unsafe { self.context.CopyResource(staging, &texture) };
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        let result = (|| {
+            if mapped.pData.is_null() {
+                return Err(windows::core::Error::from(HRESULT(-2147467259)));
+            }
+            let row_pitch = mapped.RowPitch as usize;
+            // 取 extract_bgra_rows 所需最小长度，不用 row_pitch*height（最后一行的 padding 未必分配）。
+            let row_bytes = (desc.Width as usize)
+                .checked_mul(4)
+                .ok_or_else(|| windows::core::Error::from(HRESULT(-2147467288)))?;
+            let len = row_pitch
+                .checked_mul(desc.Height as usize - 1)
+                .and_then(|v| v.checked_add(row_bytes))
+                .ok_or_else(|| windows::core::Error::from(HRESULT(-2147467288)))?; // E_OUTOFMEMORY
+            let src = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, len) };
+            let bgra = extract_bgra_rows(src, row_pitch, desc.Width, desc.Height)
+                .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))?;
+            FramePixels::new(desc.Width, desc.Height, bgra)
+                .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))
+        })();
+        unsafe { self.context.Unmap(staging, 0) }; // Map 后必须 Unmap，即使上面出错
+        if let (Some(t0), Ok(mut stat)) = (started, self.timing.lock()) {
+            stat.0 += 1;
+            stat.1 += t0.elapsed().as_micros() as u64;
+            if stat.0 >= 120 {
+                eprintln!("[wgc] 读帧平均 {:.2}ms（{} 帧）", stat.1 as f64 / stat.0 as f64 / 1000.0, stat.0);
+                *stat = (0, 0);
+            }
+        }
+        result
+    }
+}
+
+/// 一次性读取旧入口（仅供离线/测试调用；生产采集路径走 `FrameReader` 复用）。
 pub fn read_frame_pixels(
     frame: &Direct3D11CaptureFrame,
     device: &ID3D11Device,
 ) -> WinResult<FramePixels> {
-    let surface: IDirect3DSurface = frame.Surface()?;
-    // 真机踩过的坑：不能把 WinRT 的 IDirect3DSurface 直接 `cast::<ID3D11Texture2D>()`
-    // （实测返回 E_NOINTERFACE 0x80004002）。WGC 的 surface 要经 DXGI 接口访问器
-    // 取出底层 D3D11 纹理——`IDirect3DDxgiInterfaceAccess::GetInterface` 才是官方路径。
-    let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
-    let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
-
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    unsafe { texture.GetDesc(&mut desc) };
-
-    // fail-closed①：空纹理 / 只接受 8bit/4 字节像素格式，否则 extract_bgra_rows 的 4 字节假设不成立。
-    if desc.Width == 0 || desc.Height == 0 || !is_supported_pixel_format(desc.Format) {
-        return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
-    }
-    // fail-closed②：MSAA 源无法 CopyResource 到单采样 staging（需 ResolveSubresource，本版不做）。
-    if desc.SampleDesc.Count > 1 {
-        return Err(windows::core::Error::from(HRESULT(-2147467263))); // E_NOTIMPL
-    }
-
-    // staging texture：单采样、CPU 可读、无 bind flag。
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: desc.Width,
-        Height: desc.Height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let mut staging = None;
-    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
-    let staging = staging.ok_or_else(|| windows::core::Error::from(HRESULT(-2147467259)))?;
-
-    let context: ID3D11DeviceContext = unsafe { device.GetImmediateContext() }?;
-    unsafe { context.CopyResource(&staging, &texture) };
-
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
-    let result = (|| {
-        if mapped.pData.is_null() {
-            return Err(windows::core::Error::from(HRESULT(-2147467259)));
-        }
-        let row_pitch = mapped.RowPitch as usize;
-        // 取 extract_bgra_rows 所需最小长度，不用 row_pitch*height（最后一行的 padding 未必分配）。
-        let row_bytes = (desc.Width as usize).checked_mul(4).ok_or_else(|| {
-            windows::core::Error::from(HRESULT(-2147467288))
-        })?;
-        let len = row_pitch
-            .checked_mul(desc.Height as usize - 1)
-            .and_then(|v| v.checked_add(row_bytes))
-            .ok_or_else(|| windows::core::Error::from(HRESULT(-2147467288)))?; // E_OUTOFMEMORY
-        let src = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, len) };
-        let bgra = extract_bgra_rows(src, row_pitch, desc.Width, desc.Height)
-            .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))?;
-        FramePixels::new(desc.Width, desc.Height, bgra)
-            .map_err(|_| windows::core::Error::from(HRESULT(-2147467259)))
-    })();
-    unsafe { context.Unmap(&staging, 0) }; // Map 后必须 Unmap，即使上面出错
-    result
+    FrameReader::new(device.clone()).read(frame)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_update_interval_is_one_millisecond_in_100ns_units() {
+        assert_eq!(MIN_UPDATE_INTERVAL_100NS, 10_000, "1ms = 10000×100ns");
+    }
 
     #[test]
     fn activation_class_id_matches_winrt_runtime_name() {

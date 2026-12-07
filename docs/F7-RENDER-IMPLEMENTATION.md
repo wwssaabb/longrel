@@ -93,3 +93,36 @@ ImageData 也扛不住。降到 1280 宽 + JPEG(q70) 后约 56 KB/帧。
 `CAPTURE_FPS_CAP` 的设计上限，不是当前瓶颈。
 
 排障入口：`LONGREL_PUB_STATS=1` 每 2 秒打印「收到/发出/限速丢/积压丢/均帧」。
+
+## 2026-12-07 补充：165Hz 显示器下的 55fps 天花板
+
+用户确认显示器为 2560×1440 / 165Hz，但实测始终 53~55fps。逐层拆开后有三层原因：
+
+1. **代码硬上限**：`bridge/src/local_capture.rs` 把 `monitor_hz` 与
+   `CAPTURE_FPS_CAP` 都写死 60。改为用 `MonitorFromWindow` + `GetMonitorInfoW` +
+   `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` 按窗口所在显示器实测刷新率，
+   配置上限放宽到 240（`min(刷新率, 上限)` 才是目标帧率）。探测失败回退 60。
+2. **WGC 帧池容量**：旧策略按 `fps × buffer_seconds` 算容量，60×2=120 时
+   `CreateFreeThreaded` 直接 `E_INVALIDARG`，165×1 更会崩。改成钳在
+   `MAX_FRAME_POOL_FRAMES=8`（回调内同步拷纹理，8 帧足够）。
+3. **WGC 默认 16ms 最小更新间隔**（真因，Windows 11 24H2+）：距上一帧不足
+   16ms 的合成帧被系统丢掉。165Hz 一拍 6.06ms，16ms 后的第一拍是 18.18ms
+   （3 个刷新周期），所以任何源都被量化成 165/3 = **55fps**。
+   `build_frame_pool_and_session` 里调用
+   `session.SetMinUpdateInterval(TimeSpan { duration: 10_000 })`（1ms）解除；
+   老系统没有 `IGraphicsCaptureSession5` 接口时忽略错误。
+
+顺带把 `FrameReader` 的 staging 纹理与 immediate context 改成按尺寸复用：
+旧实现每帧 `CreateTexture2D` 一张数 MB 纹理，现在读帧平均 0.86~0.89ms，
+不再是采集端瓶颈。
+
+实测（`fps_probe` 8 秒，165Hz 屏，release）：
+- 原生高频重绘源（`examples/high_freq_source`，WM_PAINT 约 605/s）：
+  **1179 帧 / 8s = 147.3 fps**，平均单帧 15KB。
+- 浏览器 CSS 动画源（`out/fps-anim.html`）：**953 帧 / 8s = 119.1 fps**，
+  平均单帧 32KB。修复前两者都是 53~55fps。
+- bridge 日志：`目标=165fps 帧池=8`、`限速丢=0 编码丢=0`；
+  源 600fps 时积压丢约 100 帧是"丢旧保新"的正常行为。
+
+排障入口补充：`LONGREL_WGC_STATS=1` 每 120 帧打印一次读帧平均耗时，用来区分
+「WGC 给的帧少」与「回调处理太慢」；`LONGREL_CAPTURE_FPS_CAP` 可临时压上限。

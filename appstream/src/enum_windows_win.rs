@@ -13,6 +13,10 @@ use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, MONITORINFO,
+    MONITORINFOEXW, ENUM_CURRENT_SETTINGS, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -22,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
     WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::PWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use kvm_mapping::Rect;
 
@@ -168,6 +172,54 @@ pub fn window_framing(hwnd: u64) -> Option<(Rect, u32)> {
             return None;
         }
         Some((rect, GetDpiForWindow(h)))
+    }
+}
+
+/// 读取窗口所在显示器的当前刷新率（Hz），失败返回 0 让调用方回退默认值。
+///
+/// 为什么不能写死 60：真机显示器是 165Hz，写死会把采集与发布节奏压在 60fps，
+/// 用户看到的"最高只有 50 多帧"是代码上限而不是硬件上限。
+/// 多显示器场景要按窗口位置取最近显示器（`MONITOR_DEFAULTTONEAREST`），
+/// 不能用主屏刷新率代替——地图窗口拖到另一块屏后帧率会错。
+/// ENUM_CURRENT_SETTINGS 取的是"当前实际生效"的刷新率，包含用户在设置里降频的情况。
+pub fn window_refresh_hz(hwnd: u64) -> u32 {
+    if hwnd == 0 {
+        return 0;
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(
+            HWND(hwnd as *mut c_void),
+            MONITOR_DEFAULTTONEAREST,
+        );
+        if monitor.0.is_null() {
+            return 0;
+        }
+        let mut info = MONITORINFOEXW::default();
+        // cbSize 必须是 EX 版本的大小，否则 GetMonitorInfoW 不会填 szDevice。
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO)
+            .as_bool()
+        {
+            return 0;
+        }
+        let mut mode = DEVMODEW::default();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if !EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+        .as_bool()
+        {
+            return 0;
+        }
+        let hz = mode.dmDisplayFrequency;
+        // 1/0 表示硬件未报告刷新率；>360 基本是驱动脏数据，不采信。
+        if (2..=360).contains(&hz) {
+            hz
+        } else {
+            0
+        }
     }
 }
 

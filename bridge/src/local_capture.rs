@@ -27,8 +27,13 @@ use kvm_appstream::wgc_publisher;
 use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
-/// 采集帧率上限。WGC 只在内容变化时出帧，这里只是"再来也不超过"的上限。
-const CAPTURE_FPS_CAP: u32 = 60;
+/// 采集帧率的配置上限：高于常见高刷屏（165/240Hz），实际目标帧率由
+/// 窗口所在显示器的探测刷新率决定（`min(刷新率, 本上限)`）。
+/// 之前写死 60 导致 165Hz 显示器也只能跑 50 多帧，不是硬件瓶颈。
+const CAPTURE_FPS_CAP: u32 = 240;
+
+/// 刷新率探测失败时的保守回退，不把 60Hz 屏误推到高帧率。
+const FALLBACK_MONITOR_HZ: u32 = 60;
 
 /// 等采集线程报告启动结果的上限。WGC 建采集通常几十毫秒，
 /// 超过这个数说明卡在别处了，不能再让控制端干等。
@@ -115,7 +120,12 @@ impl LocalCapture {
         // 正在跑的采集下一帧就读到新色，不需要卸载重挂。
         let border = Arc::clone(&self.border);
         let worker = thread::spawn(move || {
-            match wgc_publisher::start(window.0, capture_config(), uplink, encode_config(border)) {
+            match wgc_publisher::start(
+                window.0,
+                capture_config(window.0),
+                uplink,
+                encode_config(border),
+            ) {
                 Ok(publisher) => {
                     let size = publisher.size();
                     let _ = result_tx.send(Ok(size));
@@ -185,15 +195,34 @@ impl Drop for LocalCapture {
     }
 }
 
-/// 宽高由 `wgc_publisher` 用 DWM 实测覆盖，这里只给帧率上限与缓冲秒数。
-fn capture_config() -> CaptureConfig {
-    CaptureConfig {
+/// 宽高由 `wgc_publisher` 用 DWM 实测覆盖，这里只给帧率参数。
+///
+/// `monitor_hz` 必须实测：用户显示器是 165Hz，写死 60 就是人为压帧率。
+/// `LONGREL_CAPTURE_FPS_CAP` 仅供排障时临时压上限，正常不需要设置。
+fn capture_config(window: u64) -> CaptureConfig {
+    let detected = kvm_appstream::enum_windows_win::window_refresh_hz(window);
+    let monitor_hz = if detected > 0 { detected } else { FALLBACK_MONITOR_HZ };
+    let cap = std::env::var("LONGREL_CAPTURE_FPS_CAP")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|v| (1..=360).contains(v))
+        .unwrap_or(CAPTURE_FPS_CAP);
+    let config = CaptureConfig {
         width: 1,
         height: 1,
-        monitor_hz: 60,
-        config_fps_cap: CAPTURE_FPS_CAP,
+        monitor_hz,
+        config_fps_cap: cap,
         buffer_seconds: 1,
+    };
+    if std::env::var_os("LONGREL_PUB_STATS").is_some() {
+        eprintln!(
+            "[capture] window={window} 显示器={}Hz 配置上限={cap}fps 目标={}fps 帧池={}",
+            monitor_hz,
+            config.fps(),
+            config.pool_capacity()
+        );
     }
+    config
 }
 
 /// 采集端编码参数：**就在这里把画面编成 JPEG 再上网**。
@@ -225,6 +254,23 @@ mod tests {
         assert_eq!(cap.border.load(Ordering::Relaxed), 0, "恢复默认必须清掉框");
         assert!(cap.set_border("red").is_err(), "非法色必须拒绝");
         assert_eq!(cap.border.load(Ordering::Relaxed), 0, "非法色不能污染当前值");
+    }
+
+    /// 高刷屏必须能跑满探测刷新率，且帧池容量不能随 fps 放大到 WGC 拒绝。
+    #[test]
+    fn capture_config_allows_high_refresh_without_huge_pool() {
+        assert!(CAPTURE_FPS_CAP >= 165, "配置上限不能压住高刷屏");
+        let cfg = CaptureConfig {
+            width: 1280,
+            height: 720,
+            monitor_hz: 165,
+            config_fps_cap: CAPTURE_FPS_CAP,
+            buffer_seconds: 1,
+        };
+        assert_eq!(cfg.fps(), 165);
+        assert!(cfg.pool_capacity() <= kvm_appstream::capture_policy::MAX_FRAME_POOL_FRAMES);
+        // 探测失败时回退到 60，而不是 0 或 240。
+        assert_eq!(FALLBACK_MONITOR_HZ, 60);
     }
 
     /// 不存在的窗口：必须报错，且不能留下"正在采集"的假状态。

@@ -135,7 +135,8 @@ mod tests {
     fn config_derives_fps_and_pool() {
         let c = cfg();
         assert_eq!(c.fps(), 30);
-        assert_eq!(c.pool_capacity(), 60);
+        // 帧池容量被钳在 MAX_FRAME_POOL_FRAMES：高刷屏按 fps×秒会触发 WGC E_INVALIDARG
+        assert_eq!(c.pool_capacity(), 8);
         assert!(c.valid());
     }
 

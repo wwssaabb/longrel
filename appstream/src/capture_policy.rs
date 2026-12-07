@@ -62,10 +62,19 @@ pub fn fullscreen_decision(is_exclusive_fullscreen: bool) -> FullscreenDecision 
     }
 }
 
-/// 采集冷启动参数（帧池容量 = 帧率上限 × 缓冲秒数）。
-/// 缓冲 2 秒足以吸收编码抖动，更大只增显存占用。
+/// WGC 帧池最多缓存几帧。
+///
+/// 真机踩坑（2026-12-07）：帧池容量按 `fps × buffer_seconds` 算，60fps×2s = 120 时
+/// `Direct3D11CaptureFramePool::CreateFreeThreaded` 直接 `E_INVALIDARG (0x80070057)`；
+/// 高刷屏（165Hz）若照旧算 165×1 更会崩。实际上回调里同步把纹理拷进 BGRA，
+/// 池里只需留几帧吸收调度抖动，8 帧 ≈ 165Hz 下 48ms，足够且显存只增几十 MB。
+pub const MAX_FRAME_POOL_FRAMES: u32 = 8;
+
+/// 采集冷启动参数（帧池容量 ≤ `MAX_FRAME_POOL_FRAMES`）。
+/// 缓冲秒数仍可表达意图，但不再与帧率相乘放大到 WGC 拒绝的容量。
 pub fn frame_pool_capacity(fps: u32, buffer_seconds: u32) -> u32 {
-    (fps.max(1) * buffer_seconds.max(1)).max(2)
+    let wanted = fps.max(1).saturating_mul(buffer_seconds.max(1));
+    wanted.clamp(2, MAX_FRAME_POOL_FRAMES)
 }
 
 #[cfg(test)]
@@ -108,8 +117,12 @@ mod tests {
     }
 
     #[test]
-    fn frame_pool_capacity_scales_with_fps() {
-        assert_eq!(frame_pool_capacity(60, 2), 120);
+    fn frame_pool_capacity_is_bounded_for_high_refresh_displays() {
+        // 165Hz 高刷屏不能再按 fps×秒算出 165 帧，否则 WGC CreateFreeThreaded
+        // 会 E_INVALIDARG；8 帧足够回调同步拷贝。
+        assert_eq!(frame_pool_capacity(165, 1), MAX_FRAME_POOL_FRAMES);
+        assert_eq!(frame_pool_capacity(60, 2), MAX_FRAME_POOL_FRAMES);
+        assert_eq!(frame_pool_capacity(30, 2), 8);
         assert_eq!(frame_pool_capacity(0, 0), 2);
     }
 }

@@ -35,6 +35,8 @@ windows = { version = "0.101", optional = true, features = [
     # ID3D11Texture2D::GetDesc / D3D11_TEXTURE2D_DESC 依赖 Common feature
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Dwm",
+    # 刷新率探测：MonitorFromWindow / GetMonitorInfoW / EnumDisplaySettingsW
+    "Win32_Graphics_Gdi",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
