@@ -19,6 +19,10 @@ pub const FRAME_PORT: u16 = 38118;
 /// 而让 B 机摸不到。
 pub const RENDER_PORT: u16 = 38119;
 
+/// 控制通道端口（TCP，JSON-lines）：控制端 ↔ 被控端 bridge。三个端口互不复用。
+/// 跨机时控制口也要绑 LAN 才能被对端连上；默认仍回环（安全侧）。
+pub const CONTROL_PORT: u16 = 38117;
+
 /// 绑定模式：默认回环，LAN 需显式开启。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameBindMode {
@@ -71,6 +75,17 @@ impl FrameEndpoint {
     /// F7 渲染端 LAN 端点：`0.0.0.0:38119`（B 机要连必须绑 LAN）。
     pub fn render_lan() -> Self {
         Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: RENDER_PORT }
+    }
+
+    /// 控制口回环端点：`127.0.0.1:38117`（默认）。
+    pub fn control_loopback() -> Self {
+        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: CONTROL_PORT }
+    }
+
+    /// 控制口 LAN 端点：`0.0.0.0:38117`（被控端要让控制端跨机连入必须绑 LAN）。
+    /// 控制口无鉴权，绑 LAN 后必须配合 `allows_peer` 私网准入闸门使用。
+    pub fn control_lan() -> Self {
+        Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: CONTROL_PORT }
     }
 
     pub fn for_mode(mode: FrameBindMode) -> Self {
@@ -174,6 +189,25 @@ mod tests {
         assert!(FrameEndpoint::lan().binds_lan());
         assert!(!FrameEndpoint::render_loopback().binds_lan());
         assert!(FrameEndpoint::render_lan().binds_lan());
+    }
+
+    #[test]
+    fn control_endpoint_uses_38117_and_reuses_peer_admission() {
+        assert_eq!(CONTROL_PORT, 38117);
+        assert_eq!(
+            FrameEndpoint::control_loopback().socket_addr(),
+            "127.0.0.1:38117".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            FrameEndpoint::control_lan().socket_addr(),
+            "0.0.0.0:38117".parse::<SocketAddr>().unwrap()
+        );
+        assert!(!FrameEndpoint::control_loopback().binds_lan());
+        assert!(FrameEndpoint::control_lan().binds_lan());
+        // 控制口无鉴权：回环只认同机，LAN 认私网、拒公网——与帧通道同一闸门。
+        assert!(!FrameEndpoint::control_loopback().allows_peer("192.168.0.6".parse().unwrap()));
+        assert!(FrameEndpoint::control_lan().allows_peer("192.168.0.6".parse().unwrap()));
+        assert!(!FrameEndpoint::control_lan().allows_peer("8.8.8.8".parse().unwrap()));
     }
 
     #[test]

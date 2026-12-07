@@ -48,12 +48,15 @@ pub struct CliArgs {
     pub render_endpoint: Option<FrameEndpoint>,
     /// `--no-render`：显式关闭下行（B 机看不到画面，但挂载与采集照常）。
     pub render_disabled: bool,
+    /// 控制通道端点（38117）。None = 默认回环；跨机联调需显式绑 LAN。
+    pub control_endpoint: Option<FrameEndpoint>,
 }
 
 /// 解析 bridge 命令行。
 /// 座位表：`--seats <path>` / `--seat-limit <n>`；
 /// 帧通道：`--frame-lan`（绑 0.0.0.0）/ `--frame-bind <ip:port>` / `--no-frame`；
-/// 渲染下行：`--render-lan` / `--render-bind <ip:port>` / `--no-render`。
+/// 渲染下行：`--render-lan` / `--render-bind <ip:port>` / `--no-render`；
+/// 控制通道：`--control-lan`（绑 0.0.0.0:38117）/ `--control-bind <ip:port>`。
 pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
     let mut i = 0;
@@ -115,6 +118,24 @@ pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
                 );
             }
             "--no-render" => parsed.render_disabled = true,
+            "--control-lan" => {
+                if parsed.control_endpoint.is_some() {
+                    return Err("--control-lan 与 --control-bind 不能同时使用".to_string());
+                }
+                parsed.control_endpoint = Some(FrameEndpoint::control_lan());
+            }
+            "--control-bind" => {
+                i += 1;
+                let value = args.get(i).ok_or("--control-bind 缺少地址")?;
+                if value.starts_with("--") {
+                    return Err("--control-bind 缺少地址".to_string());
+                }
+                if parsed.control_endpoint.is_some() {
+                    return Err("--control-bind 与 --control-lan 不能同时使用".to_string());
+                }
+                parsed.control_endpoint =
+                    Some(FrameEndpoint::parse(value).map_err(|e| format!("--control-bind {}", e))?);
+            }
             other => return Err(format!("未知参数：{}", other)),
         }
         i += 1;
@@ -146,6 +167,7 @@ mod tests {
         assert_eq!(parsed.seat_limit, Some(3));
         assert_eq!(parsed.frame_endpoint, None, "未指定时由 main 落到默认回环");
         assert!(!parsed.frame_disabled);
+        assert_eq!(parsed.control_endpoint, None, "控制口未指定时由 main 落到默认回环");
     }
 
     #[test]
@@ -196,6 +218,31 @@ mod tests {
         assert!(parse_argv(&["--render-bind"]).is_err());
         assert!(parse_argv(&["--render-bind", "127.0.0.1:0"]).is_err());
         assert!(parse_argv(&["--render-bind", "example.com:38119"]).is_err());
+    }
+
+    #[test]
+    fn parses_control_flags() {
+        let lan = parse_argv(&["--control-lan"]).unwrap();
+        assert_eq!(lan.control_endpoint, Some(FrameEndpoint::control_lan()));
+        let lan_ep = lan.control_endpoint.unwrap();
+        assert_eq!(lan_ep.port, 38117);
+        assert!(lan_ep.binds_lan());
+
+        let custom = parse_argv(&["--control-bind", "192.168.0.6:38117"]).unwrap();
+        let ep = custom.control_endpoint.unwrap();
+        assert_eq!(ep.port, 38117);
+        assert_eq!(ep.ip, "192.168.0.6".parse::<std::net::IpAddr>().unwrap());
+        assert!(ep.binds_lan());
+    }
+
+    #[test]
+    fn control_flag_conflicts_are_rejected() {
+        assert!(parse_argv(&["--control-lan", "--control-bind", "127.0.0.1:38117"]).is_err());
+        assert!(parse_argv(&["--control-bind", "127.0.0.1:38117", "--control-lan"]).is_err());
+        assert!(parse_argv(&["--control-lan", "--control-lan"]).is_err());
+        assert!(parse_argv(&["--control-bind"]).is_err());
+        assert!(parse_argv(&["--control-bind", "127.0.0.1:0"]).is_err(), "端口 0 必须拒绝");
+        assert!(parse_argv(&["--control-bind", "example.com:38117"]).is_err());
     }
 
     #[test]

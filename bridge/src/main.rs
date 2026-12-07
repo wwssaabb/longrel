@@ -38,8 +38,10 @@ fn main() -> std::io::Result<()> {
         std::process::exit(2);
     });
 
-    let listener = TcpListener::bind(kvm_bridge::LISTEN_ADDR)?;
-    println!("bridge listening on {}", kvm_bridge::LISTEN_ADDR);
+    // 控制口：默认回环；跨机联调需显式 --control-lan 或 --control-bind。
+    let control_ep = parsed.control_endpoint.unwrap_or_else(FrameEndpoint::control_loopback);
+    let listener = TcpListener::bind(control_ep.socket_addr())?;
+    println!("bridge listening on {}", listener.local_addr()?);
 
     // F6：帧通道端口 38118，默认只绑回环；跨机需显式 --frame-lan 或 --frame-bind。
     let frame_endpoint = if parsed.frame_disabled {
@@ -88,8 +90,9 @@ fn main() -> std::io::Result<()> {
         None => None,
     };
 
-    kvm_bridge::serve_configured(
+    kvm_bridge::serve_configured_with_control(
         listener,
+        control_ep,
         bootstrap.as_ref(),
         production_injector(),
         production_window_provider(),

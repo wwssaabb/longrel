@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use app_router::AppRouter;
 use frame_session::{FrameAdmission, FrameSession};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 pub mod app_router;
@@ -39,6 +39,8 @@ pub use kvm_handoff::Key;
 
 use seats::SeatBootstrap;
 
+/// 历史默认控制口地址，仅为兼容外部引用保留。
+/// `main` 不再直接用它，而是经 `FrameEndpoint::control_loopback()` 取默认端点。
 pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
 
 /// 帧通道状态：只有 `Ready` 才允许挂载（没有帧通道却回 ack 等于假装能用）。
@@ -150,6 +152,7 @@ pub fn serve_with_injector<I: KeyInjector + 'static>(
 ) -> std::io::Result<()> {
     serve_inner(
         listener,
+        FrameEndpoint::control_loopback(),
         None,
         Arc::new(injector),
         None,
@@ -166,6 +169,7 @@ pub fn serve_with_app_provider<I: KeyInjector + 'static>(
 ) -> std::io::Result<()> {
     serve_inner(
         listener,
+        FrameEndpoint::control_loopback(),
         None,
         Arc::new(injector),
         Some(provider),
@@ -201,12 +205,13 @@ pub fn serve_with_seats_and_app_provider<I: KeyInjector + 'static>(
     )
 }
 
-/// 全参数入口（生产 `main` 走这条）：座位表可选、provider 可选、帧通道可选。
+/// 全参数入口（生产 `main` 走这条）：控制口准入策略、座位表、provider、帧通道全部可配。
 ///
 /// 帧通道绑定失败**不影响控制通道**（KVM 与 app_list 照常工作），但会让
 /// `app_attach` 回 `app_error`——挂载不能"看起来成功但没有画面"。
-pub fn serve_configured<I: KeyInjector + 'static>(
+pub fn serve_configured_with_control<I: KeyInjector + 'static>(
     listener: TcpListener,
+    control_endpoint: FrameEndpoint,
     bootstrap: Option<&SeatBootstrap>,
     injector: I,
     window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
@@ -221,6 +226,7 @@ pub fn serve_configured<I: KeyInjector + 'static>(
     });
     serve_inner(
         listener,
+        control_endpoint,
         seat_table,
         Arc::new(injector),
         window_provider,
@@ -228,8 +234,28 @@ pub fn serve_configured<I: KeyInjector + 'static>(
     )
 }
 
+/// 兼容旧调用方：控制口按默认回环策略准入（仅同机）。
+/// `bridge/tests` 仍以旧签名启动桥接，生产路径请用 `serve_configured_with_control`。
+pub fn serve_configured<I: KeyInjector + 'static>(
+    listener: TcpListener,
+    bootstrap: Option<&SeatBootstrap>,
+    injector: I,
+    window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
+    options: ServeOptions,
+) -> std::io::Result<()> {
+    serve_configured_with_control(
+        listener,
+        FrameEndpoint::control_loopback(),
+        bootstrap,
+        injector,
+        window_provider,
+        options,
+    )
+}
+
 fn serve_inner(
     listener: TcpListener,
+    control_endpoint: FrameEndpoint,
     seat_table: Option<SeatTable>,
     injector: Arc<dyn KeyInjector>,
     window_provider: Option<Arc<dyn app_router::WindowListProvider>>,
@@ -275,9 +301,28 @@ fn serve_inner(
         render_status,
         local_capture,
     }));
+    if control_endpoint.binds_lan() {
+        eprintln!(
+            "bridge: 警告：控制口绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
+            control_endpoint
+        );
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                // 控制口无鉴权：先把对端地址取到并过准入闸门，才允许进协议处理。
+                // peer_addr 失败按 fail-closed 处理，绝不"先连上再说"。
+                let peer = match stream.peer_addr() {
+                    Ok(addr) => addr.ip(),
+                    Err(e) => {
+                        eprintln!("bridge: 控制口对端地址读取失败，拒绝连接: {}", e);
+                        continue;
+                    }
+                };
+                if !control_peer_allowed(control_endpoint, peer) {
+                    eprintln!("bridge: 拒绝未授权对端 {}", peer);
+                    continue;
+                }
                 if let Err(e) = handle_client(stream, Arc::clone(&state), Arc::clone(&injector)) {
                     eprintln!("bridge: 连接处理失败: {}", e);
                 }
@@ -286,6 +331,11 @@ fn serve_inner(
         }
     }
     Ok(())
+}
+
+/// 控制口准入闸门：纯逻辑，复用 `FrameEndpoint::allows_peer`，不另造规则。
+fn control_peer_allowed(control_endpoint: FrameEndpoint, peer: IpAddr) -> bool {
+    control_endpoint.allows_peer(peer)
 }
 
 /// 启动帧通道（可选），返回状态。
@@ -736,5 +786,22 @@ fn key_name(key: Key) -> &'static str {
         Key::Alt => "alt",
         Key::Shift => "shift",
         Key::Win => "win",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_gate_reuses_shared_peer_policy() {
+        let loopback = FrameEndpoint::control_loopback();
+        assert!(control_peer_allowed(loopback, "127.0.0.1".parse().unwrap()));
+        assert!(!control_peer_allowed(loopback, "192.168.0.6".parse().unwrap()));
+
+        let lan = FrameEndpoint::control_lan();
+        assert!(control_peer_allowed(lan, "127.0.0.1".parse().unwrap()));
+        assert!(control_peer_allowed(lan, "192.168.0.6".parse().unwrap()));
+        assert!(!control_peer_allowed(lan, "8.8.8.8".parse().unwrap()));
     }
 }
