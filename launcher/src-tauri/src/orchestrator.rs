@@ -241,6 +241,12 @@ pub fn build_launch_plan_with_rustdesk(
                 .to_string(),
         );
     }
+    if !deskflow.program.is_file() {
+        warnings.push(format!(
+            "未找到 Deskflow 核心：{} 不存在，整屏键鼠通道不会启动（应用映射仍可用）。",
+            deskflow.program.display()
+        ));
+    }
 
     LaunchPlan {
         processes: vec![bridge, deskflow, rustdesk],

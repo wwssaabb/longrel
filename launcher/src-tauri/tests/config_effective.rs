@@ -21,6 +21,10 @@ struct RecordingSpawner {
 
 impl ProcessSpawner for RecordingSpawner {
     type Handle = ();
+    /// 本测试只关心参数透传，占位路径一律视为「文件就位」。
+    fn exists(&self, _spec: &kvm_launcher::orchestrator::ProcessSpec) -> bool {
+        true
+    }
     fn spawn(&mut self, spec: &kvm_launcher::orchestrator::ProcessSpec) -> Result<(), String> {
         self.spawned.push((spec.component, spec.args.clone()));
         Ok(())

@@ -171,8 +171,14 @@ fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, St
     rt.watchdog.reset();
     rt.supervisor.start(&plan)?;
     rt.plan = Some(plan);
-    let _ = rt.logger.log(Level::Info, "kvm", "启动 KVM：三进程已按依赖顺序拉起");
-    Ok(rt.supervisor.status())
+    let status = rt.supervisor.status();
+    let note = if status.skipped.is_empty() {
+        "启动 KVM：三进程已按依赖顺序拉起".to_string()
+    } else {
+        format!("启动 KVM：已跳过缺失组件 —— {}", status.skipped.join("；"))
+    };
+    let _ = rt.logger.log(Level::Info, "kvm", &note);
+    Ok(status)
 }
 
 /// G3：一键停止，反序退出；清空计划，看门狗不会再拉起进程。
@@ -194,6 +200,7 @@ fn kvm_state(state: tauri::State<'_, LauncherState>) -> RuntimeStatus {
         Err(_) => RuntimeStatus {
             state: kvm_launcher::supervisor::RunState::Failed("状态锁不可用".into()),
             running: vec![],
+            skipped: vec![],
         },
     }
 }

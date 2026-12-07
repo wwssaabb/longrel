@@ -104,7 +104,7 @@ fn diagnostic_report_never_contains_password() {
     // 诊断报告只收结构化运行数据；即使日志误写了敏感串，也不能把它带进报告。
     let report = build_report(
         &config,
-        RuntimeStatus { state: RunState::Running, running: vec![] },
+        RuntimeStatus { state: RunState::Running, running: vec![], skipped: vec![] },
         serde_json::json!({ "attempts": 0 }),
         vec!["[ERROR][kvm] connection refused".into()],
     );
@@ -124,7 +124,7 @@ fn export_report_writes_file_without_secret() {
     let dir = test_logger("export").log_path().parent().unwrap().to_path_buf();
     let report = build_report(
         &config,
-        RuntimeStatus { state: RunState::Idle, running: vec![] },
+        RuntimeStatus { state: RunState::Idle, running: vec![], skipped: vec![] },
         serde_json::json!({}),
         vec![],
     );

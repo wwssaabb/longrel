@@ -169,8 +169,12 @@
       $('kvmStatus').textContent = '正在启动三进程…';
       try {
         const r = await invoke('kvm_start');
-        $('kvmStatus').textContent = '已启动：' + (r.running || []).join(' → ') + '（' + r.state + '）';
-        $('kvmStatus').className = 'status ok';
+        const skipped = r.skipped || [];
+        const exe = { Bridge: 'kvm-bridge.exe', Deskflow: 'deskflow-core.exe', Rustdesk: 'rustdesk.exe' };
+        const started = (r.running || []).map(function (c) { return exe[c] || c; });
+        $('kvmStatus').textContent = '已启动：' + started.join(' → ') + '（' + r.state + '）' +
+          (skipped.length ? '；已跳过：' + skipped.join('；') : '');
+        $('kvmStatus').className = skipped.length ? 'status' : 'status ok';
         refreshWatchdog();
       } catch (e) {
         $('kvmStatus').textContent = '启动失败：' + e;

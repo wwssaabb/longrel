@@ -14,6 +14,12 @@ pub trait ProcessSpawner {
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String>;
     fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String>;
     fn is_alive(&self, handle: &Self::Handle) -> bool;
+
+    /// 组件程序文件是否就位。默认查真实文件系统；测试替身覆写为 true，
+    /// 否则用不存在路径的假计划会被整片跳过，测不到启动顺序。
+    fn exists(&self, spec: &ProcessSpec) -> bool {
+        spec.program.is_file()
+    }
 }
 
 /// 运行状态机（回显给 UI）。
@@ -29,6 +35,8 @@ pub enum RunState {
 pub struct RuntimeStatus {
     pub state: RunState,
     pub running: Vec<Component>,
+    /// 因文件缺失被跳过的组件与原因。空 = 三进程齐备，没有降级。
+    pub skipped: Vec<String>,
 }
 
 /// 受监督的进程实例：组件 + 句柄。
@@ -43,11 +51,13 @@ pub struct Supervisor<S: ProcessSpawner> {
     spawner: S,
     managed: Vec<Managed<S>>,
     state: RunState,
+    /// 上次启动因文件缺失被跳过的组件（含原因），供 UI 如实回显。
+    skipped: Vec<String>,
 }
 
 impl<S: ProcessSpawner> Supervisor<S> {
     pub fn new(spawner: S) -> Self {
-        Self { spawner, managed: Vec::new(), state: RunState::Idle }
+        Self { spawner, managed: Vec::new(), state: RunState::Idle, skipped: Vec::new() }
     }
 
     /// 只读访问 spawner（测试断言用）。
@@ -68,18 +78,41 @@ impl<S: ProcessSpawner> Supervisor<S> {
         RuntimeStatus {
             state: self.state.clone(),
             running: self.running_components(),
+            skipped: self.skipped.clone(),
         }
     }
 
     /// 按计划顺序启动。任一步失败则反序回滚已启动进程，状态置 Failed。
+    ///
+    /// `kvm-bridge.exe` 是应用映射与画面的唯一依赖，缺它必须整体失败（fail-closed）；
+    /// `deskflow-core.exe` / `rustdesk.exe` 只服务整屏 KVM，缺文件时跳过继续并在
+    /// `skipped` 里如实记下原因，避免「只想用应用映射」的用户被整条链路拦住。
     pub fn start(&mut self, plan: &LaunchPlan) -> Result<(), String> {
         if !plan.ready {
             return Err(plan.blockers.join("；"));
         }
         // 先清理可能的残留（幂等：重复 start 不叠加进程）
         self.cleanup_all()?;
+        self.skipped.clear();
 
         for spec in &plan.processes {
+            if !self.spawner.exists(spec) {
+                if spec.component == Component::Bridge {
+                    let reason = format!(
+                        "{} 不存在，画面通道无法启动：{}",
+                        spec.component.exe_name(),
+                        spec.program.display()
+                    );
+                    self.state = RunState::Failed(reason.clone());
+                    return Err(reason);
+                }
+                self.skipped.push(format!(
+                    "{} 不存在（{}），已跳过：整屏 KVM 不可用，应用映射不受影响",
+                    spec.component.exe_name(),
+                    spec.program.display()
+                ));
+                continue;
+            }
             match self.spawner.spawn(spec) {
                 Ok(handle) => self.managed.push(Managed { component: spec.component, handle }),
                 Err(e) => {
@@ -98,6 +131,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
     /// 反序停止所有进程。
     pub fn stop(&mut self) -> Result<(), String> {
         self.cleanup_all()?;
+        self.skipped.clear();
         self.state = RunState::Idle;
         Ok(())
     }

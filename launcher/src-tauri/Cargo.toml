@@ -15,6 +15,14 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# 生产构建必须使用内嵌资源（自定义协议）。缺这个特性时 tauri 会认为处于 dev 模式
+# （cfg!(dev)=true），WebView 去连并不存在的开发服务器 → 窗口白屏。
+# tauri CLI 会自动加，但 installer/build.sh 走的是裸 cargo build，不会加；
+# 靠人记参数迟早出错，所以直接设为默认。
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2.12"

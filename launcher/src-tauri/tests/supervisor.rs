@@ -24,10 +24,16 @@ struct FakeSpawner {
     fail_on: Option<Component>,
     /// 存活标志，测试可置 false 模拟崩溃
     alive: Vec<(Component, Arc<AtomicBool>)>,
+    /// 模拟这些组件的 exe 文件不存在
+    missing: Vec<Component>,
 }
 
 impl ProcessSpawner for FakeSpawner {
     type Handle = FakeHandle;
+
+    fn exists(&self, spec: &kvm_launcher::orchestrator::ProcessSpec) -> bool {
+        !self.missing.contains(&spec.component)
+    }
 
     fn spawn(&mut self, spec: &kvm_launcher::orchestrator::ProcessSpec) -> Result<Self::Handle, String> {
         self.spawned.push(spec.component);
@@ -208,4 +214,52 @@ fn stop_after_restart_terminates_every_live_handle() {
     let f = sup.spawner();
     assert_eq!(f.terminated.iter().filter(|c| **c == Component::Bridge).count(), 2);
     assert!(sup.running_components().is_empty());
+}
+
+// ---- 缺组件时的降级：bridge 必需，其余可选 ----
+
+#[test]
+fn start_skips_missing_optional_components() {
+    let fake = FakeSpawner {
+        missing: vec![Component::Deskflow, Component::Rustdesk],
+        ..Default::default()
+    };
+    let mut sup = Supervisor::new(fake);
+    sup.start(&controlled_plan()).unwrap();
+
+    // 只起了 bridge，缺失的两个不 spawn
+    assert_eq!(sup.spawner().spawned, vec![Component::Bridge]);
+    assert_eq!(sup.running_components(), vec![Component::Bridge]);
+    assert_eq!(sup.state(), &RunState::Running);
+
+    // 跳过原因如实回显给 UI，不能静默降级
+    let status = sup.status();
+    assert_eq!(status.skipped.len(), 2);
+    assert!(status.skipped.iter().any(|s| s.contains("deskflow-core.exe")));
+    assert!(status.skipped.iter().any(|s| s.contains("rustdesk.exe")));
+    assert!(status.skipped.iter().all(|s| s.contains("已跳过")));
+}
+
+#[test]
+fn start_fails_closed_when_bridge_missing() {
+    let fake = FakeSpawner { missing: vec![Component::Bridge], ..Default::default() };
+    let mut sup = Supervisor::new(fake);
+    let err = sup.start(&controlled_plan()).unwrap_err();
+
+    assert!(err.contains("kvm-bridge.exe"), "错误要指名缺哪个文件：{}", err);
+    assert!(err.contains("画面通道"), "要说清后果：{}", err);
+    assert_eq!(sup.state(), &RunState::Failed(err));
+    // 一个都不该起，不能半启动
+    assert!(sup.spawner().spawned.is_empty());
+}
+
+#[test]
+fn stop_clears_skipped_list() {
+    let fake = FakeSpawner { missing: vec![Component::Rustdesk], ..Default::default() };
+    let mut sup = Supervisor::new(fake);
+    sup.start(&controlled_plan()).unwrap();
+    assert_eq!(sup.status().skipped.len(), 1);
+
+    sup.stop().unwrap();
+    assert!(sup.status().skipped.is_empty(), "停止后不应残留上次的跳过信息");
 }

@@ -26,6 +26,11 @@ struct FakeSpawner {
 impl ProcessSpawner for FakeSpawner {
     type Handle = FakeHandle;
 
+    /// 测试计划用的是不存在的占位路径，这里一律视为「文件就位」。
+    fn exists(&self, _spec: &ProcessSpec) -> bool {
+        true
+    }
+
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String> {
         self.spawned.push(spec.component);
         let flag = Arc::new(AtomicBool::new(true));
