@@ -126,3 +126,34 @@ ImageData 也扛不住。降到 1280 宽 + JPEG(q70) 后约 56 KB/帧。
 
 排障入口补充：`LONGREL_WGC_STATS=1` 每 120 帧打印一次读帧平均耗时，用来区分
 「WGC 给的帧少」与「回调处理太慢」；`LONGREL_CAPTURE_FPS_CAP` 可临时压上限。
+
+## 真实窗口外围的框：关掉 WGC 黄框 + 自绘可配置色框
+
+用户说的"映射框颜色"指的是**套在真实被采集窗口外围**那圈线（色弱/色盲用户
+靠它一眼认出哪个窗口被映射了），不是画面内部的框，也不是面板预览的框。
+之前几轮一直改 `frame_view::draw_border_rgb`（画进 JPEG 画面里的框），方向就错了。
+
+根因：WGC 默认在 `GraphicsCaptureSession` 上开 `IsBorderRequired`，Windows 会在
+被采集窗口外围画一圈**系统黄框**做隐私提示，颜色不可配。设计文档
+`APP-MAPPING-DESIGN.md` §8 早写了正确做法 `IsBorderRequired=false`，但实现时漏了。
+
+修法两步：
+
+1. `appstream/src/wgc_native.rs` 建 session 后调 `SetIsBorderRequired(false)`，
+   关掉系统黄框（无 capability 的普通 Win32 进程上系统可能忽略，需真机确认）。
+2. `bridge/src/window_highlight.rs` 新建透明置顶窗口，矩形用
+   `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 跟随目标窗口，80ms 轮询；
+   用 `UpdateLayeredWindow` + 32bpp DIB 逐像素 alpha 画 4px 边框（边框 alpha=255、
+   内部 alpha=0），颜色与画面框共用同一个 `Arc<AtomicU32>`，改色下一轮 tick 生效。
+
+踩过的坑：分层窗口两种更新方式互斥——先调 `SetLayeredWindowAttributes(LWA_ALPHA)`
+会让 `UpdateLayeredWindow` 的 per-pixel alpha 失效（整块盖住目标窗口）。只能二选一。
+
+生命周期：挂在 `LocalCapture::begin` 成功后启动，`end`/`shutdown` 时随采集一起停；
+窗口关闭/最小化时框自动隐藏，窗口回来再出现。
+
+实测（165Hz 屏，挂载 WorkBuddy 窗口）：
+- 设红 `#ff0000`：顶边 y=587..590 与左边 x=25..28 均为纯 `(255,0,0)`，内部像素不变；
+  窗口外侧 y=580..586 / x=20..24 无黄线 ⇒ 系统黄框已消失。
+- 挂载中改成绿 `#00ff00`：同一位置变 `(0,255,0)`，无需重挂。
+排障入口：`LONGREL_HL_DIAG=1` 打印框矩形、颜色、`UpdateLayeredWindow` 结果。

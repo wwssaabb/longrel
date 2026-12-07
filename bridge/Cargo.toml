@@ -16,7 +16,15 @@ default = []
 app-windows = ["kvm-appstream/wgc-real"]
 # F17：挂载成功后由 bridge 自己起 WGC 采集（无需再人工跑 wgc_publish）。
 # 依赖 app-windows（同一条 stable 工具链）；默认关闭，好让默认测试矩阵保持纯逻辑。
-local-capture = ["app-windows"]
+local-capture = ["app-windows", "dep:windows"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation"] }
+# 自绘高亮框：在被采集窗口外围画用户选色的框（替代 WGC 系统黄框）。
+# 与 appstream 同版本；只在 local-capture feature 下真正用到，但依赖本身按 windows 平台声明。
+windows = { version = "0.101", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }

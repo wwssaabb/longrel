@@ -26,6 +26,9 @@ pub mod local_capture;
 #[cfg(not(all(windows, feature = "local-capture")))]
 #[path = "local_capture_off.rs"]
 pub mod local_capture;
+// 自绘高亮框：替代 WGC 系统黄框，颜色跟随用户设置。
+#[cfg(all(windows, feature = "local-capture"))]
+pub mod window_highlight;
 
 pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
 #[cfg(windows)]

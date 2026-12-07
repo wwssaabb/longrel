@@ -150,6 +150,11 @@ pub fn build_frame_pool_and_session(
         size,
     )?;
     let session = pool.CreateCaptureSession(item)?;
+    // WGC 默认会在被采集窗口外围画一圈黄色边框（系统隐私提示）。用户要的是
+    // 自己选色的高亮框，两套框会打架——必须关掉系统框，由我们自己画。
+    // 注意：无 graphicsCapture capability 的普通 Win32 进程上，系统可能忽略该
+    // 设置；那种情况下 SetIsBorderRequired 仍返回 Ok，需要真机看框是否消失。
+    let _ = session.SetIsBorderRequired(false);
     // 24H2+ 默认 16ms 最小更新间隔会把高刷屏上的帧率量化成 55fps；
     // 老系统没有这个接口会返回 Err，忽略即可（行为与修改前一致）。
     let _ = session.SetMinUpdateInterval(TimeSpan { duration: MIN_UPDATE_INTERVAL_100NS });

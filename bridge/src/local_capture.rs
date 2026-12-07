@@ -27,6 +27,8 @@ use kvm_appstream::wgc_publisher;
 use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
+use crate::window_highlight::WindowHighlight;
+
 /// 采集帧率的配置上限：高于常见高刷屏（165/240Hz），实际目标帧率由
 /// 窗口所在显示器的探测刷新率决定（`min(刷新率, 本上限)`）。
 /// 之前写死 60 导致 165Hz 显示器也只能跑 50 多帧，不是硬件瓶颈。
@@ -45,6 +47,8 @@ struct Running {
     /// 停止信号。drop 即让采集线程退出（`recv` 返回 Err 也算信号）。
     stop: Sender<()>,
     worker: JoinHandle<()>,
+    /// 真实窗口外围的自绘高亮框。drop 时先停框再停采集线程。
+    highlight: Option<WindowHighlight>,
 }
 
 /// 本机采集槽位：同一时刻最多一个窗口在采。
@@ -142,7 +146,11 @@ impl LocalCapture {
 
         match result_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(_)) => {
-                *slot = Some(Running { window, stop: stop_tx, worker });
+                // 采集起来后在真实窗口外围起自绘框；颜色与画面共用同一原子，
+                // 改色只动原子，框线程下一轮 tick 读到新色即重画。
+                let border = Arc::clone(&self.border);
+                let highlight = WindowHighlight::start(window.0, border);
+                *slot = Some(Running { window, stop: stop_tx, worker, highlight });
                 Ok(())
             }
             Ok(Err(e)) => {
@@ -182,7 +190,9 @@ impl LocalCapture {
     }
 
     fn stop_running(running: Running) {
-        let Running { window: _, stop, worker } = running;
+        let Running { window: _, stop, worker, highlight } = running;
+        // 先停自绘框（它 drop 会 join 自己的窗口线程），再停采集线程。
+        drop(highlight);
         // 先丢停止信号再 join：采集对象在 worker 里 drop，join 才算真收尾。
         drop(stop);
         let _ = worker.join();
