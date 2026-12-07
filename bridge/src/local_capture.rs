@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use kvm_appstream::capture::CaptureConfig;
 use kvm_appstream::wgc_publisher;
+use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
 /// 采集帧率上限。WGC 只在内容变化时出帧，这里只是"再来也不超过"的上限。
@@ -89,7 +90,7 @@ impl LocalCapture {
         let (result_tx, result_rx) = channel::<Result<(u32, u32), String>>();
         let (stop_tx, stop_rx) = channel::<()>();
         let worker = thread::spawn(move || {
-            match wgc_publisher::start(window.0, capture_config(), uplink) {
+            match wgc_publisher::start(window.0, capture_config(), uplink, encode_config()) {
                 Ok(publisher) => {
                     let size = publisher.size();
                     let _ = result_tx.send(Ok(size));
@@ -168,6 +169,15 @@ fn capture_config() -> CaptureConfig {
         config_fps_cap: CAPTURE_FPS_CAP,
         buffer_seconds: 2,
     }
+}
+
+/// 采集端编码参数：**就在这里把画面编成 JPEG 再上网**。
+///
+/// 与渲染端默认值一致（1280 宽 / q70）。为什么必须一致：渲染端拿到的是已经
+/// 编好的 JPEG，它不再有降采样机会；采集端若编成 1920 宽，跨机带宽会翻三倍，
+/// 若编成 640 宽，远端文字就糊了。
+fn encode_config() -> EncodeConfig {
+    EncodeConfig { max_width: 1280, quality: 70 }
 }
 
 #[cfg(test)]

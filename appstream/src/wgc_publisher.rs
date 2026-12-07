@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -32,7 +32,7 @@ use crate::enum_windows_win::window_framing;
 use crate::frame::FramePixels;
 use crate::frame_endpoint::FrameEndpoint;
 use crate::frame_publisher::{
-    publish_frames, PublishConfig, PublisherStats, RawBgraCodec,
+    publish_frames, EncodeConfig, JpegCodec, PublishConfig, PublisherStats,
 };
 use crate::wgc_native::{
     build_frame_pool_and_session, capture_item_for_window, create_capture_device,
@@ -68,10 +68,31 @@ struct ResizeCtl {
     capacity: i32,
     /// 当前池尺寸（Recreate 成功后更新）。
     size: Mutex<(i32, i32)>,
-    /// 重建次数与连续重建次数：连续重建说明 WGC 一直给不出新尺寸，
-    /// 那时停止重建并留一条错误，避免每帧都 Recreate 把 CPU 打满。
+    /// 上一次"看到"的新尺寸：连续两次相同即认为用户停手了。
+    pending: Mutex<Option<(i32, i32)>>,
+    /// 上一次重建的时间，用于拖拽期间的限速。
+    last_rebuild: Mutex<Instant>,
+    /// 重建次数（诊断）。
     rebuilds: AtomicU64,
-    consecutive: std::sync::atomic::AtomicU32,
+    /// 因拖拽被推迟的帧数（诊断）：这些帧不发送，画面保持上一帧。
+    deferred: AtomicU64,
+}
+
+/// 拖拽改尺寸时的最小重建间隔。
+///
+/// 为什么要有冷却：一次 Recreate 会重新分配几张 W×H×4 的纹理，用户按住边框
+/// 拖时每帧尺寸都在变，逐帧重建等于每 16ms 重分配十几 MB。
+const RESIZE_COOLDOWN: Duration = Duration::from_millis(200);
+
+/// 一帧与帧池尺寸比对的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeOutcome {
+    /// 尺寸一致，这一帧可以直接发。
+    Match,
+    /// 刚重建过帧池，这一帧作废（池内旧纹理已失效）。
+    Rebuilt,
+    /// 尺寸仍在变（拖拽中），本帧丢弃、画面保持上一帧，稍后再重建。
+    Deferred,
 }
 
 // SAFETY: `CreateFreeThreaded` 返回的帧池是 agile 对象（不绑 apartment），
@@ -82,24 +103,50 @@ unsafe impl Send for ResizeCtl {}
 unsafe impl Sync for ResizeCtl {}
 
 impl ResizeCtl {
-    /// 尺寸变化则重建帧池。返回 true 表示本次真的重建了。
-    fn sync_size(&self, w: i32, h: i32) -> bool {
+    /// 尺寸变化则重建帧池。
+    ///
+    /// 判定顺序（改动前先读）：
+    /// 1. 与池尺寸相差 ≤1px：直接放行，并清掉"待定尺寸"；
+    /// 2. 本次尺寸与上次看到的一样 ⇒ 用户停手了，立即重建；
+    /// 3. 否则可能是拖拽中：距上次重建 ≥ `RESIZE_COOLDOWN` 才重建，
+    ///    不到冷却就丢掉这一帧（宁可画面顿一下，也不每 16ms 重分配纹理）。
+    ///
+    /// 这里**不能**用"连续重建 N 次就彻底放弃"的做法——2026-12-07 真机踩过：
+    /// 拖边框时每帧尺寸都变，连续计数到 5 后永久拒绝重建，采集从此卡在旧尺寸、
+    /// 不再出帧，用户看到的就是"画面冻住"。限速冷却没有这个死角。
+    fn sync_size(&self, w: i32, h: i32) -> ResizeOutcome {
         if w <= 0 || h <= 0 {
-            return false;
+            return ResizeOutcome::Deferred;
         }
         let mut cur = match self.size.lock() {
             Ok(g) => g,
-            Err(_) => return false,
+            Err(_) => return ResizeOutcome::Match,
         };
         // 容忍 1px：DWM 边界与 WGC item 尺寸偶有 1px 差，不值得为它重建。
         if (cur.0 - w).abs() <= 1 && (cur.1 - h).abs() <= 1 {
-            self.consecutive.store(0, Ordering::Relaxed);
-            return false;
+            if let Ok(mut p) = self.pending.lock() {
+                *p = None;
+            }
+            return ResizeOutcome::Match;
         }
-        if self.consecutive.load(Ordering::Relaxed) >= 5 {
-            // 连续 5 次重建后尺寸仍对不上：放弃重建，保留错误给上层看。
-            return false;
+
+        let stable = match self.pending.lock() {
+            Ok(mut p) => {
+                let same = *p == Some((w, h));
+                *p = Some((w, h));
+                same
+            }
+            Err(_) => false,
+        };
+        let cooled = match self.last_rebuild.lock() {
+            Ok(t) => t.elapsed() >= RESIZE_COOLDOWN,
+            Err(_) => true,
+        };
+        if !stable && !cooled {
+            self.deferred.fetch_add(1, Ordering::Relaxed);
+            return ResizeOutcome::Deferred;
         }
+
         // windows 0.101 的 Recreate 是 safe 方法，不需要 unsafe 块。
         let result = self.pool.Recreate(
             &self.device,
@@ -110,13 +157,19 @@ impl ResizeCtl {
         match result {
             Ok(()) => {
                 *cur = (w, h);
+                // 清掉待定尺寸：否则下一帧同尺寸会被判成"稳定"而再重建一次。
+                if let Ok(mut p) = self.pending.lock() {
+                    *p = None;
+                }
+                if let Ok(mut t) = self.last_rebuild.lock() {
+                    *t = Instant::now();
+                }
                 self.rebuilds.fetch_add(1, Ordering::Relaxed);
-                self.consecutive.fetch_add(1, Ordering::Relaxed);
-                true
+                ResizeOutcome::Rebuilt
             }
             Err(_) => {
-                self.consecutive.fetch_add(1, Ordering::Relaxed);
-                false
+                self.deferred.fetch_add(1, Ordering::Relaxed);
+                ResizeOutcome::Deferred
             }
         }
     }
@@ -143,9 +196,11 @@ impl FrameSink for PublisherSink {
                 // WGC 仍按旧池尺寸出帧——窗口变小则画面只占左上，其余是显存残影。
                 // 帧尺寸本身恒等于池尺寸，所以这里问窗口，不靠 pixels 判断。
                 if let Some((rect, _)) = window_framing(self.window) {
-                    if self.resize.sync_size(rect.w as i32, rect.h as i32) {
-                        // 重建后池内旧帧作废，这一帧直接丢弃，等新尺寸的帧。
-                        return;
+                    match self.resize.sync_size(rect.w as i32, rect.h as i32) {
+                        // 重建后池内旧帧作废；拖拽中被推迟的帧同样不发。
+                        // 两者都保持上一帧画面，等尺寸稳定后的新帧。
+                        ResizeOutcome::Rebuilt | ResizeOutcome::Deferred => return,
+                        ResizeOutcome::Match => {}
                     }
                 }
                 dump_frames(&pixels);
@@ -283,6 +338,7 @@ pub fn start(
     window_id: u64,
     cfg: CaptureConfig,
     endpoint: FrameEndpoint,
+    encode: EncodeConfig,
 ) -> Result<CapturePublisher, String> {
     let (rect, dpi) = window_framing(window_id)
         .ok_or_else(|| format!("窗口 {} 不存在或尺寸为 0", window_id))?;
@@ -319,8 +375,10 @@ pub fn start(
         device: winrt_device.clone(),
         capacity: config.pool_capacity() as i32,
         size: Mutex::new((config.width as i32, config.height as i32)),
+        pending: Mutex::new(None),
+        last_rebuild: Mutex::new(Instant::now()),
         rebuilds: AtomicU64::new(0),
-        consecutive: std::sync::atomic::AtomicU32::new(0),
+        deferred: AtomicU64::new(0),
     });
     let sink = PublisherSink {
         tx,
@@ -345,7 +403,7 @@ pub fn start(
     let outcome: Arc<Mutex<Option<PublisherOutcome>>> = Arc::new(Mutex::new(None));
     let sink_outcome = Arc::clone(&outcome);
     let worker = thread::spawn(move || {
-        let result = publish_frames(publish_cfg, rx, RawBgraCodec)
+        let result = publish_frames(publish_cfg, rx, JpegCodec::new(encode.max_width, encode.quality))
             .map_err(|e| format!("帧通道发布失败: {}", e));
         if let Ok(mut slot) = sink_outcome.lock() {
             *slot = Some(result);

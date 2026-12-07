@@ -26,7 +26,7 @@ use kvm_mapping::WindowId;
 use crate::frame::FramePixels;
 use crate::frame_channel::send_frame;
 use crate::frame_endpoint::FrameEndpoint;
-use crate::transport::{FrameHeader, MAX_FRAME_BYTES};
+use crate::transport::{FrameHeader, PayloadCodec, MAX_FRAME_BYTES};
 
 /// 编码失败原因。`TooLarge` 与 `InvalidFrame` 都是调用方不可恢复的帧级错误（丢弃该帧），
 /// 与 IO 错误区分开——IO 错可能整条连接都废了，帧级错只影响这一帧。
@@ -38,13 +38,25 @@ pub enum CodecError {
     TooLarge { encoded: usize, limit: usize },
 }
 
+/// 编码结果：payload + **实际入帧画面的尺寸** + 编码方式。
+///
+/// 尺寸必须由编码器给出，不能沿用源尺寸：`JpegCodec` 会先降采样再编码，
+/// 帧头若仍写源宽高，渲染端就会按错误尺寸上画布（画面被拉伸/裁切）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedFrame {
+    pub payload: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub codec: PayloadCodec,
+}
+
 /// 帧编码器。实现方自行决定是否保留内部状态（如硬编码器的 GOP 计数）。
 pub trait FrameCodec {
     /// 编码器标识，用于日志与诊断回包。
     fn name(&self) -> &'static str;
 
     /// 把一帧编成线上 payload。宽高/DPI 由帧头另外携带，payload 只需承载像素数据。
-    fn encode(&mut self, frame: &FramePixels) -> Result<Vec<u8>, CodecError>;
+    fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError>;
 }
 
 /// 未压缩 BGRA8 直通。
@@ -58,7 +70,7 @@ impl FrameCodec for RawBgraCodec {
         "raw-bgra8"
     }
 
-    fn encode(&mut self, frame: &FramePixels) -> Result<Vec<u8>, CodecError> {
+    fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError> {
         let expected = (frame.width as usize)
             .checked_mul(frame.height as usize)
             .and_then(|v| v.checked_mul(4))
@@ -70,7 +82,94 @@ impl FrameCodec for RawBgraCodec {
         if frame.bgra.len() > limit {
             return Err(CodecError::TooLarge { encoded: frame.bgra.len(), limit });
         }
-        Ok(frame.bgra.clone())
+        Ok(EncodedFrame {
+            payload: frame.bgra.clone(),
+            width: frame.width,
+            height: frame.height,
+            codec: PayloadCodec::Bgra8,
+        })
+    }
+}
+
+/// 采集端就编好 JPEG（降采样到 `max_width` 后再编）。
+///
+/// 把编码放在采集端的收益（2026-12-07 实测）：
+/// - 线上单帧从 5.26 MB（1446×910 BGRA）降到约 60 KB，跨机才可能上 30fps；
+/// - 编码一次、多端复用，渲染端只做透传，不再每端各编一遍；
+/// - 这是「同一对端同时看多个应用」的前置条件——多路各自的原始像素不可能都推。
+///
+/// 代价：渲染端无法再改目标尺寸/质量（参数在采集端）。所以 `max_width` / `quality`
+/// 由发布配置给出，默认与渲染端一致（1280 / q70），行为对用户不可见。
+pub struct JpegCodec {
+    max_width: u32,
+    quality: u8,
+}
+
+/// 与渲染端默认值保持一致，避免"采集端编小了、渲染端还想放大"的无意义损失。
+pub const DEFAULT_ENCODE_MAX_WIDTH: u32 = 1280;
+pub const DEFAULT_JPEG_QUALITY: u8 = 70;
+
+impl JpegCodec {
+    pub fn new(max_width: u32, quality: u8) -> Self {
+        Self {
+            max_width: max_width.max(1),
+            quality: quality.clamp(1, 100),
+        }
+    }
+}
+
+impl Default for JpegCodec {
+    fn default() -> Self {
+        Self::new(DEFAULT_ENCODE_MAX_WIDTH, DEFAULT_JPEG_QUALITY)
+    }
+}
+
+/// 采集端编码参数。集中成一个结构体，避免 `start()` 再多两个位置参数
+/// （两个 u32/u8 挨在一起，调换顺序编译器不会报错，但会把画面编成噪点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncodeConfig {
+    /// 编码前降采样的目标最大宽度；源更窄时不放大。
+    pub max_width: u32,
+    /// JPEG 质量（1–100）。
+    pub quality: u8,
+}
+
+impl Default for EncodeConfig {
+    fn default() -> Self {
+        Self { max_width: DEFAULT_ENCODE_MAX_WIDTH, quality: DEFAULT_JPEG_QUALITY }
+    }
+}
+
+impl FrameCodec for JpegCodec {
+    fn name(&self) -> &'static str {
+        "jpeg"
+    }
+
+    fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError> {
+        let scaled = crate::frame_view::downscale_bgra(
+            &frame.bgra,
+            frame.width,
+            frame.height,
+            self.max_width,
+        )
+        .map_err(|_| CodecError::InvalidFrame)?;
+        let jpeg = crate::frame_view::encode_jpeg(
+            &scaled.rgb,
+            scaled.width,
+            scaled.height,
+            self.quality,
+        )
+        .map_err(|_| CodecError::InvalidFrame)?;
+        let limit = MAX_FRAME_BYTES as usize;
+        if jpeg.len() > limit {
+            return Err(CodecError::TooLarge { encoded: jpeg.len(), limit });
+        }
+        Ok(EncodedFrame {
+            payload: jpeg,
+            width: scaled.width,
+            height: scaled.height,
+            codec: PayloadCodec::Jpeg,
+        })
     }
 }
 
@@ -161,7 +260,7 @@ impl FramePublisher {
         frame: &FramePixels,
         codec: &mut dyn FrameCodec,
     ) -> Result<(), PublishError> {
-        let payload = match codec.encode(frame) {
+        let encoded = match codec.encode(frame) {
             Ok(p) => p,
             Err(e) => {
                 self.stats.dropped_codec += 1;
@@ -173,16 +272,18 @@ impl FramePublisher {
         let header = FrameHeader {
             window_id,
             seq,
-            cw: frame.width,
-            ch: frame.height,
+            // 用编码后的尺寸：JpegCodec 会降采样，写源尺寸会让对端画布错位。
+            cw: encoded.width,
+            ch: encoded.height,
             dpi,
-            payload_len: payload.len() as u32,
+            payload_len: encoded.payload.len() as u32,
+            codec: encoded.codec,
         };
-        match send_frame(&mut self.stream, &header, &payload) {
+        match send_frame(&mut self.stream, &header, &encoded.payload) {
             Ok(()) => {
                 self.seq = seq;
                 self.stats.sent += 1;
-                self.stats.bytes += payload.len() as u64;
+                self.stats.bytes += encoded.payload.len() as u64;
                 Ok(())
             }
             Err(e) => Err(PublishError::Io(e)),
@@ -292,9 +393,12 @@ mod tests {
         let mut codec = RawBgraCodec;
         assert_eq!(codec.name(), "raw-bgra8");
         let f = frame(4, 2);
-        let payload = codec.encode(&f).unwrap();
-        assert_eq!(payload, f.bgra, "直通编码器必须原样输出像素");
-        assert_eq!(payload.len(), 4 * 2 * 4);
+        let out = codec.encode(&f).unwrap();
+        assert_eq!(out.payload, f.bgra, "直通编码器必须原样输出像素");
+        assert_eq!(out.payload.len(), 4 * 2 * 4);
+        assert_eq!(out.width, 4);
+        assert_eq!(out.height, 2);
+        assert_eq!(out.codec, PayloadCodec::Bgra8, "直通帧必须标记为 BGRA");
     }
 
     #[test]
@@ -508,5 +612,57 @@ mod tests {
         assert_eq!(stats.sent, 1, "限速内只应发出一帧");
         assert_eq!(stats.dropped_rate, 3);
         assert_eq!(server.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn jpeg_codec_downscales_and_marks_codec() {
+        let mut codec = JpegCodec::new(64, 70);
+        let src = frame(128, 64);
+        let out = codec.encode(&src).unwrap();
+        assert_eq!(
+            out.codec,
+            PayloadCodec::Jpeg,
+            "必须如实标记，否则渲染端会按 cw*ch*4 校验一个几十 KB 的 payload"
+        );
+        assert_eq!((out.width, out.height), (64, 32), "降采样后的尺寸要进帧头");
+        assert_eq!(&out.payload[..2], &[0xFF, 0xD8], "payload 必须是 JPEG 字节流");
+        assert!(out.payload.len() < src.bgra.len(), "JPEG 必须显著小于原始像素");
+    }
+
+    #[test]
+    fn jpeg_codec_never_upscales() {
+        // 源比目标窄：不放大（放大只会让文字发虚、白涨带宽）。
+        let mut codec = JpegCodec::new(1920, 70);
+        let out = codec.encode(&frame(64, 32)).unwrap();
+        assert_eq!((out.width, out.height), (64, 32));
+    }
+
+    /// 线上形状：帧头必须是编码后的尺寸 + JPEG 编码标记。
+    /// 这两项任何一项写错，渲染端要么把好帧当坏帧丢掉，要么按错尺寸上画布。
+    #[test]
+    fn published_frame_carries_jpeg_codec_and_scaled_dims() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let got: Arc<Mutex<Vec<(FrameHeader, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&got);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut handler = |h: FrameHeader, p: Vec<u8>| sink.lock().unwrap().push((h, p));
+            serve_connection(stream, &mut handler).unwrap();
+        });
+
+        let mut pubr = FramePublisher::connect(endpoint_of(addr), Duration::from_secs(2)).unwrap();
+        let mut codec = JpegCodec::new(64, 70);
+        pubr.publish(WindowId(3), 96, &frame(128, 64), &mut codec).unwrap();
+        drop(pubr);
+        server.join().unwrap();
+
+        let frames = got.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        let (header, payload) = &frames[0];
+        assert_eq!(header.codec, PayloadCodec::Jpeg);
+        assert_eq!((header.cw, header.ch), (64, 32), "帧头必须写编码后的尺寸");
+        assert_eq!(header.payload_len as usize, payload.len());
+        assert_eq!(&payload[..2], &[0xFF, 0xD8]);
     }
 }

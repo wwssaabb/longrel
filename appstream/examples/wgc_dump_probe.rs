@@ -31,6 +31,7 @@ mod imp {
 
     use kvm_appstream::capture::CaptureConfig;
     use kvm_appstream::frame_view::{downscale_bgra, encode_jpeg};
+    use kvm_appstream::frame_publisher::EncodeConfig;
     use kvm_appstream::{wgc_publisher, FrameEndpoint};
 
     pub fn run() {
@@ -92,7 +93,7 @@ mod imp {
             buffer_seconds: 2,
         };
 
-        let publisher = match wgc_publisher::start(hwnd, cfg, endpoint) {
+        let publisher = match wgc_publisher::start(hwnd, cfg, endpoint, EncodeConfig::default()) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("采集启动失败：{}", e);

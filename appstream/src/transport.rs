@@ -7,12 +7,52 @@
 
 use kvm_mapping::WindowId;
 
-/// 魔数 "LRMA"（Longrel RemoteApp），用于对齐丢失/错位。
+/// 魔数 "LRMA"（Longrel RemoteApp），payload 为未压缩 BGRA8。
 pub const MAGIC: u32 = 0x4C52_4D41;
+/// 魔数 "LRMJ"，payload 为采集端已编好的 JPEG 字节（尺寸见 cw/ch）。
+///
+/// 为什么单独用一个魔数而不是复用 LRMA + 标志位：解码端必须**先**知道 payload
+/// 是什么才能决定要不要按 `cw*ch*4` 校验长度。魔数是最早能读到、也最不可能
+/// 被误解的字段；给错魔数就整帧丢弃，不会把 JPEG 当像素去分配几十 MB。
+pub const MAGIC_JPEG: u32 = 0x4C52_4D4A;
 /// 帧头固定长度：magic(4) + window_id(8) + seq(8) + cw(4) + ch(4) + dpi(4) + payload_len(4)
 pub const HEADER_LEN: usize = 36;
 /// 单帧负载上限 32 MiB，超过视为畸形（fail-closed）。
 pub const MAX_FRAME_BYTES: u32 = 32 * 1024 * 1024;
+
+/// payload 的编码方式。由魔数承载，因此同一条通道可以混跑两种帧
+/// （例如采集端已升级、而老版本渲染端仍在吃 BGRA 时）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadCodec {
+    /// 紧凑 BGRA8，长度必须等于 `cw*ch*4`。
+    Bgra8,
+    /// JPEG 字节流，长度即 `payload_len`，`cw/ch` 是**编码后**的像素尺寸。
+    Jpeg,
+}
+
+impl PayloadCodec {
+    pub fn magic(self) -> u32 {
+        match self {
+            Self::Bgra8 => MAGIC,
+            Self::Jpeg => MAGIC_JPEG,
+        }
+    }
+
+    pub fn from_magic(magic: u32) -> Option<Self> {
+        match magic {
+            MAGIC => Some(Self::Bgra8),
+            MAGIC_JPEG => Some(Self::Jpeg),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bgra8 => "raw-bgra8",
+            Self::Jpeg => "jpeg",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameHeader {
@@ -22,12 +62,14 @@ pub struct FrameHeader {
     pub ch: u32,
     pub dpi: u32,
     pub payload_len: u32,
+    /// payload 编码方式（由魔数决定，解码时必填）。
+    pub codec: PayloadCodec,
 }
 
 /// 编码帧头为大端字节（网络字节序）。
 pub fn encode_header(h: &FrameHeader) -> [u8; HEADER_LEN] {
     let mut out = [0u8; HEADER_LEN];
-    out[0..4].copy_from_slice(&MAGIC.to_be_bytes());
+    out[0..4].copy_from_slice(&h.codec.magic().to_be_bytes());
     out[4..12].copy_from_slice(&h.window_id.0.to_be_bytes());
     out[12..20].copy_from_slice(&h.seq.to_be_bytes());
     out[20..24].copy_from_slice(&h.cw.to_be_bytes());
@@ -37,14 +79,14 @@ pub fn encode_header(h: &FrameHeader) -> [u8; HEADER_LEN] {
     out
 }
 
-/// 解码帧头。魔数错误 / 长度不足 / payload 超限一律返回 None。
+/// 解码帧头。魔数未知 / 长度不足 / payload 超限一律返回 None。
 pub fn decode_header(bytes: &[u8]) -> Option<FrameHeader> {
     if bytes.len() < HEADER_LEN {
         return None;
     }
-    if u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != MAGIC {
-        return None;
-    }
+    let codec = PayloadCodec::from_magic(u32::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3],
+    ]))?;
     let payload_len = u32::from_be_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]);
     if payload_len > MAX_FRAME_BYTES {
         return None;
@@ -56,6 +98,7 @@ pub fn decode_header(bytes: &[u8]) -> Option<FrameHeader> {
         ch: u32::from_be_bytes(bytes[24..28].try_into().ok()?),
         dpi: u32::from_be_bytes(bytes[28..32].try_into().ok()?),
         payload_len,
+        codec,
     })
 }
 
@@ -116,6 +159,7 @@ mod tests {
             ch: 1080,
             dpi: 144,
             payload_len: 4,
+            codec: PayloadCodec::Bgra8,
         }
     }
 
@@ -125,6 +169,37 @@ mod tests {
         let bytes = encode_header(&h);
         assert_eq!(bytes.len(), HEADER_LEN);
         assert_eq!(decode_header(&bytes), Some(h));
+    }
+
+    /// 采集端自己编好的 JPEG 帧：魔数不同，解码后 codec 必须如实是 Jpeg，
+    /// 否则渲染端会按 cw*ch*4 去校验一个 60KB 的 payload 而整帧丢弃。
+    #[test]
+    fn jpeg_header_roundtrip_keeps_codec() {
+        let h = FrameHeader {
+            window_id: WindowId(9),
+            seq: 12,
+            cw: 1280,
+            ch: 720,
+            dpi: 96,
+            payload_len: 61_000,
+            codec: PayloadCodec::Jpeg,
+        };
+        let bytes = encode_header(&h);
+        assert_eq!(
+            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            MAGIC_JPEG
+        );
+        let back = decode_header(&bytes).expect("JPEG 帧头必须能解");
+        assert_eq!(back.codec, PayloadCodec::Jpeg);
+        assert_eq!(back, h);
+    }
+
+    #[test]
+    fn rejects_unknown_magic() {
+        // 既不是 LRMA 也不是 LRMJ：老的单魔数实现会直接拒绝，这里必须保持。
+        let mut bytes = encode_header(&header(1));
+        bytes[3] = b'Z';
+        assert_eq!(decode_header(&bytes), None);
     }
 
     #[test]

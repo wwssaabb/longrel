@@ -4,6 +4,7 @@
 //! 帧源（WGC 编码）仍未接入，所以这里手工构造帧；帧汇也未接入，因此用
 //! `app_stats` 的 accepted/dropped 计数证明准入判定确实生效。
 
+use kvm_appstream::transport::PayloadCodec;
 use kvm_appstream::{send_frame, FrameEndpoint, FrameHeader, WindowId};
 use kvm_bridge::{serve_configured, NoopInjector, ServeOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -97,6 +98,7 @@ fn push_frame(port: u16, window: u64, seq: u64) {
         ch: 1080,
         dpi: 96,
         payload_len: payload.len() as u32,
+        codec: PayloadCodec::Bgra8,
     };
     send_frame(&mut stream, &header, &payload).unwrap();
     // 关闭连接触发服务端 EOF，确保帧已被读取而非留在缓冲。

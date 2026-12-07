@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::frame_channel::{FrameRead, FrameReader};
 use crate::frame_endpoint::RENDER_PORT;
-use crate::transport::FrameHeader;
+use crate::transport::{FrameHeader, PayloadCodec};
 
 /// 渲染端配置。默认值面向"看得清 + 推得动"：1280 宽、JPEG 质量 70。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +71,10 @@ pub struct RenderFrame {
 pub struct RenderStats {
     /// 收到的帧数（含被覆盖的）。
     pub received: u64,
-    /// 成功编码并放进槽位的帧数。
+    /// 成功编码并放进槽位的帧数（只有 BGRA 帧会走编码）。
     pub encoded: u64,
+    /// 采集端已编好、原样透传的帧数（编码搬到采集端后的常态）。
+    pub passthrough: u64,
     /// 编码失败（尺寸不自洽等）的帧数。
     pub rejected: u64,
     /// 因槽位已有未取走的帧而被覆盖的数量。
@@ -159,7 +161,12 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: u8) -> Result<V
     Ok(out)
 }
 
-/// 整条管线：帧头 + BGRA payload → 可显示的一帧。
+/// 整条管线：帧头 + payload → 可显示的一帧。
+///
+/// 两种 payload：
+/// - `PayloadCodec::Bgra8`：老路径，本端降采样 + JPEG 编码（对端未升级时用）
+/// - `PayloadCodec::Jpeg`：采集端已经编好，直接透传。此时 `cw/ch` 就是编码后的
+///   像素尺寸，再按 `cw*ch*4` 校验长度会把好帧当坏帧扔掉。
 pub fn to_render_frame(
     header: &FrameHeader,
     payload: &[u8],
@@ -172,9 +179,35 @@ pub fn to_render_frame(
             payload.len()
         ));
     }
-    let scaled = downscale_bgra(payload, header.cw, header.ch, cfg.max_width)?;
-    let jpeg = encode_jpeg(&scaled.rgb, scaled.width, scaled.height, cfg.jpeg_quality)?;
-    Ok(RenderFrame { seq: header.seq, width: scaled.width, height: scaled.height, jpeg })
+    match header.codec {
+        PayloadCodec::Bgra8 => {
+            let scaled = downscale_bgra(payload, header.cw, header.ch, cfg.max_width)?;
+            let jpeg = encode_jpeg(&scaled.rgb, scaled.width, scaled.height, cfg.jpeg_quality)?;
+            Ok(RenderFrame { seq: header.seq, width: scaled.width, height: scaled.height, jpeg })
+        }
+        PayloadCodec::Jpeg => {
+            if header.cw == 0 || header.ch == 0 {
+                return Err(format!("JPEG 帧尺寸非法：{}×{}", header.cw, header.ch));
+            }
+            if payload.is_empty() {
+                return Err("JPEG 帧 payload 为空".to_string());
+            }
+            // JPEG 至少要有 SOI(FFD8) 两个字节，否则是坏帧——直接透传会把
+            // 「能解出图」的错误推到前端，排查时更难定位。
+            if payload.len() < 2 || payload[0] != 0xFF || payload[1] != 0xD8 {
+                return Err(format!(
+                    "声称是 JPEG 但缺少 SOI 标记（前两字节 {:02X?}）",
+                    &payload[..payload.len().min(2)]
+                ));
+            }
+            Ok(RenderFrame {
+                seq: header.seq,
+                width: header.cw,
+                height: header.ch,
+                jpeg: payload.to_vec(),
+            })
+        }
+    }
 }
 
 /// 最新帧槽 + 统计。UI 侧通过 `next` 拉取，收帧侧通过 `ingest` 写入。
@@ -279,7 +312,11 @@ fn ingest_into(inner: &Inner, header: &FrameHeader, payload: &[u8]) {
             if latest.is_some() {
                 stats.dropped_stale += 1;
             }
-            stats.encoded += 1;
+            if header.codec == PayloadCodec::Jpeg {
+                stats.passthrough += 1;
+            } else {
+                stats.encoded += 1;
+            }
             *latest = Some(frame);
             drop(stats);
             drop(latest);
@@ -376,7 +413,45 @@ mod tests {
             ch,
             dpi: 96,
             payload_len: len as u32,
+            codec: PayloadCodec::Bgra8,
         }
+    }
+
+    fn jpeg_header(seq: u64, cw: u32, ch: u32, len: usize) -> FrameHeader {
+        FrameHeader { codec: PayloadCodec::Jpeg, ..header(seq, cw, ch, len) }
+    }
+
+    /// 采集端已编码的帧必须**原样透传**：字节一个都不能变。
+    /// 这里用一段带 SOI/EOI 的假 JPEG 字节，只要能证明"没被重编码"就够
+    /// （真 JPEG 的解码由前端负责，本层不碰像素）。
+    #[test]
+    fn jpeg_payload_is_passed_through_untouched() {
+        let raw = [0xFFu8, 0xD8, 0x01, 0x02, 0x03, 0xFF, 0xD9];
+        let h = jpeg_header(5, 1280, 720, raw.len());
+        let cfg = RenderConfig::default();
+        let frame = to_render_frame(&h, &raw, &cfg).expect("JPEG 帧应被接受");
+
+        assert_eq!(frame.seq, 5);
+        assert_eq!(frame.width, 1280, "尺寸取帧头，不能按像素重算");
+        assert_eq!(frame.height, 720);
+        assert_eq!(frame.jpeg, raw.to_vec(), "透传不得改动任何字节");
+    }
+
+    #[test]
+    fn jpeg_payload_without_soi_is_rejected() {
+        // 声称 JPEG 但开头不是 FFD8：透传到前端只会得到"图片解码失败"，更难查。
+        let bogus = [0x00u8, 0x11, 0x22, 0x33];
+        let h = jpeg_header(6, 1280, 720, bogus.len());
+        let err = to_render_frame(&h, &bogus, &RenderConfig::default()).unwrap_err();
+        assert!(err.contains("SOI"), "错误要指认缺的是什么：{}", err);
+    }
+
+    /// 反过来的错配也要拒绝：头写 BGRA、实际塞 JPEG，长度校验必须挡住。
+    #[test]
+    fn bgra_header_with_short_payload_is_rejected() {
+        let jpeg = [0xFFu8, 0xD8, 0x00, 0x00];
+        let h = header(7, 1280, 720, jpeg.len());
+        assert!(to_render_frame(&h, &jpeg, &RenderConfig::default()).is_err());
     }
 
     #[test]

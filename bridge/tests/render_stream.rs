@@ -12,7 +12,7 @@
 #![cfg(not(feature = "local-capture"))]
 
 use kvm_appstream::{
-    send_frame, FrameEndpoint, FrameHeader, FrameReader, FrameRead, WindowId,
+    send_frame, FrameEndpoint, FrameHeader, FrameReader, FrameRead, PayloadCodec, WindowId,
 };
 use kvm_bridge::{NoopInjector, ServeOptions, serve_configured};
 use std::io::{BufRead, BufReader, Write};
@@ -113,6 +113,7 @@ fn push_frame(port: u16, window: u64, seq: u64) {
         ch: 1,
         dpi: 96,
         payload_len: payload.len() as u32,
+        codec: PayloadCodec::Bgra8,
     };
     send_frame(&mut stream, &header, &payload).unwrap();
     let _ = stream.shutdown(std::net::Shutdown::Both);

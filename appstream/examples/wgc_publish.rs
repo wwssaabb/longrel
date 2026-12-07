@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use kvm_appstream::capture::CaptureConfig;
 use kvm_appstream::frame_endpoint::FrameEndpoint;
+use kvm_appstream::frame_publisher::EncodeConfig;
 use kvm_appstream::wgc_publisher;
 
 fn usage() -> ! {
@@ -51,7 +52,7 @@ fn main() {
         buffer_seconds: 2,
     };
 
-    let publisher = match wgc_publisher::start(hwnd, cfg, FrameEndpoint::loopback()) {
+    let publisher = match wgc_publisher::start(hwnd, cfg, FrameEndpoint::loopback(), EncodeConfig::default()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("启动采集失败: {}", e);

@@ -220,6 +220,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::PayloadCodec;
     use kvm_mapping::WindowId;
     use std::io::Cursor;
     use std::net::TcpStream;
@@ -233,6 +234,7 @@ mod tests {
             ch: 1080,
             dpi: 96,
             payload_len,
+            codec: PayloadCodec::Bgra8,
         }
     }
 

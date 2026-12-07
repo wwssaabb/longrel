@@ -264,6 +264,7 @@ pub fn summarize(subscribers: &[FrameSubscriber]) -> HashMap<u64, SubscriberStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::PayloadCodec;
     use crate::transport::FrameHeader;
     use kvm_mapping::WindowId;
     use std::thread;
@@ -276,6 +277,7 @@ mod tests {
             ch: 4,
             dpi: 96,
             payload_len: 16,
+            codec: PayloadCodec::Bgra8,
         }
     }
 

@@ -74,7 +74,7 @@ pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
 pub use protocol::AppMessage;
 pub use session::{ProtocolEffect, ProtocolSession};
 pub use publish::{publish, replace, to_json, unpublish};
-pub use transport::{FrameHeader, FrameStream, decode_header, encode_header};
+pub use transport::{decode_header, encode_header, FrameHeader, FrameStream, PayloadCodec};
 pub use window_tree::{
     ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
     canvas_to_client, compose_tree, diff_tree, hit_test, owner_reaches_root, union_bounds,
