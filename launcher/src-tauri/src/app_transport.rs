@@ -44,7 +44,11 @@ fn send_line(stream: &mut TcpStream, msg: &AppMessage) -> Result<(), String> {
 }
 
 /// 逐行读回包，直到命中目标 seq 的结果；无关行（含 KVM ack）跳过。
-fn read_until(stream: &mut TcpStream, seq: u64) -> Result<AppReply, String> {
+///
+/// `skip_ack` 为真时连目标 seq 的 ack 也跳过——`app_list` 的正常应答是
+/// 「先 app_ack 再 app_windows」两行，若在 ack 处就返回，真正的窗口清单会被丢掉，
+/// 还会被误报成"采集端未接入"。
+fn read_until(stream: &mut TcpStream, seq: u64, skip_ack: bool) -> Result<AppReply, String> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     for _ in 0..MAX_RESPONSE_LINES {
         let mut line = String::new();
@@ -60,6 +64,7 @@ fn read_until(stream: &mut TcpStream, seq: u64) -> Result<AppReply, String> {
         };
         match parse_app_reply(&value, seq) {
             AppReply::Ignored => continue,
+            AppReply::Ack if skip_ack => continue,
             other => return Ok(other),
         }
     }
@@ -70,7 +75,8 @@ fn read_until(stream: &mut TcpStream, seq: u64) -> Result<AppReply, String> {
 pub fn request_windows(addr: &str, seq: u64) -> Result<Vec<WindowInfo>, String> {
     let mut stream = connect(addr)?;
     send_line(&mut stream, &AppMessage::AppList { seq })?;
-    match read_until(&mut stream, seq)? {
+    // 跳过 app_ack，等真正的 app_windows / app_error
+    match read_until(&mut stream, seq, true)? {
         AppReply::Windows(w) => Ok(w),
         AppReply::Error(reason) => Err(format!("对端拒绝列出窗口：{}", reason)),
         AppReply::Ack => Err("对端只回了确认，没有窗口清单（采集端未接入）".to_string()),
@@ -83,7 +89,8 @@ pub fn send_and_confirm(addr: &str, msg: AppMessage) -> Result<(), String> {
     let seq = msg.seq();
     let mut stream = connect(addr)?;
     send_line(&mut stream, &msg)?;
-    match read_until(&mut stream, seq)? {
+    // attach/detach/focus 的正常应答就是 ack，这里必须收下
+    match read_until(&mut stream, seq, false)? {
         AppReply::Ack | AppReply::Windows(_) => Ok(()),
         AppReply::Error(reason) => Err(format!("对端拒绝：{}", reason)),
         AppReply::Ignored => unreachable!("read_until 不返回 Ignored"),
@@ -132,6 +139,11 @@ mod tests {
     use std::thread;
 
     fn spawn_fake_bridge(reply: serde_json::Value) -> (String, thread::JoinHandle<()>) {
+        spawn_fake_bridge_lines(vec![reply])
+    }
+
+    /// 一次回多行（bridge 对 app_list 的真实应答是 app_ack + app_windows 两行）。
+    fn spawn_fake_bridge_lines(replies: Vec<serde_json::Value>) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let handle = thread::spawn(move || {
@@ -139,7 +151,9 @@ mod tests {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() > 0 {
-                    writeln!(stream, "{}", reply).unwrap();
+                    for reply in &replies {
+                        writeln!(stream, "{}", reply).unwrap();
+                    }
                 }
             }
         });
@@ -157,6 +171,28 @@ mod tests {
         let windows = request_windows(&addr, 3).unwrap();
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].title, "记事本");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn request_windows_skips_leading_ack() {
+        // 真机回归：bridge 先回 app_ack 再回 app_windows；只读第一行会把清单丢掉，
+        // 并误报成“采集端未接入”。
+        let (addr, handle) = spawn_fake_bridge_lines(vec![
+            serde_json::json!({ "type": "app_ack", "seq": 8 }),
+            serde_json::json!({
+                "type": "app_windows", "seq": 8,
+                "windows": [
+                    {"id": 11, "title": "记事本", "pid": 7,
+                     "rect": {"x":0,"y":0,"w":800,"h":600}, "dpi": 96},
+                    {"id": 12, "title": "计算器", "pid": 8,
+                     "rect": {"x":10,"y":20,"w":420,"h":300}, "dpi": 96}
+                ]
+            }),
+        ]);
+        let windows = request_windows(&addr, 8).expect("不能因为先到的 ack 就报未接入");
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[1].title, "计算器");
         handle.join().unwrap();
     }
 
