@@ -32,11 +32,12 @@
 `appstream/src/frame_channel.rs::serve_render_channel`：accept → 准入 → 每连接一个线程 →
 订阅 hub → `poll(500ms)` 取帧 → `send_frame` 写出。写失败即断连并自动退订。
 
-## 3. 渲染端：收帧 → 降采样 → JPEG
+## 3. 编码与渲染端：采集端 JPEG → 收帧透传
 
 `appstream/src/frame_view.rs`。**必须压缩**：2560×1392 BGRA 单帧约 14 MB，60 fps 是
-840 MB/s；即便当前直通编码只有约 5 fps，也要 70 MB/s，跨机推不动，canvas 每帧重建
-ImageData 也扛不住。降到 1280 宽 + JPEG(q70) 后约 56 KB/帧。
+840 MB/s，原始 BGRA 跨机推不动，canvas 每帧重建 ImageData 也扛不住。当前编码在采集端
+（`frame_publisher.rs::JpegCodec`，帧头 `PayloadCodec::Jpeg` + `LRMJ` 魔数）降到 1280 宽 +
+JPEG(q70)，bridge 透传、渲染端不再编，约 56 KB/帧。
 
 - `downscale_bgra`：最近邻 + BGRA→RGB，源比目标窄时不放大。长度/尺寸不自洽直接拒绝。
 - `encode_jpeg`：`jpeg-encoder` 0.6（纯 Rust、无 C 依赖、1.84 可用；0.7 需 1.89+）。
@@ -66,14 +67,22 @@ ImageData 也扛不住。降到 1280 宽 + JPEG(q70) 后约 56 KB/帧。
   无 B/R 通道错位）；`app_stats` 三处计数一致：`frame.accepted=1`、
   `render.published=1`、`render.delivered=1`、`subscribers=1`。
 
-## 6. 已知边界（未做，别当成已做）
+## 6. 边界与状态（按当前代码核实；标注"已实现"的不再是边界）
 
 - **UI 点击路径未在真机点过**：canvas 出画依赖 Tauri 二进制响应 → `ArrayBuffer`，
   类型链已核对（`InvokeResponseBody::Raw`），并做了 ArrayBuffer/视图/数组三种形态的
   兼容兜底，但「点挂载 → 看见画面」没有实机点按记录。
 - 采集端只在窗口内容变化时出帧（WGC 语义），静止窗口只会推 1 帧，不是丢帧。
-- 仍是 `RawBgraCodec` 直通，约 5 fps；压缩编码（F5 最终方案）未做。
-- WGC 帧池 resize（窗口改尺寸）未处理；跨机两机联调未跑；38119 的 MSI 防火墙规则未加。
+- **JPEG 压缩编码已实现（288aa3d）**：采集端 `frame_publisher.rs::JpegCodec`（168–205 行，
+  `EncodeConfig` 默认 1280/q70，帧头写 `PayloadCodec::Jpeg` + `LRMJ` 魔数）编码，bridge
+  透传，渲染端 `frame_view.rs::to_render_frame`（224 行起）按 `Jpeg` 直接透传、不再编码；
+  `RawBgraCodec` 仅作兼容/测试直通。实测 1446×910 单帧 62 KB、采集端编码约 10 ms。
+- **WGC 帧池 resize 已实现（fc65b92 引入，288aa3d 修正拖拽限速）**：
+  `wgc_publisher.rs::ResizeCtl::sync_size`（65–176 行，`Recreate` 在 151–156 行）在
+  `PublisherSink::deliver`（191–205 行）每帧用 `window_framing(hwnd)` 实测窗口尺寸，
+  与池尺寸相差 >1px 即触发；尺寸连续两次相同（用户停手）或距上次重建 ≥200ms（拖拽中）
+  才重建，重建/冷却帧丢弃。不能用帧尺寸判断变化——WGC 的 surface 恒等于池尺寸。
+  跨机两机联调仍未跑；38119 的 MSI 防火墙规则已加（`installer/Longrel.wxs`）。
 
 ## 2026-12-07 补充：帧率被发布端节拍量化
 
