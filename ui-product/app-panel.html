@@ -6,6 +6,10 @@
   <title>应用映射</title>
   <link rel="stylesheet" href="tokens.css">
   <style>
+    /* 挂载强调色：默认跟随产品主色，由设置里的「映射应用强调色」覆盖。
+       单独一个变量而不是直接改 --color-primary，是为了只让挂载态变色，
+       不把整站的按钮和选中卡一起换掉。 */
+    :root { --color-mapped-accent: var(--color-primary); }
     body { margin: 0; font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; flex-direction: column; }
     .bar { height: 44px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--color-border); font-size: 14px; font-weight: 500; }
     .main { flex: 1; overflow: auto; padding: 16px 24px 32px; }
@@ -18,13 +22,13 @@
     .notice { font-size: 12px; color: var(--color-warning); background: var(--color-warning-tint); border-radius: var(--radius-6); padding: 8px 12px; margin-bottom: 12px; line-height: 1.6; }
     .offline { font-size: 12px; color: var(--color-warning); background: var(--color-warning-tint); border-radius: var(--radius-6); padding: 12px; margin-bottom: 12px; line-height: 1.7; }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-8); padding: 10px 12px; margin-bottom: 8px; }
-    .row--mounted { border-color: var(--color-primary); background: var(--color-primary-tint); }
+    .row--mounted { border-color: var(--color-mapped-accent); background: var(--color-primary-tint); background: color-mix(in srgb, var(--color-mapped-accent) 8%, var(--color-surface)); }
     .wtitle { font-size: 13px; line-height: 1.4; }
     .wsub { font-size: 12px; color: var(--color-text-secondary); margin-top: 2px; }
     .btn { padding: 7px 14px; border: 0; border-radius: var(--radius-6); background: var(--color-primary); color: var(--color-text-inverse); font-size: 13px; cursor: pointer; white-space: nowrap; }
     .btn:disabled { opacity: .5; cursor: default; }
     .btn--ghost { background: transparent; border: 1px solid var(--color-border-strong); color: var(--color-text); }
-    .btn--mounted { background: var(--color-primary-tint-strong); color: var(--color-primary); }
+    .btn--mounted { background: var(--color-primary-tint-strong); background: color-mix(in srgb, var(--color-mapped-accent) 22%, var(--color-surface)); color: var(--color-mapped-accent); }
     .empty { text-align: center; padding: 32px 16px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-8); }
     .empty h3 { font-size: 14px; margin: 0 0 8px; }
     .empty p { font-size: 12px; color: var(--color-text-secondary); line-height: 1.6; margin: 0 0 6px; }
@@ -35,7 +39,7 @@
     .dialog h3 { font-size: 16px; margin: 0 0 12px; }
     .dialog p { font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
     .dialog .row2 { display: flex; justify-content: flex-end; gap: 8px; }
-    .stage { margin: 12px 0 4px; border: 1px solid var(--color-border); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); }
+    .stage { margin: 12px 0 4px; border: 1px solid var(--color-mapped-accent); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); }
     .stagebar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
     .canvaswrap { background: #0b0b0d; display: flex; align-items: center; justify-content: center; min-height: 160px; }
     .canvaswrap canvas { max-width: 100%; display: block; }
@@ -140,8 +144,18 @@
 
     async function load() {
       if (!invoke) { $('status').textContent = '预览模式：Tauri 接口未就绪'; return; }
+      await applyAccent();
       try { render(await invoke('app_panel_view')); }
       catch (e) { $('status').textContent = '读取面板失败：' + e; }
+    }
+
+    // 挂载强调色：后端已做 #rrggbb 校验，空串表示跟随主色。
+    // 取不到时保持 CSS 里的默认值，不把面板卡在启动阶段。
+    async function applyAccent() {
+      try {
+        const hex = await invoke('app_panel_accent');
+        if (hex) document.documentElement.style.setProperty('--color-mapped-accent', hex);
+      } catch (e) { /* 颜色是外观项，失败不影响映射功能 */ }
     }
 
     async function refresh() {

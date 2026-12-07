@@ -51,6 +51,13 @@
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
     <div class="field">
+      <label for="mappedAccent">映射应用强调色（已挂载那一行的边框与画面框线）</label>
+      <div class="row" style="margin:0">
+        <input type="color" id="mappedAccent" value="#0f6cbd">
+        <input type="checkbox" id="accentAuto" checked><label for="accentAuto">跟随主题主色</label>
+      </div>
+    </div>
+    <div class="field">
       <label for="pwd">访问密码（留空表示不改）</label>
       <input type="password" id="pwd" placeholder="至少 8 位">
     </div>
@@ -119,6 +126,11 @@
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
+      // 空串 = 跟随主色：勾上「跟随主题主色」并禁用取色器，避免显示一个假的已选颜色。
+      const accent = c.mapped_accent || '';
+      $('accentAuto').checked = !accent;
+      $('mappedAccent').disabled = !accent;
+      $('mappedAccent').value = accent || '#0f6cbd';
     }
 
     function renderPlan(p) {
@@ -136,6 +148,11 @@
       catch (e) { status.textContent = '读取配置失败：' + e; }
     }
 
+    $('accentAuto').addEventListener('change', e => {
+      // 勾上「跟随主题主色」就没有自定义颜色可选，直接把取色器置灰。
+      $('mappedAccent').disabled = e.target.checked;
+    });
+
     $('save').addEventListener('click', async () => {
       $('save').disabled = true;
       status.textContent = '正在保存…';
@@ -145,6 +162,7 @@
         config.autostart = $('autostart').checked;
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
+        config.mapped_accent = $('accentAuto').checked ? '' : $('mappedAccent').value;
         const pwd = $('pwd').value;
         if (pwd) {
           if (!invoke) { status.textContent = '预览模式：无法加密密码'; return; }

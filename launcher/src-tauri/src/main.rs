@@ -1123,6 +1123,16 @@ fn app_frame_next(
     Ok(tauri::ipc::Response::new(buf))
 }
 
+/// 应用映射面板的挂载强调色。空串 = 跟随产品主色（前端据此不改变量）。
+///
+/// 单独走一个命令而不是塞进 `PanelView`：`PanelView` 是纯逻辑结构、有 `Eq` 约束
+/// 且被十几处测试按字面量构造，加字段会让这些测试全部改一遍，收益却只是多一个色值。
+#[tauri::command]
+fn app_panel_accent() -> String {
+    let config = load_config(&config_path());
+    kvm_launcher::config::normalize_accent(&config.mapped_accent)
+}
+
 fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
@@ -1162,6 +1172,7 @@ fn main() {
             app_panel_refresh,
             app_panel_mount,
             app_panel_unmount,
+            app_panel_accent,
             app_frame_open,
             app_frame_close,
             app_frame_status,

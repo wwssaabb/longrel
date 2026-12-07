@@ -528,6 +528,7 @@ pub fn migrate_config(current: &AppConfig, incoming: &AppConfig) -> AppConfig {
         start_minimized: current.start_minimized,
         no_unmount_confirm: current.no_unmount_confirm,
         mapping_only: current.mapping_only,
+        mapped_accent: current.mapped_accent.clone(),
         seats: current.seats.clone(),
         password: current.password.clone(),
         components: incoming.components.clone(),

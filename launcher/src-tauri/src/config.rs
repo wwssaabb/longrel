@@ -45,6 +45,11 @@ pub struct AppConfig {
     /// 用于应用映射联调，或本机只想要 B 端渲染的场景。老配置缺这一项时为 false。
     #[serde(default)]
     pub mapping_only: bool,
+    /// 已挂载应用的强调色（`#rrggbb`）。空串 = 跟随产品主色。
+    /// 独立于全局主色，只作用于应用映射面板的挂载行与画面边框，
+    /// 避免为了改这一处把整站按钮颜色一起换掉。
+    #[serde(default)]
+    pub mapped_accent: String,
     /// 座位表（被控端绑定），G2 接线 D13。
     pub seats: Vec<SeatEntry>,
     /// DPAPI 加密后的密码 blob（base64），**绝不明文**。
@@ -72,6 +77,7 @@ impl Default for AppConfig {
             start_minimized: true,
             no_unmount_confirm: true,
             mapping_only: false,
+            mapped_accent: String::new(),
             seats: Vec::new(),
             password: None,
             components: BTreeMap::new(),
@@ -80,6 +86,20 @@ impl Default for AppConfig {
     }
 }
 
+/// 校验并规范化挂载强调色：只接受 `#rrggbb` / `rrggbb`，其余一律视为未设置（空串）。
+///
+/// 为什么必须校验而不是直接透传：这个值最终会被写进 `style.setProperty`，
+/// 不校验就等于允许配置文件往页面里注入任意 CSS。
+pub fn normalize_accent(raw: &str) -> String {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_ascii_lowercase())
+    } else {
+        String::new()
+    }
+}
+
+/// 序列化配置为 JSON（pretty，便于人工编辑与排查）。
 pub fn config_to_json(config: &AppConfig) -> serde_json::Result<String> {
     serde_json::to_string_pretty(config)
 }
