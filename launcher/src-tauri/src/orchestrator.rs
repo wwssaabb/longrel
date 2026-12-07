@@ -205,10 +205,21 @@ pub fn build_launch_plan_with_rustdesk(
         blockers.push("控制端必须先填写对端地址".to_string());
     }
 
+    // 跨机 LAN 三口：仅被控端显式开启时监听，控制端永远只主动连对端。
+    // 参数拼写须与 bridge::seats::parse_argv 保持一致。
+    let bridge_args = if controlled && config.lan_control {
+        vec![
+            "--control-lan".to_string(),
+            "--frame-lan".to_string(),
+            "--render-lan".to_string(),
+        ]
+    } else {
+        vec![]
+    };
     let bridge = ProcessSpec {
         component: Component::Bridge,
         program: install_dir.join(Component::Bridge.exe_name()),
-        args: vec![],
+        args: bridge_args,
     };
     let deskflow = ProcessSpec {
         component: Component::Deskflow,
@@ -297,7 +308,10 @@ pub fn build_launch_plan_with_runtime_paths(
             .iter_mut()
             .find(|p| p.component == Component::Bridge)
         {
-            bridge.args = vec!["--seats".to_string(), path.to_string_lossy().into_owned()];
+            // 追加而非覆盖：build_launch_plan 可能已按被控端 LAN 配置注入
+            // --control-lan/--frame-lan/--render-lan，覆盖会把跨机参数丢掉。
+            bridge.args.push("--seats".to_string());
+            bridge.args.push(path.to_string_lossy().into_owned());
         }
     }
 
@@ -382,5 +396,69 @@ mod tests {
         assert!(!c.mapping_only);
         let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
         assert_eq!(plan.processes.len(), 3);
+    }
+
+    fn bridge_args(plan: &LaunchPlan) -> &[String] {
+        &plan
+            .processes
+            .iter()
+            .find(|p| p.component == Component::Bridge)
+            .unwrap()
+            .args
+    }
+
+    #[test]
+    fn controlled_with_lan_control_gets_all_three_lan_flags() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        c.lan_control = true;
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(
+            bridge_args(&plan),
+            &["--control-lan", "--frame-lan", "--render-lan"]
+        );
+    }
+
+    #[test]
+    fn controlled_without_lan_control_keeps_bridge_args_empty() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        assert!(!c.lan_control, "默认值必须是安全侧 false");
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert!(bridge_args(&plan).is_empty());
+    }
+
+    #[test]
+    fn controller_never_listens_even_with_lan_control_true() {
+        let mut c = AppConfig::default();
+        c.role = "controller".into();
+        c.peer_address = "192.168.0.6".into();
+        c.lan_control = true;
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert!(bridge_args(&plan).is_empty(), "控制端只主动连对端，不监听");
+    }
+
+    #[test]
+    fn runtime_seats_argument_does_not_drop_lan_flags() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        c.lan_control = true;
+        let plan = build_launch_plan_with_runtime_paths(
+            &c,
+            PathBuf::from("C:\\Longrel"),
+            PathBuf::from("C:\\Longrel\\rustdesk.exe"),
+            None,
+            Some(PathBuf::from("C:\\Longrel\\seats.json")),
+        );
+        assert_eq!(
+            bridge_args(&plan),
+            &[
+                "--control-lan",
+                "--frame-lan",
+                "--render-lan",
+                "--seats",
+                "C:\\Longrel\\seats.json"
+            ]
+        );
     }
 }

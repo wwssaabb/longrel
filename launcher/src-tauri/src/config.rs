@@ -45,6 +45,12 @@ pub struct AppConfig {
     /// 用于应用映射联调，或本机只想要 B 端渲染的场景。老配置缺这一项时为 false。
     #[serde(default)]
     pub mapping_only: bool,
+    /// 跨机 LAN 准入：被控端开启后 kvm-bridge 的控制口/帧口/渲染口
+    /// 三口均绑 0.0.0.0，接受同一局域网内其他机器连入；通道无鉴权，
+    /// 仅限私网准入（不要在不可信网络开启）。仅 role=controlled 时生效，
+    /// 控制端即使置 true 也不会监听。默认 false = 安全侧，旧配置缺字段不报错。
+    #[serde(default)]
+    pub lan_control: bool,
     /// 已挂载应用的强调色（`#rrggbb`）。空串 = 跟随产品主色。
     /// 独立于全局主色，只作用于应用映射面板的挂载行与画面边框，
     /// 避免为了改这一处把整站按钮颜色一起换掉。
@@ -77,6 +83,7 @@ impl Default for AppConfig {
             start_minimized: true,
             no_unmount_confirm: true,
             mapping_only: false,
+            lan_control: false,
             mapped_accent: String::new(),
             seats: Vec::new(),
             password: None,
