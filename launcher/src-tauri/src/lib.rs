@@ -23,6 +23,12 @@ pub mod watchdog;
 pub struct AppMeta {
     pub name: &'static str,
     pub version: &'static str,
+    /// 构建档位："debug" / "release"。
+    ///
+    /// 为什么要在界面显示：debug 构建下 JPEG 编码是 release 的 10 倍以上耗时
+    /// （实测 135 ms/帧 vs 9.6 ms/帧），画面只有 5~7 fps。不标出来，
+    /// 用户会把"赏格之内的慢"当成产品性能问题。
+    pub build: &'static str,
 }
 
 /// 产品名与版本。G1 阶段取 crate 版本，G4 由构建脚本注入完整版本号。
@@ -30,6 +36,7 @@ pub fn app_meta() -> AppMeta {
     AppMeta {
         name: "Longrel",
         version: env!("CARGO_PKG_VERSION"),
+        build: if cfg!(debug_assertions) { "debug" } else { "release" },
     }
 }
 

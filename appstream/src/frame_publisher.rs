@@ -19,6 +19,7 @@
 use std::io;
 use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kvm_mapping::WindowId;
@@ -197,6 +198,9 @@ pub struct PublisherStats {
     /// 成功写出的帧数。
     pub sent: u64,
     /// 因限速间隔未到而主动丢弃的帧数。
+    ///
+    /// 2026-12-07 起限速改成「等到节拍再发」，不再丢帧，因此这个计数恒为 0；
+    /// 字段保留是为了诊断输出与验收脚本的字段名稳定。
     pub dropped_rate: u64,
     /// 因队列积压被更新的帧顶掉的帧数（丢旧保新）。
     pub dropped_stale: u64,
@@ -243,10 +247,6 @@ impl FramePublisher {
 
     fn record_dropped_stale(&mut self) {
         self.stats.dropped_stale += 1;
-    }
-
-    fn record_dropped_rate(&mut self) {
-        self.stats.dropped_rate += 1;
     }
 
     /// 编码并发送一帧。
@@ -307,10 +307,15 @@ pub struct PublishConfig {
 /// 返回 `Ok(stats)` 表示正常收尾；建连失败返回 `Err`（由调用方决定是否重试，
 /// 本模块不做隐式重连——静默重试会掩盖"对端没起来"这类真实故障）。
 ///
-/// 每轮的处理顺序是**先丢旧保新、再限速**：
+/// 每轮的处理顺序是**先丢旧保新、再对上节拍**：
 /// 1. 阻塞取到一帧后，把队列里剩余帧全部吸干，只保留最新一帧（被顶掉的计入
 ///    `dropped_stale`）——实时画面只关心"现在长什么样"。
-/// 2. 对留下的这一帧做限速判定，间隔不够就丢弃并计入 `dropped_rate`。
+/// 2. 离上一帧发出还不到 `min_interval` 时**等到点再发**，而不是把这一帧丢掉。
+///
+/// 为什么不是"间隔不够就丢"（2026-12-07 实测）：60Hz 的动画窗口，采集端稳定
+/// 出 55 帧/秒，但丢掉一帧后要再等到下一帧才够间隔，速率被量化成 1/3——
+/// 目标 30 fps 实跑 18.3 fps（收到 109 帧、发出 37 帧）。改成按节拍发送后，
+/// 每个节拍发的都是当时最新的一帧，速率就是 1/interval。
 pub fn publish_frames<C: FrameCodec>(
     cfg: PublishConfig,
     rx: Receiver<FramePixels>,
@@ -318,6 +323,12 @@ pub fn publish_frames<C: FrameCodec>(
 ) -> io::Result<PublisherStats> {
     let mut publisher = FramePublisher::connect(cfg.endpoint, Duration::from_secs(3))?;
     let mut last_sent: Option<Instant> = None;
+    // 采集/限速的真实分布只在发布端看得见，量「帧率低」时靠这条日志定位：
+    // LONGREL_PUB_STATS=1 时每 2 秒打一行，分别是「取到多少帧、发出去多少、
+    // 被限速丢多少、被积压顶掉多少」。
+    let stats_log = std::env::var_os("LONGREL_PUB_STATS").is_some();
+    let mut last_report = Instant::now();
+    let mut recv_total: u64 = 0;
 
     loop {
         // 采集端全部 drop ⇒ ChannelClosed，正常收尾。
@@ -325,6 +336,7 @@ pub fn publish_frames<C: FrameCodec>(
             Ok(f) => f,
             Err(_) => break,
         };
+        recv_total += 1;
 
         // 丢旧保新：把积压清空，只留最后一帧。
         let mut sender_gone = false;
@@ -342,29 +354,51 @@ pub fn publish_frames<C: FrameCodec>(
             }
         }
 
-        let throttled = match (cfg.min_interval, last_sent) {
-            (Some(interval), Some(prev)) => prev.elapsed() < interval,
-            _ => false,
-        };
-        if throttled {
-            publisher.record_dropped_rate();
-        } else {
-            match publisher.publish(cfg.window_id, cfg.dpi, &latest, &mut codec) {
-                Ok(()) => last_sent = Some(Instant::now()),
-                // 这一帧编码不合格：丢弃即可，连接仍然有效。
-                Err(PublishError::Codec(_)) => {}
-                // 连接坏了：如实上抛，不假装还在发布。
-                Err(PublishError::Io(e)) => {
-                    return Err(io::Error::new(
-                        e.kind(),
-                        format!("帧通道发送失败（已发 {} 帧）：{}", publisher.stats().sent, e),
-                    ));
+        // 对上节拍：等到下一拍再发，而不是把刚取到的这一帧丢掉。
+        // 睡醒后先补吸一次队列，保证发出去的是"现在"的画面，不是睡前那帧。
+        if let (Some(interval), Some(prev)) = (cfg.min_interval, last_sent) {
+            let due = prev + interval;
+            let now = Instant::now();
+            if now < due {
+                thread::sleep(due - now);
+                while let Ok(f) = rx.try_recv() {
+                    latest = f;
+                    publisher.record_dropped_stale();
                 }
+            }
+        }
+        // 节拍以「这一拍开始发送的时刻」为准，不能等编码完再记：
+        // 从编码完成算间隔会把编码耗时叠在间隔之上（33ms + 10ms ⇒ 只有 23 fps）。
+        let slot = Instant::now();
+        match publisher.publish(cfg.window_id, cfg.dpi, &latest, &mut codec) {
+            Ok(()) => last_sent = Some(slot),
+            // 这一帧编码不合格：丢弃即可，连接仍然有效。
+            Err(PublishError::Codec(_)) => {}
+            // 连接坏了：如实上抛，不假装还在发布。
+            Err(PublishError::Io(e)) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("帧通道发送失败（已发 {} 帧）：{}", publisher.stats().sent, e),
+                ));
             }
         }
 
         if sender_gone {
             break;
+        }
+
+        if stats_log && last_report.elapsed() >= Duration::from_secs(2) {
+            let s = publisher.stats();
+            eprintln!(
+                "[pub] 收到={} 发出={} 限速丢={} 积压丢={} 编码丢={} 均帧={}KB",
+                recv_total,
+                s.sent,
+                s.dropped_rate,
+                s.dropped_stale,
+                s.dropped_codec,
+                if s.sent > 0 { s.bytes / s.sent / 1024 } else { 0 }
+            );
+            last_report = Instant::now();
         }
     }
     Ok(publisher.stats())
@@ -581,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_drops_frames_too_close() {
+    fn rate_limit_paces_instead_of_dropping() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -597,21 +631,23 @@ mod tests {
             endpoint: endpoint_of(addr),
             window_id: WindowId(5),
             dpi: 96,
-            // 200ms 间隔：连续投 4 帧只有第一帧能过闸。
+            // 200ms 一拍：源持续 30ms 一帧，500ms 内应发 3 拍（0 / 200 / 400），
+            // 而不是「丢到够间隔为止」——旧实现在 55fps 源上会被量化成 1/3 速率。
             min_interval: Some(Duration::from_millis(200)),
         };
         let worker = thread::spawn(move || publish_frames(cfg, rx, RawBgraCodec).unwrap());
-        for _ in 0..4 {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(500) {
             tx.send(frame(1, 1)).unwrap();
-            // 给 worker 取走这一帧的时间，避免"丢旧保新"把 4 帧合并成 1 帧
-            // （那样测的就是积压丢弃，而不是限速）。
             thread::sleep(Duration::from_millis(30));
         }
         drop(tx);
         let stats = worker.join().unwrap();
-        assert_eq!(stats.sent, 1, "限速内只应发出一帧");
-        assert_eq!(stats.dropped_rate, 3);
-        assert_eq!(server.join().unwrap(), 1);
+        assert!(stats.sent >= 2, "按节拍至少要有两拍，实际 {}", stats.sent);
+        assert!(stats.sent <= 4, "不能超过节拍数，实际 {}", stats.sent);
+        assert_eq!(stats.dropped_rate, 0, "限速不再丢帧，只对节拍");
+        assert!(stats.dropped_stale > 0, "睡眠期间积压的帧要被顶掉");
+        assert_eq!(server.join().unwrap(), stats.sent as u32);
     }
 
     #[test]

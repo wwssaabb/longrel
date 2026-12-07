@@ -157,3 +157,16 @@ fn accent_survives_round_trip() {
     let back = kvm_launcher::config::config_from_json(&json).unwrap();
     assert_eq!(back.mapped_accent, "#ff8800");
 }
+
+#[test]
+fn set_accent_writes_effective_value_and_returns_it() {
+    use kvm_launcher::config::set_accent;
+    let mut config = AppConfig::default();
+    assert_eq!(set_accent(&mut config, "#FF5500"), "#ff5500");
+    assert_eq!(config.mapped_accent, "#ff5500", "必须写进配置，不能只返回不回写");
+
+    // 非法值当作「跟随主色」：清空而不是保留上一次的颜色
+    assert_eq!(set_accent(&mut config, "not-a-color"), "");
+    assert_eq!(config.mapped_accent, "");
+}
+

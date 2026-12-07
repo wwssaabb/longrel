@@ -1133,6 +1133,26 @@ fn app_panel_accent() -> String {
     kvm_launcher::config::normalize_accent(&config.mapped_accent)
 }
 
+/// 设置页「选色即生效」：单独写盘，不让颜色依赖整份配置的保存动作。
+///
+/// 真机上的原故障：颜色只是 `config` 里的一个字段，用户选完色直接去看画面，
+/// 没点「保存设置」——配置里从头到尾没有过颜色，页面自然保持默认主色。
+/// 现在选色立刻落盘，返回后端**实际生效**的值，界面照这个值回显。
+#[tauri::command]
+fn app_panel_set_accent(
+    hex: String,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<String, String> {
+    let path = config_path();
+    let mut config = load_config(&path);
+    let effective = kvm_launcher::config::set_accent(&mut config, &hex);
+    save_config(&path, &config).map_err(|e| e.to_string())?;
+    if let Ok(mut cached) = state.config.lock() {
+        *cached = config;
+    }
+    Ok(effective)
+}
+
 fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
@@ -1173,6 +1193,7 @@ fn main() {
             app_panel_mount,
             app_panel_unmount,
             app_panel_accent,
+            app_panel_set_accent,
             app_frame_open,
             app_frame_close,
             app_frame_status,

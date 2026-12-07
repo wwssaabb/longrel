@@ -99,6 +99,17 @@ pub fn normalize_accent(raw: &str) -> String {
     }
 }
 
+/// 设置挂载强调色并返回实际生效值（空串 = 跟随主色）。
+///
+/// 单独做成函数而不是让 UI 拼整个 config：设置页改色是"即时生效"的操作，
+/// 走一次独立写盘路径才不会依赖用户点「保存设置」（真机上就是这个坑：
+/// 用户选了颜色没点保存，配置里一直是空串，颜色当然不变）。
+pub fn set_accent(config: &mut AppConfig, raw: &str) -> String {
+    let hex = normalize_accent(raw);
+    config.mapped_accent = hex.clone();
+    hex
+}
+
 /// 序列化配置为 JSON（pretty，便于人工编辑与排查）。
 pub fn config_to_json(config: &AppConfig) -> serde_json::Result<String> {
     serde_json::to_string_pretty(config)

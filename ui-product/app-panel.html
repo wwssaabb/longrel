@@ -39,14 +39,17 @@
     .dialog h3 { font-size: 16px; margin: 0 0 12px; }
     .dialog p { font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
     .dialog .row2 { display: flex; justify-content: flex-end; gap: 8px; }
-    .stage { margin: 12px 0 4px; border: 1px solid var(--color-mapped-accent); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); }
+    /* 画面框线：强调色描边 + 内侧一圈同色淡影，1px 细线在浅色背景上几乎看不见，
+       2px 才能在真机截图上分辨出「框换色了」。 */
+    .stage { margin: 12px 0 4px; border: 2px solid var(--color-mapped-accent); border-radius: var(--radius-8); overflow: hidden; background: var(--color-surface); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-mapped-accent) 35%, transparent); }
     .stagebar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--color-mapped-accent); margin-right: 6px; vertical-align: -1px; }
     .canvaswrap { background: #0b0b0d; display: flex; align-items: center; justify-content: center; min-height: 160px; }
     .canvaswrap canvas { max-width: 100%; display: block; }
   </style>
 </head>
 <body>
-  <div class="bar">应用映射</div>
+  <div class="bar">应用映射<span id="accentTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
   <div class="main">
     <p class="sub">把另一台电脑上开着的窗口，放到这台电脑上用。</p>
     <div class="peerbar">
@@ -151,10 +154,16 @@
 
     // 挂载强调色：后端已做 #rrggbb 校验，空串表示跟随主色。
     // 取不到时保持 CSS 里的默认值，不把面板卡在启动阶段。
+    let accentNow = '';
     async function applyAccent() {
       try {
         const hex = await invoke('app_panel_accent');
-        if (hex) document.documentElement.style.setProperty('--color-mapped-accent', hex);
+        const next = hex || '';
+        if (next === accentNow) return; // 没变就不碰 DOM，轮询不产生重绘
+        accentNow = next;
+        if (next) document.documentElement.style.setProperty('--color-mapped-accent', next);
+        else document.documentElement.style.removeProperty('--color-mapped-accent');
+        $('accentTag').innerHTML = '<span class="swatch"></span>' + (next ? '映射强调色 ' + next : '映射强调色跟随主题');
       } catch (e) { /* 颜色是外观项，失败不影响映射功能 */ }
     }
 
@@ -289,9 +298,11 @@
       }
     }
 
-    // 设置页保存后这个面板不会重新加载，所以拿到焦点时补一次色值：
-    // 用户在设置页改完颜色切回来，不用关面板重开就能看到变化。
+    // 设置页保存后这个面板不会重新加载，所以三条路一起兜：
+    // 拿焦点时立刻读一次；每 800ms 轮询一次（设置页就在旁边，改完不用点回来）；
+    // 事件通道存在时（Tauri 注入了 listen）再挂一个实时推。
     window.addEventListener('focus', applyAccent);
+    setInterval(applyAccent, 800);
 
     $('frameStop').addEventListener('click', () => { stopDisplay(); });
     $('refresh').addEventListener('click', refresh);

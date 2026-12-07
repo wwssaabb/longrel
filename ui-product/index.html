@@ -32,7 +32,7 @@
   </style>
 </head>
 <body>
-  <div class="bar">Longrel · 设置</div>
+  <div class="bar">Longrel · 设置<span id="buildTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
   <div class="main">
     <h1 class="title">首次设置</h1>
     <p class="sub">只需几步。配置保存在这台电脑上，密码加密存储。</p>
@@ -130,8 +130,8 @@
       const hex = $('mappedAccent').value;
       $('accentNow').textContent = accentCustom ? hex + '（自定义）' : hex + '（跟随主题主色）';
       $('accentHint').textContent = accentCustom
-        ? '已自定义。改完记得点「保存设置」；点「恢复默认」回到跟随主题主色。'
-        : '现在是跟随主题主色。点左边色块选一个颜色即可自定义。';
+        ? '已自定义，选完立即生效：映射面板的已挂载行和画面框线都会用这个颜色。点「恢复默认」回到跟随主题主色。'
+        : '现在跟随主题主色。点左边色块选一个颜色即可自定义，选完立即生效，不用再点保存。';
     }
 
     function fill(c) {
@@ -163,18 +163,48 @@
       if (!invoke) { status.textContent = '预览模式：Tauri 接口未就绪'; fill({role:'controller',autostart:true,start_minimized:true}); return; }
       try { fill(await invoke('config_load')); }
       catch (e) { status.textContent = '读取配置失败：' + e; }
+      // 构建档位必须显式标出来：debug 版编码慢 10 倍，画面只有 5~7 fps，
+      // 不标用户会以为是产品性能问题。
+      try {
+        const meta = await invoke('app_meta');
+        $('buildTag').textContent = 'v' + meta.version + ' · ' +
+          (meta.build === 'debug' ? '调试构建（画面帧率约为正式版 1/10）' : '正式构建');
+      } catch (e) { /* 元数据拿不到不影响设置 */ }
     }
 
-    // 选色即视为自定义，不需要先做什么别的动作。
+    // 选色即刻写盘生效，不需要再点「保存设置」。
+    // 上一版把颜色混在整份配置里一起保存，真机上用户选完色直接去看画面，
+    // 配置里从没存过颜色——改三遍都「没变」就是这么来的。
+    let accentTimer = 0;
+    async function commitAccent(hex) {
+      if (!invoke) return;
+      try {
+        const effective = await invoke('app_panel_set_accent', { hex });
+        accentCustom = !!effective;
+        $('mappedAccent').value = effective || DEFAULT_ACCENT;
+        renderAccentState();
+        status.textContent = '映射强调色已生效：' + (effective ? effective : '跟随主题主色') + '（映射面板会自动跟上）';
+        status.className = 'status ok';
+      } catch (e) {
+        status.textContent = '颜色没保存成功：' + e;
+        status.className = 'status';
+      }
+    }
+
     $('mappedAccent').addEventListener('input', e => {
       accentCustom = true;
       $('mappedAccent').value = e.target.value;
       renderAccentState();
+      // 拖动取色器会连发事件，节流到 120ms 再落盘
+      clearTimeout(accentTimer);
+      accentTimer = setTimeout(() => commitAccent(e.target.value), 120);
     });
     $('accentReset').addEventListener('click', () => {
       accentCustom = false;
       $('mappedAccent').value = DEFAULT_ACCENT;
       renderAccentState();
+      clearTimeout(accentTimer);
+      commitAccent('');
     });
 
     $('save').addEventListener('click', async () => {

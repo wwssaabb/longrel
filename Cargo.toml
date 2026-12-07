@@ -15,3 +15,13 @@ exclude = [
 [workspace.package]
 version = "0.1.1"
 edition = "2021"
+
+# 诊断构建（debug）也要能跑出可用帧率。
+# 未优化时「降采样 + JPEG 编码」是 release 的 14 倍耗时：实测 135 ms/帧（5.7 fps）
+# 对 9.6 ms/帧（30 fps 上限），用户拿 debug 版验收就会得出"帧率没优化"的结论。
+# 自研 crate 用 opt-level=1（仍可断点、行号准确），编码器依赖单独开满。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
