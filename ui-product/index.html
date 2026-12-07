@@ -56,6 +56,7 @@
         <input type="color" id="mappedAccent" value="#0f6cbd">
         <input type="checkbox" id="accentAuto" checked><label for="accentAuto">跟随主题主色</label>
       </div>
+      <div id="accentHint" style="font-size:12px;color:var(--color-text-secondary);margin-top:6px;line-height:1.6"></div>
     </div>
     <div class="field">
       <label for="pwd">访问密码（留空表示不改）</label>
@@ -126,11 +127,14 @@
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
-      // 空串 = 跟随主色：勾上「跟随主题主色」并禁用取色器，避免显示一个假的已选颜色。
+      // 空串 = 跟随主色。取色器**不置灰**：置灰会让「想选个颜色」的人第一步就卡住，
+      // 上一版正是这样——用户想改色却点不动色块，保存后配置里根本没存过颜色。
       const accent = c.mapped_accent || '';
       $('accentAuto').checked = !accent;
-      $('mappedAccent').disabled = !accent;
       $('mappedAccent').value = accent || '#0f6cbd';
+      $('accentHint').textContent = accent
+        ? '已自定义：' + accent + '（勾回「跟随主题主色」即恢复默认）'
+        : '现在是跟随主题主色。点一下左边色块即可自定义。';
     }
 
     function renderPlan(p) {
@@ -149,8 +153,14 @@
     }
 
     $('accentAuto').addEventListener('change', e => {
-      // 勾上「跟随主题主色」就没有自定义颜色可选，直接把取色器置灰。
-      $('mappedAccent').disabled = e.target.checked;
+      $('accentHint').textContent = e.target.checked
+        ? '保存后恢复跟随主题主色。'
+        : '自定义颜色：' + $('mappedAccent').value + '（记得点保存）';
+    });
+    // 选色即视为要自定义：不要逼人先去取消上面那个勾选框再来点色块。
+    $('mappedAccent').addEventListener('input', e => {
+      $('accentAuto').checked = false;
+      $('accentHint').textContent = '自定义颜色：' + e.target.value + '（记得点保存）';
     });
 
     $('save').addEventListener('click', async () => {

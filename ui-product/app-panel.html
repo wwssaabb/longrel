@@ -161,6 +161,7 @@
     async function refresh() {
       if (!invoke) { $('status').textContent = '预览模式：无法刷新'; return; }
       $('status').textContent = '正在读取…';
+      applyAccent(); // 设置页可能刚改过颜色，刷新时顺手跟上
       try { render(await invoke('app_panel_refresh')); $('status').textContent = ''; }
       catch (e) { $('status').textContent = '刷新失败：' + e; }
     }
@@ -287,6 +288,10 @@
         }
       }
     }
+
+    // 设置页保存后这个面板不会重新加载，所以拿到焦点时补一次色值：
+    // 用户在设置页改完颜色切回来，不用关面板重开就能看到变化。
+    window.addEventListener('focus', applyAccent);
 
     $('frameStop').addEventListener('click', () => { stopDisplay(); });
     $('refresh').addEventListener('click', refresh);
