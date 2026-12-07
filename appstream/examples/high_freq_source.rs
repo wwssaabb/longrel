@@ -8,7 +8,8 @@
 //! 用法：cargo +stable run -p kvm-appstream --features wgc-real --example high_freq_source
 //! 另开一个终端跑 fps_probe <秒数> <本窗口 hwnd>，Ctrl+C 结束。
 
-#![cfg(all(windows, feature = "wgc-real"))]
+// 编译条件在 Cargo.toml 的 [[example]] required-features 声明，
+// 不要在这里用 #![cfg]：默认 feature 下整个 crate 消失会报 E0601（没有 main）。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;

@@ -37,8 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-/// 边框厚度（物理像素）。
-const BORDER_PX: usize = 4;
+use crate::highlight_pixels::paint_border_bgra;
 /// 目标窗口矩形轮询间隔。够快到看不出滞后，又不至于空转吃 CPU。
 const TICK: Duration = Duration::from_millis(80);
 
@@ -105,57 +104,15 @@ impl FrameBitmap {
         }
     }
 
-    /// 把边框画进 DIB：只写边缘 BORDER_PX 宽的像素，其余 alpha=0。
+    /// 把边框画进 DIB：纯像素算法在同 crate 的 `highlight_pixels`（可离线回归）里，
+    /// 这里只把 DIB 内存包成切片交给它。
     fn paint(&mut self, color: u32) {
-        if color == 0 || self.bits.is_null() {
+        if self.bits.is_null() {
             return;
         }
-        let r = ((color >> 16) & 0xFF) as u8;
-        let g = ((color >> 8) & 0xFF) as u8;
-        let b = (color & 0xFF) as u8;
-        let stride = (self.width as usize) * 4;
-        let total = stride * self.height as usize;
-        unsafe {
-            // 先把上一帧的边框清掉（整块置零），避免改色后旧色残留。
-            std::ptr::write_bytes(self.bits, 0, total);
-            let t = BORDER_PX.min(self.width as usize / 2).min(self.height as usize / 2);
-            if t == 0 {
-                return;
-            }
-            // 顶边 / 底边
-            for y in 0..t {
-                let row = y * stride;
-                let row_bot = (self.height as usize - 1 - y) * stride;
-                for x in 0..self.width as usize {
-                    let off = row + x * 4;
-                    *self.bits.add(off) = b;
-                    *self.bits.add(off + 1) = g;
-                    *self.bits.add(off + 2) = r;
-                    *self.bits.add(off + 3) = 255;
-                    let offb = row_bot + x * 4;
-                    *self.bits.add(offb) = b;
-                    *self.bits.add(offb + 1) = g;
-                    *self.bits.add(offb + 2) = r;
-                    *self.bits.add(offb + 3) = 255;
-                }
-            }
-            // 左边 / 右边（去掉已画的上下角，避免重复写无所谓，直接覆盖）
-            for y in t..(self.height as usize - t) {
-                let row = y * stride;
-                for x in 0..t {
-                    let off = row + x * 4;
-                    *self.bits.add(off) = b;
-                    *self.bits.add(off + 1) = g;
-                    *self.bits.add(off + 2) = r;
-                    *self.bits.add(off + 3) = 255;
-                    let offr = row + (self.width as usize - 1 - x) * 4;
-                    *self.bits.add(offr) = b;
-                    *self.bits.add(offr + 1) = g;
-                    *self.bits.add(offr + 2) = r;
-                    *self.bits.add(offr + 3) = 255;
-                }
-            }
-        }
+        let total = (self.width as usize) * 4 * (self.height as usize);
+        let bits = unsafe { std::slice::from_raw_parts_mut(self.bits, total) };
+        paint_border_bgra(bits, self.width as usize, self.height as usize, color);
     }
 }
 
@@ -340,17 +297,5 @@ fn run(target: u64, color: std::sync::Arc<AtomicU32>, stop: Receiver<()>) {
             }
             std::thread::sleep(TICK);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn border_paint_respects_color_and_bounds() {
-        // 纯像素逻辑冒烟：DIB 路径在真机跑；这里验证常量与白色边界算法不越界。
-        assert!(BORDER_PX >= 1);
-        assert!(!class_name().is_empty());
     }
 }

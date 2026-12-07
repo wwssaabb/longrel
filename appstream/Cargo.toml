@@ -52,3 +52,8 @@ windows = { version = "0.101", optional = true, features = [
 [[example]]
 name = "wgc_publish"
 required-features = ["wgc-real"]
+
+# 高刷验收用的高频重绘源窗口，同样只在 wgc-real 下编译。
+[[example]]
+name = "high_freq_source"
+required-features = ["wgc-real"]

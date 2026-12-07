@@ -126,6 +126,7 @@ impl CaptureSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture_policy::MAX_FRAME_POOL_FRAMES;
 
     fn cfg() -> CaptureConfig {
         CaptureConfig { width: 1920, height: 1080, monitor_hz: 60, config_fps_cap: 30, buffer_seconds: 2 }
@@ -137,6 +138,20 @@ mod tests {
         assert_eq!(c.fps(), 30);
         // 帧池容量被钳在 MAX_FRAME_POOL_FRAMES：高刷屏按 fps×秒会触发 WGC E_INVALIDARG
         assert_eq!(c.pool_capacity(), 8);
+        assert!(c.valid());
+    }
+
+    #[test]
+    fn high_refresh_config_uses_detected_fps_without_enlarging_pool() {
+        let c = CaptureConfig {
+            width: 1280,
+            height: 720,
+            monitor_hz: 165,
+            config_fps_cap: 240,
+            buffer_seconds: 2,
+        };
+        assert_eq!(c.fps(), 165, "165Hz 屏不应被 60fps 天花板压住");
+        assert_eq!(c.pool_capacity(), MAX_FRAME_POOL_FRAMES);
         assert!(c.valid());
     }
 

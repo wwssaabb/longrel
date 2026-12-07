@@ -29,13 +29,10 @@ use kvm_appstream::{FrameEndpoint, WindowId};
 
 use crate::window_highlight::WindowHighlight;
 
-/// 采集帧率的配置上限：高于常见高刷屏（165/240Hz），实际目标帧率由
-/// 窗口所在显示器的探测刷新率决定（`min(刷新率, 本上限)`）。
-/// 之前写死 60 导致 165Hz 显示器也只能跑 50 多帧，不是硬件瓶颈。
-const CAPTURE_FPS_CAP: u32 = 240;
-
-/// 刷新率探测失败时的保守回退，不把 60Hz 屏误推到高帧率。
-const FALLBACK_MONITOR_HZ: u32 = 60;
+// 目标 fps 上限 / 探测失败回退 / 颜色解析都放在无条件编译的纯策略模块里，
+// 默认 feature 的 cargo test 也能回归；此处只保留真机调用。
+pub use crate::local_capture_policy::{CAPTURE_FPS_CAP, FALLBACK_MONITOR_HZ};
+use crate::local_capture_policy::{fps_cap_from_override, monitor_hz_or_fallback, resolve_border_color};
 
 /// 等采集线程报告启动结果的上限。WGC 建采集通常几十毫秒，
 /// 超过这个数说明卡在别处了，不能再让控制端干等。
@@ -74,16 +71,12 @@ impl LocalCapture {
     pub fn set_border(&self, hex: &str) -> Result<(), String> {
         // 空串 = 恢复默认（不画框）。设置页的「恢复默认」就发这个，
         // 当成非法色拒绝会让用户永远去掉不了框。
-        if hex.trim().is_empty() {
-            self.border.store(0, std::sync::atomic::Ordering::Relaxed);
-            return Ok(());
-        }
-        match kvm_appstream::frame_view::parse_border_color(hex) {
-            Some(rgb) => {
-                self.border.store(rgb, std::sync::atomic::Ordering::Relaxed);
+        match resolve_border_color(hex) {
+            Ok(color) => {
+                self.border.store(color.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
-            None => Err(format!("高亮框颜色非法：{}（需 #rrggbb）", hex)),
+            Err(e) => Err(e),
         }
     }
 
@@ -211,12 +204,9 @@ impl Drop for LocalCapture {
 /// `LONGREL_CAPTURE_FPS_CAP` 仅供排障时临时压上限，正常不需要设置。
 fn capture_config(window: u64) -> CaptureConfig {
     let detected = kvm_appstream::enum_windows_win::window_refresh_hz(window);
-    let monitor_hz = if detected > 0 { detected } else { FALLBACK_MONITOR_HZ };
-    let cap = std::env::var("LONGREL_CAPTURE_FPS_CAP")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|v| (1..=360).contains(v))
-        .unwrap_or(CAPTURE_FPS_CAP);
+    let monitor_hz = monitor_hz_or_fallback(detected);
+    let cap_override = std::env::var("LONGREL_CAPTURE_FPS_CAP").ok();
+    let cap = fps_cap_from_override(cap_override.as_deref());
     let config = CaptureConfig {
         width: 1,
         height: 1,

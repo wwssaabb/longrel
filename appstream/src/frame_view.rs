@@ -656,6 +656,16 @@ mod tests {
     }
 
     #[test]
+    fn border_color_parse_fails_closed_on_malformed_input() {
+        // 改色来自设置页字符串，不能让带脚本/换行的输入蒙混成合法颜色。
+        assert_eq!(parse_border_color("#00ffFF"), Some(0x00FFFF));
+        assert_eq!(parse_border_color("#ABCDEF"), Some(0xABCDEF));
+        for bad in ["#ff5500\n#000000", "#ff5500;background:x", "0xff5500", "#１２３４５６", "##abcdef"] {
+            assert_eq!(parse_border_color(bad), None, "非法颜色必须 fail-closed: {}", bad);
+        }
+    }
+
+    #[test]
     fn border_draws_only_on_four_edges() {
         let (w, h) = (10u32, 8u32);
         let mut rgb = vec![200u8; (w * h * 3) as usize];

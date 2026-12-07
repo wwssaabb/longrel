@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 
 pub mod app_router;
 pub mod frame_session;
+pub mod highlight_pixels;
 pub mod injector;
+pub mod local_capture_policy;
 pub mod seats;
 pub mod window_provider;
 #[cfg(all(windows, feature = "app-windows"))]

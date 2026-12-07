@@ -125,4 +125,32 @@ mod tests {
         assert_eq!(frame_pool_capacity(30, 2), 8);
         assert_eq!(frame_pool_capacity(0, 0), 2);
     }
+
+    #[test]
+    fn frame_pool_capacity_stays_bounded_across_refresh_rates_and_buffers() {
+        for fps in [60, 120, 165, 240] {
+            for buffer_seconds in [0, 1, 2, 10, u32::MAX] {
+                let capacity = frame_pool_capacity(fps, buffer_seconds);
+                assert!(
+                    (2..=MAX_FRAME_POOL_FRAMES).contains(&capacity),
+                    "fps={fps} buffer={buffer_seconds} 得到非法容量 {capacity}"
+                );
+            }
+        }
+        // buffer_seconds=0 按 1 秒处理（60/120fps 仍被上限钳成 8）；
+        // 只有 fps 与 buffer 都无效时才落到下限 2。
+        assert_eq!(frame_pool_capacity(60, 0), MAX_FRAME_POOL_FRAMES);
+        assert_eq!(frame_pool_capacity(120, 0), MAX_FRAME_POOL_FRAMES);
+        assert_eq!(frame_pool_capacity(0, 0), 2);
+        assert_eq!(frame_pool_capacity(165, 1), MAX_FRAME_POOL_FRAMES);
+        assert_eq!(frame_pool_capacity(60, u32::MAX), MAX_FRAME_POOL_FRAMES);
+    }
+
+    #[test]
+    fn frame_rate_cap_follows_probe_and_config_limit() {
+        assert_eq!(frame_rate_cap(165, 240), 165);
+        assert_eq!(frame_rate_cap(240, 240), 240);
+        assert_eq!(frame_rate_cap(165, 30), 30);
+        assert_eq!(frame_rate_cap(0, 240), 1);
+    }
 }
