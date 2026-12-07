@@ -874,15 +874,21 @@ fn kvm_gpl_check() -> Result<Vec<String>, String> {
 
 /// F16：打开（或聚焦）独立的应用映射面板窗口。
 /// 面板入口只在主窗口点「应用映射」时调用，不主动弹出。
+///
+/// **必须 async**：同步命令跑在主线程上，在里面 `build()` 会阻塞事件循环，
+/// 窗框和标题能出来，但 WebView2 永远不导航 —— 表现为一个纯白的空窗口。
 #[tauri::command]
-fn app_panel_open(app: tauri::AppHandle) -> Result<(), String> {
+async fn app_panel_open(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
     use tauri::{Manager, WebviewWindowBuilder, WebviewUrl};
     if let Some(window) = app.get_webview_window(PANEL_WINDOW_LABEL) {
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         &app,
         PANEL_WINDOW_LABEL,
         WebviewUrl::App("app-panel.html".into()),
@@ -893,6 +899,19 @@ fn app_panel_open(app: tauri::AppHandle) -> Result<(), String> {
     .resizable(true)
     .build()
     .map_err(|e| e.to_string())?;
+    // 留一条可核对的足迹：建窗成功但页面仍白，就说明问题在资源/导航而非建窗。
+    let url = window
+        .url()
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| "url 不可读".to_string());
+    let size = window
+        .inner_size()
+        .map(|s| format!("{}×{}", s.width, s.height))
+        .unwrap_or_else(|_| "尺寸不可读".to_string());
+    let _ = state
+        .runtime
+        .lock()
+        .map(|rt| rt.logger.log(Level::Info, "app", &format!("面板窗口已创建 url={} {}", url, size)));
     Ok(())
 }
 
