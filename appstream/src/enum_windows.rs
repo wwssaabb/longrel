@@ -27,6 +27,12 @@ pub struct RawWindow {
     pub owner: u64,
     /// 是否 popup（WS_POPUP 样式），供 F10 判定。
     pub popup: bool,
+    /// WS_EX_TOOLWINDOW：工具窗，通常没有任务栏按钮（托盘弹出窗、浮层挂件）。
+    pub tool_window: bool,
+    /// WS_EX_APPWINDOW：强制出现在任务栏。与 tool_window 同时出现时以它为准。
+    pub app_window: bool,
+    /// DWM cloaked：UWP 挂起窗口 / 其他虚拟桌面的窗口，用户看不见。
+    pub cloaked: bool,
 }
 
 /// 稳定 WindowId：由 HWND 值生成，保证同一窗口跨枚举轮次 ID 不变。
@@ -49,6 +55,10 @@ pub fn to_candidate(raw: &RawWindow) -> CandidateWindow {
         visible: raw.visible,
         minimized: raw.minimized,
         secure_desktop: raw.secure_desktop,
+        tool_window: raw.tool_window,
+        app_window: raw.app_window,
+        cloaked: raw.cloaked,
+        owned: raw.owner != 0,
     }
 }
 
@@ -97,6 +107,7 @@ mod tests {
             rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
             visible: true, minimized: false, secure_desktop: false,
             z: 0, owner: 0, popup: false,
+            tool_window: false, app_window: false, cloaked: false,
         }
     }
 
@@ -136,8 +147,8 @@ mod tests {
         use crate::filter::PublishedWhitelist;
         let mut a = raw(1, "记事本");
         a.exe = r"C:\Windows\System32\notepad.exe".into();
-        let mut sys = raw(2, "Explorer");
-        sys.exe = r"C:\Windows\explorer.exe".into(); // 系统进程应被过滤
+        let mut sys = raw(2, "搜索");
+        sys.exe = r"C:\Windows\System32\SearchHost.exe".into(); // 系统进程应被过滤
         let mut untitled = raw(3, "   "); // 无标题应被丢弃
         untitled.exe = r"C:\App\x.exe".into();
         let dup = raw(1, "duplicate"); // 重复 HWND 应去重

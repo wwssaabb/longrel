@@ -61,6 +61,7 @@ impl FrameSink for PublisherSink {
     fn deliver(&self, frame: windows::core::Result<FramePixels>) {
         match frame {
             Ok(pixels) => {
+                dump_first_frame(&pixels);
                 if self.tx.try_send(pixels).is_err() {
                     self.queue_full.fetch_add(1, Ordering::Relaxed);
                 }
@@ -75,6 +76,23 @@ impl FrameSink for PublisherSink {
             }
         }
     }
+}
+
+/// 排障用：把**采集到的第一帧原始 BGRA**落到文件，供离线核对
+/// 「采集端出来的像素本身对不对」，从而把问题定位在采集还是渲染。
+///
+/// 只在设置了 `LONGREL_DUMP_BGRA=<路径>` 时动作，且每次进程只落一帧；
+/// 路径旁边的 `<路径>.txt` 写宽高。正常运行时零副作用。
+fn dump_first_frame(frame: &FramePixels) {
+    static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Ok(path) = std::env::var("LONGREL_DUMP_BGRA") else {
+        return;
+    };
+    if path.trim().is_empty() || DUMPED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::fs::write(format!("{}.txt", path), format!("{}x{}\n", frame.width, frame.height));
+    let _ = std::fs::write(&path, &frame.bgra);
 }
 
 /// 采集发布器句柄。Drop 时自动停采集、断开队列、回收发布线程。

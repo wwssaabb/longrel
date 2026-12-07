@@ -78,6 +78,9 @@ mod tests {
             z: hwnd as u32,
             owner: 0,
             popup: false,
+            tool_window: false,
+            app_window: false,
+            cloaked: false,
         }
     }
 
@@ -86,7 +89,7 @@ mod tests {
         let provider = FilteringWindowProvider::new(|| {
             vec![
                 raw(1, "记事本", r"C:\Windows\System32\notepad.exe"),
-                raw(2, "Explorer", r"C:\Windows\explorer.exe"), // 系统进程
+                raw(2, "搜索", r"C:\Windows\System32\SearchHost.exe"), // 系统进程
                 raw(3, "   ", r"C:\App\x.exe"),                 // 无标题
             ]
         });

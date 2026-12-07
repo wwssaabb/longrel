@@ -10,15 +10,17 @@
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GW_OWNER, GWL_STYLE,
-    WINDOW_LONG_PTR_INDEX, WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::PWSTR;
 
@@ -70,6 +72,9 @@ unsafe fn read_window(hwnd: HWND, z: u32) -> Option<RawWindow> {
     let exe = process_exe_path(pid).unwrap_or_default();
 
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    // 扩展样式决定“有没有任务栏按钮”：WS_EX_TOOLWINDOW 的窗口不进任务栏，
+    // WS_EX_APPWINDOW 则强制进。托盘弹出窗、桌面挂件基本都是前者。
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
     // GW_OWNER 是 GET_WINDOW_CMD(4)，GetWindowLongPtrW 要 WINDOW_LONG_PTR_INDEX——值相同，显式转换。
     let owner = GetWindowLongPtrW(hwnd, WINDOW_LONG_PTR_INDEX(GW_OWNER.0 as i32)) as u64;
     let dpi = GetDpiForWindow(hwnd);
@@ -89,7 +94,23 @@ unsafe fn read_window(hwnd: HWND, z: u32) -> Option<RawWindow> {
         z,
         owner,
         popup: (style & WS_POPUP.0) != 0,
+        tool_window: (ex_style & WS_EX_TOOLWINDOW.0) != 0,
+        app_window: (ex_style & WS_EX_APPWINDOW.0) != 0,
+        cloaked: read_cloaked(hwnd),
     })
+}
+
+/// DWM cloaked 状态。读取失败按“未 cloaked”处理——宁可多列一个，也不要因为
+/// 一次 API 失败就把正常窗口藏起来（漏列比多列更难排障）。
+unsafe fn read_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    let ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    ok.is_ok() && cloaked != 0
 }
 
 unsafe fn read_title(hwnd: HWND) -> Option<String> {
