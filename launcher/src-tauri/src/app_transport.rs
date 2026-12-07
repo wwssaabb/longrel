@@ -154,6 +154,33 @@ pub fn send_input_fast(addr: &str, msg: &AppMessage) -> Result<(), String> {
     send_line(&mut stream, msg)
 }
 
+/// 整屏远程（RustDesk 直连 IP）使用的固定端口。
+/// 注意：只输 IP 时 RustDesk 会走 21116 默认服务端口并失败，
+/// 必须带 :21118 才能直连到被控端。
+pub const RUSTDESK_DIRECT_PORT: u16 = 21118;
+
+/// 拼出 RustDesk 直连地址 `IP:21118`。
+pub fn rustdesk_direct_addr(peer_address: &str) -> Result<String, String> {
+    let host = peer_address.trim();
+    if host.is_empty() {
+        return Err("还没有填另一台电脑的地址，先到首次设置里填好".to_string());
+    }
+    Ok(format!("{}:{}", host, RUSTDESK_DIRECT_PORT))
+}
+
+/// 远程连接前置检查：TCP 能不能连到对端 RustDesk 直连口。
+/// 只做连接探测，不改任何状态；失败信息要能直接给用户看。
+pub fn tcp_reachable(addr: &str, timeout: Duration) -> Result<(), String> {
+    let sockaddr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("地址 {} 无法解析：{}", addr, e))?
+        .next()
+        .ok_or_else(|| format!("地址 {} 没有可用 socket", addr))?;
+    TcpStream::connect_timeout(&sockaddr, timeout)
+        .map(|_| ())
+        .map_err(|e| format!("连不上 {}：{}", addr, e))
+}
+
 /// 由配置里的对端地址拼 bridge 端口。地址为空时 fail-closed。
 pub fn bridge_addr(peer_address: &str) -> Result<String, String> {
     let host = peer_address.trim();
@@ -251,6 +278,22 @@ mod tests {
         let err = request_windows(&addr, 5).unwrap_err();
         assert!(err.contains("no_window_provider"), "{}", err);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn rustdesk_direct_addr_uses_21118_and_rejects_empty_host() {
+        assert_eq!(
+            rustdesk_direct_addr(" 192.168.0.6 ").unwrap(),
+            "192.168.0.6:21118"
+        );
+        assert!(rustdesk_direct_addr("").is_err());
+    }
+
+    #[test]
+    fn tcp_reachable_detects_live_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        assert!(tcp_reachable(&addr, Duration::from_millis(300)).is_ok());
     }
 
     #[test]

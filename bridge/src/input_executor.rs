@@ -19,6 +19,9 @@ use kvm_appstream::{AppInput, InjectAction, InputDelta, plan_input};
 /// 执行端 trait：真机用 Win32 SendInput，测试/非 Windows 用记录实现。
 pub trait InputSink: Send {
     fn apply(&self, actions: &[InjectAction]) -> Result<(), String>;
+    /// 焦点进入映射窗口时，把被控端目标窗口激活到前台。
+    /// 不激活的话，第一次点击往往只会被 Windows 当成"点醒窗口"而丢弃。
+    fn focus(&self, _hwnd: u64) {}
     fn reset(&self) {}
 }
 
@@ -88,6 +91,27 @@ impl Win32InputSink {
 
 #[cfg(all(windows, feature = "local-capture"))]
 impl InputSink for Win32InputSink {
+    fn focus(&self, hwnd: u64) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        let h = hwnd as isize as *mut std::ffi::c_void;
+        unsafe {
+            // 最小化窗口先还原，否则 SendInput 的坐标落不到它上面。
+            ShowWindow(h, SW_RESTORE);
+            BringWindowToTop(h);
+            if SetForegroundWindow(h) == 0 {
+                eprintln!(
+                    "input_executor: SetForegroundWindow({}) 失败，首次点击可能只激活窗口",
+                    hwnd
+                );
+            }
+        }
+    }
+
     fn apply(&self, actions: &[InjectAction]) -> Result<(), String> {
         use windows_sys::Win32::Foundation::TRUE;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -210,6 +234,12 @@ impl InputExecutor {
             return Ok(());
         }
         self.sink.apply(&actions)
+    }
+
+    /// 控制端映射窗口获得焦点：激活被控端目标窗口并清空残留按键状态。
+    pub fn focus_window(&mut self, hwnd: u64) {
+        self.sink.focus(hwnd);
+        self.reset();
     }
 
     /// 会话结束（detach / 焦点离开）时清空按键状态，避免残留按键。

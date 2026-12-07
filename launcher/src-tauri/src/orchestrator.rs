@@ -252,7 +252,7 @@ pub fn build_launch_plan_with_rustdesk(
         );
     } else {
         warnings.push(
-            "C17 实测：RustDesk 直连监听在部分机器写配置无效，若连接失败请在 RustDesk GUI「设置→安全→启用直接 IP 访问」手动打开（端口 21118）。"
+            "C17 实测：RustDesk 直连监听在部分机器写配置无效。若整屏远程连不上：被控端在 RustDesk GUI「设置→安全→启用直接 IP 访问」打开端口 21118；控制端连接框必须输入 IP:21118，只输 IP 会走 21116 失败。"
                 .to_string(),
         );
         if !rustdesk.program.is_file() {

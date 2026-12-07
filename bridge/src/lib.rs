@@ -594,10 +594,11 @@ fn handle_client(
                                     }
                                 }
                             }
-                            ProtocolEffect::FocusEnter(_) => {
-                                // 焦点重新进入：从干净状态开始收集按键，
-                                // 避免上次离开时没抬起的键卡在按下态。
-                                input_executor.lock().unwrap().reset();
+                            ProtocolEffect::FocusEnter(window) => {
+                                // 焦点进入：先激活被控端目标窗口，再清掉残留按键。
+                                // 不激活时首次点击常被 Windows 当作"点醒窗口"吞掉，
+                                // 用户感知就是"映射应用点击失效"。
+                                input_executor.lock().unwrap().focus_window(window.0);
                             }
                             ProtocolEffect::FocusLeave => {
                                 input_executor.lock().unwrap().reset();

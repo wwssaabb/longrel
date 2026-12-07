@@ -12,7 +12,7 @@ use kvm_launcher::app_panel::{
 };
 use kvm_launcher::app_transport::{
     attach_message, bridge_addr, detach_message, focus_message, input_message, render_addr,
-    request_windows, send_and_confirm, send_input_fast,
+    request_windows, rustdesk_direct_addr, send_and_confirm, send_input_fast, tcp_reachable,
 };
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
@@ -222,6 +222,29 @@ fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, St
 #[tauri::command]
 fn kvm_start_full(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
     start_kvm_core(&state, true)
+}
+
+/// 「打开远程桌面」前置检查：对端 RustDesk 直连口 21118 是否可达。
+///
+/// 真机故障截图里 RustDesk 报的是 `192.168.0.6:21116` —— 那是在连接框里
+/// 只输了 IP，RustDesk 走了默认服务端口，不是我们的直连口。这里提前把
+/// 正确端口和失败原因说清楚，避免用户盯着一个无关错误猜半天。
+#[tauri::command(async)]
+fn remote_preflight() -> Result<String, String> {
+    let config = load_config(&config_path());
+    let addr = rustdesk_direct_addr(&config.peer_address)?;
+    tcp_reachable(&addr, Duration::from_millis(1500)).map_err(|e| {
+        format!(
+            "连不上对端 {}（{}）。请在被控端 RustDesk「设置 → 安全 → 启用直接 IP 访问」打开直连，端口 21118，并确认防火墙放行；连接框必须输入 IP:21118，只输 IP 会走 21116 并失败。",
+            config.peer_address.trim(),
+            e
+        )
+    })?;
+    Ok(format!(
+        "对端 {} 可达，正在启动整屏远程；在 RustDesk 连接界面输入 {}:21118。",
+        config.peer_address.trim(),
+        config.peer_address.trim()
+    ))
 }
 
 /// 查询启动器自动拉起 KVM 的当前状态（只读，绝不在这里启动）。
@@ -1292,14 +1315,69 @@ fn app_mapped_window_fit(
         .ok_or_else(|| "独立应用窗口还没打开".to_string())?;
     // 给 Windows 一点余量：无边框窗口 inner_size 就是内容尺寸，
     // 画面正好铺满，不留黑边。
+    // 前端传逻辑像素；Tauri 的 set_size(Physical) 要物理像素，
+    // 高分屏下必须乘 scale_factor，否则窗口偏小、画面被拉伸。
+    let scale = window.scale_factor().unwrap_or(1.0);
     window
         .set_size(tauri::Size::Physical(tauri::PhysicalSize {
-            width: width.round() as u32,
-            height: height.round() as u32,
+            width: (width * scale).round().max(1.0) as u32,
+            height: (height * scale).round().max(1.0) as u32,
         }))
         .map_err(|e| e.to_string())?;
     window.center().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// 「还原窗口」：回到映射时记录的原窗口分辨率。
+/// 先解除最大化，再按首帧尺寸设置——只 unmaximize 会停在用户拉伸后的大小。
+#[tauri::command]
+fn app_mapped_window_restore(
+    width: f64,
+    height: f64,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+        return Err("原始画面尺寸非法".to_string());
+    }
+    let window = app
+        .get_webview_window(MAPPED_WINDOW_LABEL)
+        .ok_or_else(|| "独立应用窗口还没打开".to_string())?;
+    if window.is_maximized().map_err(|e| e.to_string())? {
+        window.unmaximize().map_err(|e| e.to_string())?;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    window
+        .set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: (width * scale).round().max(1.0) as u32,
+            height: (height * scale).round().max(1.0) as u32,
+        }))
+        .map_err(|e| e.to_string())?;
+    window.center().map_err(|e| e.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// 右键菜单的真实窗口状态。前端据 always_on_top 决定勾选，
+/// 不再靠本地变量猜——之前写死的 ✓ 就是这么来的。
+#[derive(Serialize)]
+struct MappedWindowState {
+    always_on_top: bool,
+    maximized: bool,
+    minimized: bool,
+}
+
+#[tauri::command]
+fn app_mapped_window_state(app: tauri::AppHandle) -> Result<MappedWindowState, String> {
+    use tauri::Manager;
+    let window = app
+        .get_webview_window(MAPPED_WINDOW_LABEL)
+        .ok_or_else(|| "独立应用窗口还没打开".to_string())?;
+    Ok(MappedWindowState {
+        always_on_top: window.is_always_on_top().map_err(|e| e.to_string())?,
+        maximized: window.is_maximized().map_err(|e| e.to_string())?,
+        minimized: window.is_minimized().map_err(|e| e.to_string())?,
+    })
 }
 
 /// 关闭独立应用窗口，并把焦点交回面板。
@@ -1540,6 +1618,7 @@ fn main() {
             kvm_plan,
             kvm_start,
             kvm_start_full,
+            remote_preflight,
             kvm_autostart,
             kvm_stop,
             kvm_state,
@@ -1569,6 +1648,8 @@ fn main() {
             app_frame_next,
             app_mapped_window_open,
             app_mapped_window_fit,
+            app_mapped_window_restore,
+            app_mapped_window_state,
             app_mapped_window_close,
             app_mapped_window_action,
             app_input_focus,
