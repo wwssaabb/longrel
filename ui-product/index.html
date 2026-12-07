@@ -119,7 +119,8 @@
         <button class="btn btn--ghost" id="rollbackComponents">回滚配置</button>
         <button class="btn btn--ghost" id="gplCheck">合规自检</button>
       </div>
-      <div class="row"><input type="checkbox" id="c15Verified"><label for="c15Verified">已在新版 RustDesk 上重跑 C15 直连验证</label></div>
+      <!-- C15 直连验证是内部发布门槛，不属于正式版 UI；前端固定传 false（fail-closed），
+           要升 RustDesk 必须走工程侧重新验证 + 更新锁定版本，不在终端用户侧提供开关。 -->
       <div class="status" id="componentStatus"></div>
     </section>
   </div>
@@ -436,7 +437,7 @@
       if (!invoke) { $('componentStatus').textContent = '预览模式：无法检查组件'; return; }
       $('componentStatus').textContent = '正在检查…';
       try {
-        const v = await invoke('kvm_component_plan', { c15Verified: $('c15Verified').checked });
+        const v = await invoke('kvm_component_plan', { c15Verified: false });
         $('componentStatus').textContent = fmtComponentPlan(v);
         $('componentStatus').className = v.plan.ready && !v.compliance_problems.length ? 'status ok' : 'status';
       } catch (e) {
@@ -464,7 +465,7 @@
       if (!window.confirm('协同更新会短暂停止 KVM 并替换组件，失败自动回滚。确定继续？')) return;
       $('componentStatus').textContent = '正在校验并替换…';
       try {
-        const r = await invoke('kvm_component_apply', { c15Verified: $('c15Verified').checked });
+        const r = await invoke('kvm_component_apply', { c15Verified: false });
         $('componentStatus').textContent = `已更新 ${r.applied.length} 个组件，重启${r.restarted ? '成功' : '失败'}。配置备份：${r.config_backup || '无'}`;
         $('componentStatus').className = 'status ok';
       } catch (e) {
