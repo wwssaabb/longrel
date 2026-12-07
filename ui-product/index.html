@@ -52,9 +52,11 @@
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
     <div class="field">
       <label for="mappedAccent">映射应用强调色（已挂载那一行的边框与画面框线）</label>
-      <div class="row" style="margin:0">
-        <input type="color" id="mappedAccent" value="#0f6cbd">
-        <input type="checkbox" id="accentAuto" checked><label for="accentAuto">跟随主题主色</label>
+      <div class="row" style="margin:0;gap:10px">
+        <input type="color" id="mappedAccent" value="#0f6cbd"
+               style="width:56px;height:32px;padding:0;border:1px solid var(--color-border);border-radius:6px;background:var(--color-bg);flex:0 0 auto">
+        <span id="accentNow" style="font-family:var(--font-mono);font-size:12px;color:var(--color-text-secondary)"></span>
+        <button class="btn" id="accentReset" type="button" style="padding:5px 10px;font-size:12px">恢复默认</button>
       </div>
       <div id="accentHint" style="font-size:12px;color:var(--color-text-secondary);margin-top:6px;line-height:1.6"></div>
     </div>
@@ -120,6 +122,18 @@
     let config = null;
     const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
 
+    // 主题主色（light）——「恢复默认」就是把取色器指到这个值、并把配置清空。
+    const DEFAULT_ACCENT = '#0f6cbd';
+    let accentCustom = false;
+
+    function renderAccentState() {
+      const hex = $('mappedAccent').value;
+      $('accentNow').textContent = accentCustom ? hex + '（自定义）' : hex + '（跟随主题主色）';
+      $('accentHint').textContent = accentCustom
+        ? '已自定义。改完记得点「保存设置」；点「恢复默认」回到跟随主题主色。'
+        : '现在是跟随主题主色。点左边色块选一个颜色即可自定义。';
+    }
+
     function fill(c) {
       config = c;
       $('role').value = c.role;
@@ -127,14 +141,13 @@
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
-      // 空串 = 跟随主色。取色器**不置灰**：置灰会让「想选个颜色」的人第一步就卡住，
-      // 上一版正是这样——用户想改色却点不动色块，保存后配置里根本没存过颜色。
+      // 两种状态，用变量记住而不是靠勾选框：空串 = 跟随主题主色。
+      // 上一版默认把取色器置灰，结果「想改颜色」的人点不动色块，保存后
+      // 配置里根本没存过颜色（真机上就是这么发生的）。
       const accent = c.mapped_accent || '';
-      $('accentAuto').checked = !accent;
-      $('mappedAccent').value = accent || '#0f6cbd';
-      $('accentHint').textContent = accent
-        ? '已自定义：' + accent + '（勾回「跟随主题主色」即恢复默认）'
-        : '现在是跟随主题主色。点一下左边色块即可自定义。';
+      accentCustom = !!accent;
+      $('mappedAccent').value = accent || DEFAULT_ACCENT;
+      renderAccentState();
     }
 
     function renderPlan(p) {
@@ -152,15 +165,16 @@
       catch (e) { status.textContent = '读取配置失败：' + e; }
     }
 
-    $('accentAuto').addEventListener('change', e => {
-      $('accentHint').textContent = e.target.checked
-        ? '保存后恢复跟随主题主色。'
-        : '自定义颜色：' + $('mappedAccent').value + '（记得点保存）';
-    });
-    // 选色即视为要自定义：不要逼人先去取消上面那个勾选框再来点色块。
+    // 选色即视为自定义，不需要先做什么别的动作。
     $('mappedAccent').addEventListener('input', e => {
-      $('accentAuto').checked = false;
-      $('accentHint').textContent = '自定义颜色：' + e.target.value + '（记得点保存）';
+      accentCustom = true;
+      $('mappedAccent').value = e.target.value;
+      renderAccentState();
+    });
+    $('accentReset').addEventListener('click', () => {
+      accentCustom = false;
+      $('mappedAccent').value = DEFAULT_ACCENT;
+      renderAccentState();
     });
 
     $('save').addEventListener('click', async () => {
@@ -172,7 +186,7 @@
         config.autostart = $('autostart').checked;
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
-        config.mapped_accent = $('accentAuto').checked ? '' : $('mappedAccent').value;
+        config.mapped_accent = accentCustom ? $('mappedAccent').value : '';
         const pwd = $('pwd').value;
         if (pwd) {
           if (!invoke) { status.textContent = '预览模式：无法加密密码'; return; }
@@ -180,7 +194,13 @@
           $('pwd').value = '';
         }
         if (invoke) { await invoke('config_save', { config }); }
-        status.textContent = '已保存。密码加密存储。';
+        // 回显**后端实际生效**的值，而不是界面上的猜测：写盘、校验、读取
+        // 任何一环出问题都会在这里现形（上一版就是保存成功了但值为空）。
+        let effective = '';
+        if (invoke) { try { effective = await invoke('app_panel_accent'); } catch (err) { effective = ''; } }
+        accentCustom = !!effective;
+        renderAccentState();
+        status.textContent = '已保存。映射强调色：' + (effective ? effective : '跟随主题主色');
         status.className = 'status ok';
       } catch (e) {
         status.textContent = '保存失败：' + e;
