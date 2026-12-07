@@ -3,6 +3,13 @@
 //! 这是「B 端能看到画面」的链路验收（不含像素解码，那在 `frame_view` 里单测）：
 //! 真正走三条 TCP（38117 控制 / 38118 上行 / 38119 下行），不靠单测冒充。
 //! 关键断言是**非挂载窗口的帧不会出现在下行通道** —— 渲染端不该看到来源不明的画面。
+//!
+//! 编译了 `local-capture` 时本文件整体不参与：这些用例靠假 HWND 挂载，而真实采集
+//! 编译进来后 attach 会去采那个假窗口，必然 fail-closed 回 app_error（F17 的正确行为）。
+//! 也就是说这是**已知覆盖缺口**：特性构建下缺少可注入的假采集源，线上行为仍由
+//! 默认部署构建的这三条用例守住。
+
+#![cfg(not(feature = "local-capture"))]
 
 use kvm_appstream::{
     send_frame, FrameEndpoint, FrameHeader, FrameReader, FrameRead, WindowId,

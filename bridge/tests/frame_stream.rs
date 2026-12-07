@@ -103,6 +103,11 @@ fn push_frame(port: u16, window: u64, seq: u64) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
+// 这两条测试用假 HWND（42）验证“attach 后帧才被接受”的线上行为。
+// 编译了 local-capture 时，attach 会真的去采这个窗口，必然失败并 fail-closed 回
+// app_error（这是 F17 的正确行为，见 tests/local_capture 与 lib 单测），
+// 所以它们只在“无真实采集”的部署构建（默认构建）下有意义。
+#[cfg(not(feature = "local-capture"))]
 #[test]
 fn attach_over_control_channel_gates_frames_on_frame_channel() {
     let (addr, frame_port) = start_bridge();
@@ -169,6 +174,7 @@ fn attach_without_frame_channel_fails_closed() {
     assert_eq!(s["frame"]["mounted"], serde_json::Value::Null, "拒绝后不得留下挂载状态");
 }
 
+#[cfg(not(feature = "local-capture"))]
 #[test]
 fn app_stats_does_not_advance_protocol_seq_watermark() {
     let (addr, frame_port) = start_bridge();
