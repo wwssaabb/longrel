@@ -103,6 +103,22 @@ impl LocalCapture {
 
         if let Some(running) = slot.as_ref() {
             if running.window == window {
+                // 同窗口重复挂载：采集不重启（避免画面黑一下、seq 归零），
+                // 但框线程可能已经退出（窗口类注册失败等），此时框其实不在。
+                // 只重建框，不碰采集——否则"挂载成功却没框"会被幂等短路掩盖。
+                let highlight_dead = running
+                    .highlight
+                    .as_ref()
+                    .map(|h| !h.is_alive())
+                    .unwrap_or(true);
+                if highlight_dead {
+                    let border = Arc::clone(&self.border);
+                    if let Some(new_highlight) = WindowHighlight::start(window.0, border) {
+                        if let Some(r) = slot.as_mut() {
+                            r.highlight = Some(new_highlight);
+                        }
+                    }
+                }
                 return Ok(());
             }
         }

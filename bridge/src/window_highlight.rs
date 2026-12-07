@@ -143,6 +143,15 @@ impl WindowHighlight {
             .ok()?;
         Some(Self { stop, worker: Some(worker) })
     }
+
+    /// 框线程是否还活着。用于重复挂载时判断是否需要重建：
+    /// 线程若已退出（注册窗口类失败等），框实际上不在，幂等短路会掩盖这个事实。
+    pub fn is_alive(&self) -> bool {
+        self.worker
+            .as_ref()
+            .map(|w| !w.is_finished())
+            .unwrap_or(false)
+    }
 }
 
 impl Drop for WindowHighlight {
@@ -245,7 +254,10 @@ fn run(target: u64, color: std::sync::Arc<AtomicU32>, stop: Receiver<()>) {
                 Some(r) => r,
                 None => {
                     // 目标窗口没了（关闭/最小化）：把框藏起来，等它回来。
+                    // 关键：必须清空 last_rect。否则窗口恢复后若矩形和隐藏前一模一样，
+                    // 下面 changed=false 会跳过重绘，框卡在隐藏态再也不出现。
                     let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    last_rect = None;
                     std::thread::sleep(TICK);
                     continue;
                 }
