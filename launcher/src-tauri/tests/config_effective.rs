@@ -89,7 +89,8 @@ fn role_switch_takes_effect_after_reload() {
     assert_eq!(deskflow_args, vec!["server"]);
     let rustdesk_args = spawner.spawned.iter()
         .find(|(c, _)| *c == Component::Rustdesk).unwrap().1.clone();
-    assert!(rustdesk_args.is_empty());
+    // 被控端改为 --server 无窗口监听；直连配置在启动前由 prepare_runtime_files 写入。
+    assert_eq!(rustdesk_args, vec!["--server"]);
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

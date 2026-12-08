@@ -37,7 +37,7 @@ fn controlled_role_starts_deskflow_server_without_peer() {
     let deskflow = plan.processes.iter().find(|p| p.component == Component::Deskflow).unwrap();
     assert_eq!(deskflow.args, vec!["server"]);
     let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
-    assert!(rustdesk.args.is_empty(), "被控端不主动 connect");
+    assert_eq!(rustdesk.args, vec!["--server"], "被控端无窗口监听，不主动 connect");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn controlled_role_ignores_peer_field() {
     let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
     assert!(plan.ready);
     let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
-    assert!(rustdesk.args.is_empty());
+    assert_eq!(rustdesk.args, vec!["--server"], "被控端忽略 peer，只做无窗口监听");
 }
 
 #[test]
@@ -98,11 +98,15 @@ fn direct_toml_disabled_is_empty() {
 }
 
 #[test]
-fn c17_field_finding_is_surfaced_as_warning() {
+fn direct_access_is_now_automatic_no_manual_gui_hint() {
     let plan = build_launch_plan(&sample_config(), PathBuf::from("C:\\Longrel"));
     assert!(
-        plan.warnings.iter().any(|w| w.contains("GUI") || w.contains("手动")),
-        "必须如实标注 C17：写 toml 不可靠，需 GUI 打开直连开关"
+        plan.warnings.iter().any(|w| w.contains("自动开启 RustDesk 直连")),
+        "直连已自动化，警告须说明自动开启而非让用户手动点 GUI"
+    );
+    assert!(
+        !plan.warnings.iter().any(|w| w.contains("C17") || w.contains("必须在 RustDesk GUI")),
+        "过时的「写 toml 不可靠、必须手动开 GUI」提示不能再出现"
     );
 }
 

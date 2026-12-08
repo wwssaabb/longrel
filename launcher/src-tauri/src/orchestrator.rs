@@ -2,8 +2,9 @@
 //!
 //! 职责：
 //! 1. `build_launch_plan` 把 `AppConfig` 翻译成有序的三进程启动计划（配置生效的关键接缝）。
-//! 2. `build_rustdesk_direct_toml` 生成直连配置片段——**如实标注 C17 实测结论：写 toml
-//!    在部分机器不可靠，最终需在 RustDesk GUI 手动打开「启用直接 IP 访问」开关**。
+//! 2. `build_rustdesk_direct_toml` 生成直连配置片段（历史 API，保留兼容）；
+//!    2026-12-08 实测推翻 C17 旧结论：启动前写 toml + `--server` 模式即可稳定监听 21118，
+//!    实际写入由 `rustdesk_config::ensure_direct_access` 完成（见 main.rs 启动前准备）。
 //! 3. `build_firewall_plan` 生成幂等的 netsh 命令（先 query 再 add）。
 //!
 //! 真实进程启停、崩溃重启在 `supervisor` 子模块；本文件只产出"要做什么"的数据。
@@ -234,9 +235,11 @@ pub fn build_launch_plan_with_rustdesk(
     let rustdesk = ProcessSpec {
         component: Component::Rustdesk,
         program: rustdesk_path,
-        // 被控端不主动 connect；控制端带 --connect 直连地址:端口
+        // 被控端用 --server 无窗口模式监听（直连配置由 prepare_runtime_files
+        // 在启动前写入 RustDesk2.toml）；控制端带 --connect 直连地址:端口。
+        // 2026-12-08 实测：--server + 启动前写配置 = 21118 稳定监听且无 GUI 窗口。
         args: if controlled {
-            vec![]
+            vec!["--server".to_string()]
         } else {
             vec!["--connect".to_string(), format!("{}:21118", peer)]
         },
@@ -252,7 +255,7 @@ pub fn build_launch_plan_with_rustdesk(
         );
     } else {
         warnings.push(
-            "C17 实测：RustDesk 直连监听在部分机器写配置无效。若整屏远程连不上：被控端在 RustDesk GUI「设置→安全→启用直接 IP 访问」打开端口 21118；控制端连接框必须输入 IP:21118，只输 IP 会走 21116 失败。"
+            "整屏远程：被控端已自动开启 RustDesk 直连（21118），无需在 GUI 手动设置；控制端连接地址为 IP:21118，只输 IP 会走 21116 失败。"
                 .to_string(),
         );
         if !rustdesk.program.is_file() {
@@ -405,6 +408,36 @@ mod tests {
             .find(|p| p.component == Component::Bridge)
             .unwrap()
             .args
+    }
+
+    fn rustdesk_args(plan: &LaunchPlan) -> &[String] {
+        &plan
+            .processes
+            .iter()
+            .find(|p| p.component == Component::Rustdesk)
+            .unwrap()
+            .args
+    }
+
+    #[test]
+    fn controlled_rustdesk_uses_headless_server_mode() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(
+            rustdesk_args(&plan),
+            &["--server"],
+            "被控端必须无窗口监听，直连配置在启动前写入"
+        );
+    }
+
+    #[test]
+    fn controller_rustdesk_connects_to_peer_direct_port() {
+        let mut c = AppConfig::default();
+        c.role = "controller".into();
+        c.peer_address = "192.168.0.6".into();
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(rustdesk_args(&plan), &["--connect", "192.168.0.6:21118"]);
     }
 
     #[test]

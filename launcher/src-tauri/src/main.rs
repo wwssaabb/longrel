@@ -28,6 +28,7 @@ use kvm_launcher::orchestrator::{
     build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
     LaunchPlan,
 };
+use kvm_launcher::rustdesk_config;
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
 use kvm_launcher::manifest_fetch::{
     manifest_url, save_manifest_atomic, should_replace, validate_manifest_bytes,
@@ -386,7 +387,24 @@ fn prepare_runtime_files(config: &AppConfig) -> Result<Vec<String>, String> {
         .map_err(|e| format!("deskflow 热键配置生成失败：{}", e))?;
     write_hotkey_config(&deskflow_config_path(), &rendered.text)
         .map_err(|e| format!("deskflow 热键配置写入失败：{}", e))?;
-    Ok(rendered.warnings)
+
+    // 2026-12-08 实测：RustDesk 直连开关读的是启动时的配置快照，必须在进程
+    // 启动前写好。写失败不让整条启动链失败（整屏远程降级），但要如实告警。
+    let mut warnings = rendered.warnings;
+    match rustdesk_config::ensure_direct_access_default() {
+        Ok((path, changed)) => {
+            if changed {
+                warnings.push(format!(
+                    "已自动开启 RustDesk 直连（21118）：{}",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) => {
+            warnings.push(format!("RustDesk 直连配置写入失败，整屏远程可能连不上：{}", e));
+        }
+    }
+    Ok(warnings)
 }
 
 /// G7：从 Tauri 配置读公钥并验证，拒绝占位符配置。

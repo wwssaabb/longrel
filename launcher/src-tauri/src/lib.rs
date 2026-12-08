@@ -14,6 +14,7 @@ pub mod crypto;
 pub mod deskflow_config;
 pub mod diagnostics;
 pub mod orchestrator;
+pub mod rustdesk_config;
 pub mod supervisor;
 pub mod updater;
 pub mod watchdog;
