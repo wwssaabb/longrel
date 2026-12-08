@@ -57,7 +57,7 @@ pub fn render_direct_toml(text: &str) -> (String, bool) {
     let mut changed = false;
     let mut in_options = false;
     // 记录每个目标键是否已在 [options] 段内出现；段结束时补齐未出现的。
-    let mut seen = [false; 2];
+    let mut seen = [false; DIRECT_KEYS.len()];
     let mut out: Vec<String> = Vec::with_capacity(text.lines().count() + 6);
 
     for line in text.lines() {
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn render_is_idempotent_when_already_configured() {
-        let src = "[options]\ndirect-server = 'Y'\ndirect-access-port = '21118'\n";
+        let src = "[options]\ndirect-server = 'Y'\ndirect-access-port = '21118'\nstop-service = 'N'\n";
         let (out, changed) = render_direct_toml(src);
         assert!(!changed);
         assert_eq!(out, src);
