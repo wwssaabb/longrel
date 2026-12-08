@@ -26,7 +26,7 @@ use kvm_launcher::diagnostics::{
 };
 use kvm_launcher::orchestrator::{
     build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
-    LaunchPlan,
+    Component, LaunchPlan,
 };
 use kvm_launcher::runtime_health::{
     check_ports, feature_status, missing_components, preflight, RuntimeHealthView, TcpPortProbe,
@@ -147,11 +147,38 @@ fn config_load() -> AppConfig {
 }
 
 /// G2：保存配置（原子写），并同步刷新内存快照，让下一次 kvm_plan 立即生效。
+///
+/// 角色/对端地址/整屏开关变更时，旧进程仍按旧配置在跑（旧角色 --server 或 --connect），
+/// 必须按新配置重启一次才能真正"调换生效"。重启放后台线程，不阻塞保存返回；
+/// 只改颜色/热键等不影响进程参数的字段时不重启。
 #[tauri::command]
 fn config_save(config: AppConfig, state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+    let old = load_config(&config_path());
+    let runtime_changed = old.role != config.role
+        || old.peer_address != config.peer_address
+        || old.mapping_only != config.mapping_only
+        || old.lan_control != config.lan_control;
+
     save_config(&config_path(), &config).map_err(|e| e.to_string())?;
     if let Ok(mut cached) = state.config.lock() {
         *cached = config;
+    }
+
+    if runtime_changed {
+        let boot_state = (*state).clone();
+        std::thread::Builder::new()
+            .name("longrel-reconfigure".into())
+            .spawn(move || {
+                if let Err(e) = start_kvm_core(&boot_state, false, true) {
+                    let logger = FileLogger::new(config_dir().join("logs"));
+                    let _ = logger.log(
+                        Level::Error,
+                        "kvm",
+                        &format!("配置变更后重启 KVM 失败：{}", e),
+                    );
+                }
+            })
+            .ok();
     }
     Ok(())
 }
@@ -177,9 +204,19 @@ fn kvm_plan() -> LaunchPlan {
 }
 
 /// 启动 KVM 的核心逻辑：重置看门狗、记住计划、按依赖顺序拉起进程。
-/// `kvm_start`（用户重试）与 `kvm_autostart`（启动器拉起时自动调用）共用，
+///
+/// - `force_full`：用户点「打开远程桌面」，无视 mapping_only 强制拉起整屏组件；
+/// - `standby`：程序启动 / 手动重试 / 配置变更后的默认待命。控制端在待命模式
+///   只拉 bridge（应用映射就绪），**不启动 RustDesk、不弹连接窗口、不自动连对端**——
+///   连哪台由用户点「打开远程桌面」后在 RustDesk 界面自己决定，换目标不必先关当前连接。
+///   被控端待命则照常拉全部（含 --server 监听 21118，等着被连）。
+///
 /// 幂等由 supervisor.start 的 cleanup_all 保证，重复调用不会叠加进程。
-fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStatus, String> {
+fn start_kvm_core(
+    state: &LauncherState,
+    force_full: bool,
+    standby: bool,
+) -> Result<RuntimeStatus, String> {
     let config = load_config(&config_path());
     // 启动阶段日志直接写文件，不借 runtime 锁：即便看门狗线程异常导致锁中毒，
     // 也能从日志里看到启动链路走到了哪一步。
@@ -207,6 +244,21 @@ fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStat
     };
     let mut plan = kvm_plan_from(&effective);
     plan.warnings.extend(warnings);
+
+    // 控制端待命：只拉 bridge，整屏组件等用户点「打开远程桌面」再起。
+    // bridge 是应用映射与画面的唯一依赖，先就绪不影响用户随后启动整屏远程。
+    // 注意不能改磁盘上的 mapping_only（用户设置原样保留），只裁剪本次内存计划。
+    if standby && effective.role == "controller" && !force_full {
+        let before = plan.processes.len();
+        plan.processes
+            .retain(|p| p.component == Component::Bridge);
+        if plan.processes.len() < before {
+            plan.warnings.push(
+                "控制端已就绪：应用映射可用；点「打开远程桌面」才启动整屏组件，连哪台电脑由你在 RustDesk 界面决定。"
+                    .to_string(),
+            );
+        }
+    }
 
     let mut rt = match state.runtime.lock() {
         Ok(rt) => rt,
@@ -252,14 +304,14 @@ fn mark_start_failed(state: &LauncherState, reason: String) -> String {
 /// G3：一键启动（失败后的手动重试入口）。
 #[tauri::command]
 fn kvm_start(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    start_kvm_core(&state, false)
+    start_kvm_core(&state, false, true)
 }
 
 /// 「打开远程桌面」入口：无论配置是否为仅画面通道，都拉起整屏组件。
 /// 不改磁盘配置——用户 saved 的 mapping_only 保持原样，下次自动启动仍按配置走。
 #[tauri::command]
 fn kvm_start_full(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, String> {
-    start_kvm_core(&state, true)
+    start_kvm_core(&state, true, false)
 }
 
 /// 「打开远程桌面」前置检查结果。
@@ -1778,7 +1830,7 @@ fn main() {
         .spawn(move || {
             let boot_logger = FileLogger::new(config_dir().join("logs"));
             let _ = boot_logger.log(Level::Info, "boot", "独立自动启动线程进入");
-            if let Err(e) = start_kvm_core(&boot_state, false) {
+            if let Err(e) = start_kvm_core(&boot_state, false, true) {
                 let _ = boot_logger.log(Level::Error, "kvm", &format!("自动启动 KVM 失败：{}", e));
             }
         })

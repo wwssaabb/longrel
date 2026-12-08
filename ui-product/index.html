@@ -232,9 +232,13 @@
       refreshWatchdog();
     }
 
+    // 影响运行中进程的字段：改动后后端会自动重启，前端据此提示"正在生效"。
+    const runningKeys = ['role', 'peer_address', 'mapping_only', 'lan_control'];
+    let savedSnapshot = {};
+
     async function load() {
       if (!invoke) { status.textContent = '预览模式：Tauri 接口未就绪'; fill({role:'controller',autostart:true,start_minimized:true}); return; }
-      try { fill(await invoke('config_load')); }
+      try { const c = await invoke('config_load'); fill(c); savedSnapshot = Object.assign({}, c); }
       catch (e) { status.textContent = '读取配置失败：' + e; }
       try {
         const meta = await invoke('app_meta');
@@ -305,6 +309,7 @@
           $('pwd').value = '';
           $('pwdState').textContent = '当前已设置密码。留空并保持本页其它设置不变，即不修改密码。';
         }
+        const runtimeChanged = runningKeys.some(function (k) { return config[k] !== savedSnapshot[k]; });
         if (invoke) { await invoke('config_save', { config }); }
         // 回显**后端实际生效**的值，而不是界面上的猜测：写盘、校验、读取
         // 任何一环出问题都会在这里现形（上一版就是保存成功了但值为空）。
@@ -312,8 +317,13 @@
         if (invoke) { try { effective = await invoke('app_panel_accent'); } catch (err) { effective = ''; } }
         accentCustom = !!effective;
         renderAccentState();
-        status.textContent = '已保存。映射强调色：' + (effective ? effective : '跟随主题主色');
+        // 角色/地址变更后后端会在后台按新配置重启进程；把快照更新到新值，
+        // 避免下次保存误判。提示用户"正在生效"，不再要求手动退出重开。
+        savedSnapshot = Object.assign({}, config);
+        status.textContent = '已保存。' + (runtimeChanged ? '角色/连接配置已变更，正在按新配置重启服务… ' : '') +
+          '映射强调色：' + (effective ? effective : '跟随主题主色');
         status.className = 'status ok';
+        if (runtimeChanged) { setTimeout(refreshWatchdog, 1500); }
       } catch (e) {
         status.textContent = '保存失败：' + e;
         status.className = 'status';
@@ -411,7 +421,7 @@
       try {
         const r = await invoke('kvm_start_full');
         renderKvm(r);
-        $('remoteNote').textContent = hint || '远程桌面已启动，在 RustDesk 连接界面输入「对端IP:21118」即可整屏控制。';
+        $('remoteNote').textContent = hint || 'RustDesk 窗口已打开（未自动连接）。在界面输入「对端IP:21118」连接；换目标直接改地址即可，不用先关当前连接。';
         refreshWatchdog();
       } catch (e) {
         $('remoteNote').textContent = '启动远程桌面失败：' + e;
