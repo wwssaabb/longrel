@@ -310,8 +310,17 @@ impl ProcessSpawner for SystemSpawner {
     type Handle = std::sync::Mutex<std::process::Child>;
 
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String> {
-        let child = std::process::Command::new(&spec.program)
-            .args(&spec.args)
+        let mut cmd = std::process::Command::new(&spec.program);
+        cmd.args(&spec.args);
+        // 控制台子系统组件（kvm-bridge / deskflow-core）默认会弹黑色 cmd 窗口。
+        // 用户不该看到一堆命令行窗口——统一用 CREATE_NO_WINDOW 隐藏。
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = cmd
             .spawn()
             .map_err(|e| format!("无法启动 {}：{}", spec.program.display(), e))?;
         Ok(std::sync::Mutex::new(child))
