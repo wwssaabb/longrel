@@ -69,6 +69,11 @@
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
     <div class="field">
+      <label for="rustdeskPath">RustDesk 安装路径（留空=自动查找）</label>
+      <input type="text" id="rustdeskPath" placeholder="例如 D:\RustDesk" autocomplete="off">
+      <p class="req" style="font-size:12px;color:var(--color-text-secondary);margin-top:4px">装到非默认位置时填这里（如 D 盘绿色版）；launcher 据此找 rustdesk.exe 并做更新可写性检测</p>
+    </div>
+    <div class="field">
       <label for="pwd">访问密码</label>
       <input type="password" id="pwd" placeholder="至少 8 位">
       <p class="req" id="pwdState"></p>
@@ -145,6 +150,8 @@
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
+      // RustDesk 自定义安装路径（P1-18 配套）：空串=自动查找
+      $('rustdeskPath').value = c.rustdesk_path || '';
       // 密码只显示「是否已设置」，绝不解密回显明文（get_password 会解出明文）。
       // 留空输入框的语义明确写成「保持当前密码」，消除「留空 = 清空?」的歧义。
       const hasPwd = !!c.passwordEncrypted;
@@ -204,7 +211,7 @@
     }
 
     // 影响运行中进程的字段：改动后后端会自动重启，前端据此提示"正在生效"。
-    const runningKeys = ['role', 'peer_address', 'mapping_only', 'lan_control'];
+    const runningKeys = ['role', 'peer_address', 'mapping_only', 'lan_control', 'rustdesk_path'];
     let savedSnapshot = {};
 
     async function load() {
@@ -227,6 +234,7 @@
         config.autostart = $('autostart').checked;
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
+        config.rustdesk_path = $('rustdeskPath').value.trim();
         const pwd = $('pwd').value;
         if (pwd) {
           if (!invoke) { status.textContent = '预览模式：无法加密密码'; return; }
