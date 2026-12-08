@@ -283,8 +283,13 @@
   }
 
   /* ---------------- 键帽 ---------------- */
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
   function keycap(text) {
-    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + text + '</kbd>';
+    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + escapeHtml(text) + '</kbd>';
   }
   function keysHTML(arr) {
     var out = [];
@@ -408,7 +413,7 @@
     var txt = pendingMods.length
       ? '按住 ' + pendingMods.join(' + ') + ' + …'
       : '请按下组合键';
-    row.keys.innerHTML = '<span class="pending">' + txt + '</span>';
+    row.keys.innerHTML = '<span class="pending">' + escapeHtml(txt) + '</span>';
   }
 
   function startCapture(id) {

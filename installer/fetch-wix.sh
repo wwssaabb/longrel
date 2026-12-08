@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/build-deps/wix/tools"
-PROXY="${WIX_PROXY:-http://127.0.0.1:59508}"   # 代理按需改；直连环境设 WIX_PROXY=""
+PROXY="${WIX_PROXY:-}"   # 默认直连；需要代理时显式设置 WIX_PROXY=http://host:port
 BASE="https://api.nuget.org/v3-flatcontainer"
 
 mkdir -p "$DEST"

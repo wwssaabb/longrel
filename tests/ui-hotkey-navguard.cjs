@@ -8,7 +8,20 @@ const { spawn } = require('child_process');
 const path = require('path');
 const http = require('http');
 
-const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const fs = require('fs');
+const CHROME_CANDIDATES = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+const CHROME = CHROME_CANDIDATES.find((p) => p && fs.existsSync(p));
+if (!CHROME) {
+  console.error('未找到 Chrome/Edge，可设置环境变量 CHROME_PATH 指向浏览器可执行文件。');
+  process.exit(2);
+}
+const CHROME_BIN = process.env.CHROME_PATH || CHROME;
 const PORT = 9333;
 const PAGE = 'file:///' + path.resolve(__dirname, '..', 'ui', 'hotkey-settings.html').replace(/\\/g, '/');
 
@@ -57,7 +70,7 @@ function check(name, pass, detail) {
 }
 
 async function main() {
-  chrome = spawn(CHROME, [
+  chrome = spawn(CHROME_BIN, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + PORT,
     '--user-data-dir=' + path.join(require('os').tmpdir(), 'navguard-cdp-' + Date.now()),

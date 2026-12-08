@@ -98,12 +98,12 @@
       $('listTitle').textContent = name + '上的窗口';
       $('count').textContent = v.windows.length + ' 个' + (v.mounted ? ' · 已挂载 1 个' : '');
       $('peer').innerHTML = v.peers.map(p =>
-        '<option value="' + p.seat + '"' + (p.seat === v.selected_seat ? ' selected' : '') + '>' +
-        p.seat + ' ／ ' + p.name + ' ／ ' + p.address + ' ／ ' + (p.connected ? '已连接' : '对端离线') +
+        '<option value="' + escapeHtml(p.seat) + '"' + (p.seat === v.selected_seat ? ' selected' : '') + '>' +
+        escapeHtml(p.seat) + ' ／ ' + escapeHtml(p.name) + ' ／ ' + escapeHtml(p.address) + ' ／ ' + (p.connected ? '已连接' : '对端离线') +
         '</option>').join('');
       $('offline').hidden = !peer || peer.connected;
       if (peer && !peer.connected) {
-        $('offline').innerHTML = '<strong>联系不上「' + name + '」</strong><br>' + peer.address +
+        $('offline').innerHTML = '<strong>联系不上「' + escapeHtml(name) + '」</strong><br>' + escapeHtml(peer.address) +
           ' · 另一台可能关机、休眠了，或者网络断了。<br>重新连上后，这个列表会自动刷新。';
       }
       $('notice').hidden = !v.notice_key || v.list_state !== 'unavailable';
@@ -111,7 +111,7 @@
 
       if (!v.windows.length) {
         $('list').innerHTML = '<div class="empty"><h3>这台电脑上没有可映射的窗口</h3>' +
-          '<p>先在「' + name + '」上打开要用的应用，再回来刷新。</p>' +
+          '<p>先在「' + escapeHtml(name) + '」上打开要用的应用，再回来刷新。</p>' +
           '<p>系统窗口和后台运行的程序不会显示在这里。</p>' +
           '<button class="btn btn--ghost" id="emptyRefresh">刷新列表</button></div>';
         $('emptyRefresh').addEventListener('click', refresh);
@@ -170,7 +170,12 @@
         accentNow = next;
         if (next) document.documentElement.style.setProperty('--color-mapped-accent', next);
         else document.documentElement.style.removeProperty('--color-mapped-accent');
-        $('accentTag').innerHTML = '<span class="swatch"></span>' + (next ? '映射强调色 ' + next : '映射强调色跟随主题');
+        const tag = $('accentTag');
+        tag.textContent = '';
+        const swatch = document.createElement('span');
+        swatch.className = 'swatch';
+        tag.appendChild(swatch);
+        tag.appendChild(document.createTextNode(next ? '映射强调色 ' + next : '映射强调色跟随主题'));
       } catch (e) { /* 颜色是外观项，失败不影响映射功能 */ }
     }
 

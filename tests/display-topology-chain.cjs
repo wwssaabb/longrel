@@ -1,7 +1,7 @@
 /**
  * 静态链路断言：拓扑变化（插拔屏）自动重协商，无需重启。
  * 运行：node tests/display-topology-chain.cjs
- * 零依赖：只读 vendor/rustdesk 源码，逐环核实"被控端检测 → 推送 → 控制端应用 → patch 实时读取"闭环。
+ * 零依赖：只读 vendor/rustdesk-old 源码，逐环核实"被控端检测 → 推送 → 控制端应用 → patch 实时读取"闭环。
  *
  * 背景：验收项曾误判为"缺 WM_DISPLAYCHANGE 监听"。实测底座 display_service
  * 用 300ms 轮询实现同等能力，C14 patch 每次读实时 getCurDisplays()，
@@ -14,7 +14,14 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const read = (rel) => {
+  const full = path.join(ROOT, rel);
+  try {
+    return fs.readFileSync(full, 'utf8');
+  } catch (e) {
+    throw new Error('读取源文件失败：' + rel + '（' + e.code + '）。请确认 vendor/rustdesk-old 已同步。');
+  }
+};
 
 let passed = 0;
 let failed = 0;
@@ -43,9 +50,9 @@ console.log('=== 拓扑变化自动重协商 · 源码链路验证 ===');
 
 section('1. 被控端：display_service 注册并启动轮询');
 assertHas('server.rs 注册 display_service::new()',
-  'vendor/rustdesk/src/server.rs', 'server.add_service(Box::new(display_service::new()))');
+  'vendor/rustdesk-old/src/server.rs', 'server.add_service(Box::new(display_service::new()))');
 {
-  const ds = read('vendor/rustdesk/src/server/display_service.rs');
+  const ds = read('vendor/rustdesk-old/src/server/display_service.rs');
   check('new() 通过 GenericService::run 启动 run 循环',
     ds.includes('GenericService::run(&svc.clone(), run)'), 'display_service.rs');
   check('run 循环存在', ds.includes('fn run(sp: EmptyExtraFieldService)'), 'display_service.rs');
@@ -60,14 +67,14 @@ assertHas('server.rs 注册 display_service::new()',
 
 section('2. 被控端：变化后把 displays 推给控制端');
 {
-  const ds = read('vendor/rustdesk/src/server/display_service.rs');
+  const ds = read('vendor/rustdesk-old/src/server/display_service.rs');
   check('run 循环调用 sp.send 推送变化消息',
     ds.includes('sp.send(msg_out)'), 'display_service.rs');
   check('displays_to_msg 构造 PeerInfo',
     ds.includes('fn displays_to_msg(displays: Vec<DisplayInfo>)') && ds.includes('pi.displays = displays'), 'display_service.rs');
   check('get_displays_msg 取变更后的 displays',
     ds.includes('SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()'), 'display_service.rs');
-  const flutter = read('vendor/rustdesk/src/flutter.rs');
+  const flutter = read('vendor/rustdesk-old/src/flutter.rs');
   check('flutter.rs 的 set_displays 推 sync_peer_info',
     flutter.includes('fn set_displays(&self, displays: &Vec<DisplayInfo>)') &&
     flutter.includes('"sync_peer_info"'), 'flutter.rs');
@@ -75,10 +82,10 @@ section('2. 被控端：变化后把 displays 推给控制端');
 
 section('3. 控制端：接收 PeerInfo / sync_peer_info 并更新 displays');
 {
-  const io = read('vendor/rustdesk/src/client/io_loop.rs');
+  const io = read('vendor/rustdesk-old/src/client/io_loop.rs');
   check('io_loop 收 PeerInfo 消息', io.includes('message::Union::PeerInfo(pi)'), 'io_loop.rs');
   check('io_loop 调 set_displays', io.includes('self.handler.set_displays(&pi.displays)'), 'io_loop.rs');
-  const model = read('vendor/rustdesk/flutter/lib/models/model.dart');
+  const model = read('vendor/rustdesk-old/flutter/lib/models/model.dart');
   check('Flutter handleSyncPeerInfo 处理 displays',
     model.includes('handleSyncPeerInfo('), 'model.dart');
   check('Flutter 更新 _pi.displays',

@@ -1,7 +1,15 @@
 # 项目架构梳理
 
-> 基于 PLAN.md v2（2026-12-05 修订版）。项目当前处于**纯计划阶段**——仓库仅有 `PLAN.md` / `LICENSE` / `.gitignore` 与本次审视产出的 `docs/`，无任何实现代码。
-> 本文描述的是**计划中的目标架构**，以及实施时会遇到的难点与风险。
+> 状态更新（2026-12-08）：本文写于 2026-12-05 的纯计划阶段，图中架构是**目标架构**，不是当前实现。
+> 截至 2026-12-08，仓库已有约 22,998 行自研 Rust、5 个 workspace crate（mapping / handoff / bridge / appstream / launcher）、Tauri 启动器与 9 个 HTML 页面；阶段 A–F 大部分任务已落地，G 阶段产品化交付进行中。
+>
+> **当前实现的权威来源**（按优先级）：
+> - `PLAN.md` 第 948 行起的实现进度更新（逐阶段实际状态）
+> - `docs/F-APP-MAPPING-IMPLEMENTATION.md`（F 阶段窗口映射实现）
+> - `docs/F7-RENDER-IMPLEMENTATION.md`（渲染链实现）
+> - `docs/ARCHITECTURE.md` 以下的"目标架构"部分仅作设计意图参考
+>
+> 已知架构偏差（2026-12-08 审计）：`mapping` 的坐标映射函数生产调用为 0（整屏靠 RustDesk），`window_highlight` 无构造点，强调色后端写死 `border: None`；这些模块是尚未接线的半成品，不是已交付能力。详见 `docs/PROJECT-AUDIT-2026-12-08.md`。
 
 ---
 
