@@ -12,9 +12,13 @@
 
   <Package Name="Longrel" Manufacturer="Longrel"
            Version="$(var.Version)" Codepage="936" UpgradeCode="6816EA48-6102-41B6-8715-247B111ADAE5"
-           Scope="perMachine" Compressed="yes">
+           Scope="perMachine" Platform="x64" Compressed="yes">
 
     <MediaTemplate EmbedCab="yes" />
+
+    <!-- 覆盖安装时升级而非并存；拒绝降级避免老版本回退 -->
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 Longrel，拒绝降级安装。"
+                  Schedule="afterInstallValidate" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="Longrel" />
@@ -78,7 +82,7 @@
       <Shortcut Id="DesktopShortcutLink" Name="Longrel"
                 Target="[INSTALLFOLDER]kvm-launcher.exe"
                 WorkingDirectory="INSTALLFOLDER" Icon="LongrelIcon" />
-      <RegistryValue Root="HKCU" Key="Software\Longrel\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Longrel\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
     </Component>
     <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="C3F5E1A4-9F66-4DAC-B053-7E2D4F8A0C99">
       <Shortcut Id="StartMenuShortcutLink" Name="Longrel"
@@ -87,7 +91,7 @@
       <Shortcut Id="UninstallShortcutLink" Name="卸载 Longrel"
                 Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]"
                 WorkingDirectory="INSTALLFOLDER" />
-      <RegistryValue Root="HKCU" Key="Software\Longrel\Shortcuts" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Longrel\Shortcuts" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
     <Icon Id="LongrelIcon" SourceFile="$(var.IconPath)" />
@@ -103,7 +107,7 @@
     </Property>
     <CustomAction Id="InstallRustDesk"
                   Directory="INSTALLFOLDER"
-                  Execute="deferred" Impersonate="no" Return="ignore"
+                  Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="cmd.exe /c &quot;start /wait &quot;&quot;[INSTALLFOLDER]vendor\rustdesk-1.5.3-x86_64.exe&quot;&quot; /quiet /norestart&quot;" />
     <InstallExecuteSequence>
       <Custom Action="InstallRustDesk" After="InstallFiles" Condition="NOT Installed AND NOT RUSTDESK_PRESENT" />

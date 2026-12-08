@@ -7,31 +7,41 @@
 布局必须与 G3 orchestrator.rs 的 install_dir 一致：三个 exe 都在 INSTALLFOLDER 根目录。
 Tauri 前端已编译进 kvm-launcher.exe，无需单独安装 ui 文件。
 
-用法：python installer/generate_wxs.py [--out installer/LongrelFiles.wxs]
+用法：python installer/generate_wxs.py [--out installer/LongrelFiles.wxs] [--profile debug|release]
+默认 release：交付未优化的 debug 二进制会让 windows_subsystem 失效（双击弹控制台）。
 """
 import argparse
 import hashlib
 import os
+import sys
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NS = uuid.UUID("6f4a1c2e-9b7d-4e83-a5f0-2d8c6e1b4a90")  # 固定命名空间，保证 GUID 稳定
 
-# (源目录, MSI 目标子路径(用 / 分隔), 只包含的文件名列表；None = 全部文件)
+PROFILE = "release"  # 由 main() 的 --profile 覆盖
+
+# (源目录工厂, MSI 目标子路径(用 / 分隔), 只包含的文件名列表；None = 全部文件；recursive=False)
+def _cargo_dir(*parts):
+    return ROOT.joinpath(*parts) / PROFILE
+
 SOURCES = [
-    (ROOT / "target" / "debug", "", ["kvm-launcher.exe"]),
-    (ROOT / "bridge" / "target" / "debug", "", ["kvm-bridge.exe"]),
+    (lambda: ROOT / "target" / PROFILE, "", ["kvm-launcher.exe"], False),
+    (lambda: ROOT / "bridge" / "target" / PROFILE, "", ["kvm-bridge.exe"], False),
     # deskflow-core.exe + Qt6 DLL 放根目录（Windows DLL 从 exe 同目录搜索）
-    (ROOT / "vendor" / "deskflow" / "build" / "bin", "",
+    (lambda: ROOT / "vendor" / "deskflow" / "build" / "bin", "",
      ["deskflow-core.exe", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Network.dll",
-      "Qt6Svg.dll", "Qt6Widgets.dll", "dxcompiler.dll", "dxil.dll"]),
-    # Qt 平台插件：qwindows.dll 必需（deskflow-core 是 Qt GUI 程序）
-    (ROOT / "vendor" / "deskflow" / "build" / "bin" / "plugins" / "platforms", "platforms", None),
-    (ROOT / "vendor" / "deskflow" / "build" / "bin" / "plugins" / "styles", "styles", None),
-    (ROOT / "build-deps" / "vm", "vendor", ["rustdesk-1.5.3-x86_64.exe"]),
-    (ROOT / "installer" / "third-party-notices", "licenses", None),
+      "Qt6Svg.dll", "Qt6Widgets.dll", "dxcompiler.dll", "dxil.dll"], False),
+    # Qt 插件递归收集：tls / imageformats / iconengines / platforms / styles 等都要带
+    (lambda: ROOT / "vendor" / "deskflow" / "build" / "bin" / "plugins", "plugins", None, True),
+    (lambda: ROOT / "build-deps" / "vm", "vendor", ["rustdesk-1.5.3-x86_64.exe"], False),
+    (lambda: ROOT / "installer" / "third-party-notices", "licenses", None, False),
 ]
+
+# VC++ 运行库：deskflow-core.exe 依赖，干净 Win10 上缺失会直接启动失败。
+# 如果 build-deps/vcredist 下有 DLL 则一并打进根目录；没有也允许（可由 VC_redist 引导）。
+VC_REDIST = ROOT / "build-deps" / "vcredist"
 
 
 def stable_guid(rel: str) -> str:
@@ -51,19 +61,27 @@ def dir_id(path: str) -> str:
 
 
 def collect():
+    """收集打包文件。明确列出的文件缺失一律 SystemExit（fail-closed），
+    不再 WARN 跳过——曾实测缺 rustdesk.exe 时生成 0 个 exe 的 MSI 却一路绿灯。"""
     files = []
-    for src_dir, sub, only in SOURCES:
+    for src_dir_fn, sub, only, recursive in SOURCES:
+        src_dir = src_dir_fn()
         if not src_dir.exists():
-            print(f"WARN: 源目录不存在，跳过 {src_dir}")
-            continue
-        names = only if only is not None else sorted(p.name for p in src_dir.iterdir() if p.is_file())
-        for name in names:
-            src = src_dir / name
-            if not src.exists():
-                print(f"WARN: 文件不存在，跳过 {src}")
-                continue
-            rel = "/".join(filter(None, [sub, name]))
+            sys.exit(f"错误：源目录不存在 {src_dir}（profile={PROFILE}）。请先构建对应组件。")
+        if recursive:
+            candidates = sorted(p for p in src_dir.rglob("*") if p.is_file())
+            pairs = [(p, "/".join(filter(None, [sub, p.relative_to(src_dir).as_posix()]))) for p in candidates]
+        else:
+            names = only if only is not None else sorted(p.name for p in src_dir.iterdir() if p.is_file())
+            pairs = [(src_dir / n, "/".join(filter(None, [sub, n]))) for n in names]
+        for src, rel in pairs:
+            if not src.is_file():
+                sys.exit(f"错误：文件不存在 {src}（明确列出的产物不能跳过）。")
             files.append((src, rel, sub))
+    # VC++ 运行库（可选）：存在则打进根目录，供 deskflow-core 动态加载
+    if VC_REDIST.is_dir():
+        for p in sorted(VC_REDIST.glob("*.dll")):
+            files.append((p, p.name, ""))
     return files
 
 
@@ -72,9 +90,12 @@ def esc(s: str) -> str:
 
 
 def main():
+    global PROFILE
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "installer" / "LongrelFiles.wxs"))
+    ap.add_argument("--profile", choices=["debug", "release"], default="release")
     args = ap.parse_args()
+    PROFILE = args.profile
 
     files = collect()
     groups = {}

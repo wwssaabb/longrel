@@ -14,6 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROFILE="${BUILD_PROFILE:-release}"   # debug 构建用 BUILD_PROFILE=debug，默认 release
 WIX="$ROOT/build-deps/wix/tools/wix-root/tools/net6.0/any/wix.dll"
 EXT="$ROOT/build-deps/wix/tools"
 OUT="$ROOT/installer/out/Longrel.msi"
@@ -24,8 +25,22 @@ if [ ! -f "$WIX" ]; then
   exit 1
 fi
 
-echo "[2/4] 生成文件清单..."
-python "$ROOT/installer/generate_wxs.py"
+echo "[2/4] 生成文件清单（profile=$PROFILE）..."
+python "$ROOT/installer/generate_wxs.py" --profile "$PROFILE"
+
+# 版本单一源：从 Cargo.toml 提取，避免 MSI/CLI/launcher 四处版本漂移
+VERSION="$(python - "$ROOT" <<'PY'
+import sys, re
+from pathlib import Path
+toml = (Path(sys.argv[1]) / "Cargo.toml").read_text(encoding="utf-8")
+m = re.search(r'^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"', toml, re.M)
+if not m:
+    sys.exit("无法从 Cargo.toml 提取 workspace version")
+print(m.group(1))
+PY
+)"
+MSI_VERSION="${VERSION}.0"
+echo "  版本：$VERSION (MSI: $MSI_VERSION)"
 
 echo "[3/4] 校验源文件..."
 python - "$ROOT" <<'PY'
@@ -49,7 +64,8 @@ echo "[4/4] 编译 MSI..."
 rm -f "$OUT"
 dotnet "$WIX" build \
   "$ROOT/installer/Longrel.wxs" "$ROOT/installer/LongrelFiles.wxs" \
-  -d Version=0.1.1.0 \
+  -arch x64 \
+  -d Version="$MSI_VERSION" \
   -d IconPath="$ROOT/launcher/src-tauri/icons/app.ico" \
   -d LicenseRtf="$ROOT/installer/license.rtf" \
   -ext "$EXT/firewall-ext/wixext6/WixToolset.Firewall.wixext.dll" \
