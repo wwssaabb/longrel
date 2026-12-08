@@ -21,14 +21,16 @@ struct FakeHandle {
 struct FakeSpawner {
     alive: Vec<(Component, Arc<AtomicBool>)>,
     spawned: Vec<Component>,
+    /// 模拟缺文件的组件（默认空 = 全部就位）。
+    missing: Vec<Component>,
 }
 
 impl ProcessSpawner for FakeSpawner {
     type Handle = FakeHandle;
 
-    /// 测试计划用的是不存在的占位路径，这里一律视为「文件就位」。
-    fn exists(&self, _spec: &ProcessSpec) -> bool {
-        true
+    /// 测试计划用的是不存在的占位路径，这里按 missing 列表判定。
+    fn exists(&self, spec: &ProcessSpec) -> bool {
+        !self.missing.contains(&spec.component)
     }
 
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String> {
@@ -254,4 +256,31 @@ fn watchdog_status_is_serializable() {
     assert!(text.contains("attempts"));
     assert!(text.contains("max_attempts"));
     assert!(text.contains("disabled"));
+}
+
+#[test]
+fn tick_recovers_deferred_component_when_file_arrives() {
+    let fake = FakeSpawner { missing: vec![Component::Rustdesk], ..Default::default() };
+    let mut sup = Supervisor::new(fake);
+    sup.start(&plan()).unwrap();
+    let mut wd = Watchdog::new(fast_config());
+
+    // 文件仍缺：tick 不补拉，也不计入崩溃重启次数。
+    assert_eq!(wd.tick_at(&mut sup, &plan(), Instant::now()), TickOutcome::Noop);
+    assert_eq!(wd.status().attempts, 0);
+
+    // 文件补齐：下个 tick 自动补拉，返回 Recovered 而非 Restarted。
+    sup.spawner_mut().missing.clear();
+    assert_eq!(
+        wd.tick_at(&mut sup, &plan(), Instant::now()),
+        TickOutcome::Recovered { components: vec![Component::Rustdesk] }
+    );
+    assert_eq!(sup.running_components().len(), 3);
+    assert_eq!(wd.status().attempts, 0, "补拉不是崩溃重启，不占退避次数");
+}
+
+#[test]
+fn tick_restart_outcome_is_serializable() {
+    let text = serde_json::to_string(&TickOutcome::Recovered { components: vec![Component::Bridge] }).unwrap();
+    assert!(text.contains("Recovered"));
 }

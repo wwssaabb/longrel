@@ -263,3 +263,47 @@ fn stop_clears_skipped_list() {
     sup.stop().unwrap();
     assert!(sup.status().skipped.is_empty(), "停止后不应残留上次的跳过信息");
 }
+
+// ---- 看门狗补盲：缺文件组件就位后补拉 ----
+
+#[test]
+fn deferred_component_is_recorded_after_skip() {
+    let fake = FakeSpawner { missing: vec![Component::Rustdesk], ..Default::default() };
+    let mut sup = Supervisor::new(fake);
+    sup.start(&controlled_plan()).unwrap();
+    assert_eq!(sup.deferred_components(), &[Component::Rustdesk]);
+}
+
+#[test]
+fn recover_deferred_pulls_up_component_once_file_arrives() {
+    let mut sup = Supervisor::new(FakeSpawner {
+        missing: vec![Component::Rustdesk],
+        ..Default::default()
+    });
+    sup.start(&controlled_plan()).unwrap();
+    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Deskflow]);
+
+    // 文件仍缺：补拉为空，且保持 Running（降级不是崩溃）。
+    assert_eq!(sup.deferred_components(), &[Component::Rustdesk]);
+    assert!(sup.recover_deferred(&controlled_plan()).is_empty());
+
+    // 模拟用户/组件更新把 rustdesk.exe 补装回来。
+    sup.spawner_mut().missing.clear();
+    let recovered = sup.recover_deferred(&controlled_plan());
+    assert_eq!(recovered, vec![Component::Rustdesk], "文件就位后必须补拉");
+    assert_eq!(
+        sup.running_components(),
+        vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]
+    );
+    assert!(sup.deferred_components().is_empty(), "补拉成功后不再 deferred");
+    assert!(sup.status().skipped.is_empty(), "补拉后清掉旧的跳过文案");
+    assert_eq!(sup.state(), &RunState::Running);
+}
+
+#[test]
+fn recover_deferred_noops_when_nothing_deferred() {
+    let mut sup = Supervisor::new(FakeSpawner::default());
+    sup.start(&controlled_plan()).unwrap();
+    assert!(sup.recover_deferred(&controlled_plan()).is_empty());
+    assert!(sup.deferred_components().is_empty());
+}

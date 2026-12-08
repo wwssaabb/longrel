@@ -20,6 +20,18 @@
     .btn:disabled { opacity: .5; cursor: default; }
     .status { font-size: 12px; color: var(--color-text-secondary); margin-top: 14px; min-height: 18px; }
     .ok { color: #16a34a; }
+    /* 功能可用性分级：一眼看清哪个功能能用、哪个不能。 */
+    .feature-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .feature-item { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.5; padding: 7px 10px; border-radius: 7px; background: var(--color-surface); border: 1px solid var(--color-border); }
+    .feature-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: #9ca3af; }
+    .feature-ready .feature-dot { background: #16a34a; }
+    .feature-degraded .feature-dot { background: #d97706; }
+    .feature-unavailable .feature-dot { background: #dc2626; }
+    .feature-name { font-weight: 600; min-width: 62px; }
+    .feature-reason { color: var(--color-text-secondary); }
+    .feature-ready .feature-name { color: #16a34a; }
+    .feature-degraded .feature-name { color: #b45309; }
+    .feature-unavailable .feature-name { color: #dc2626; }
     .kvm { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--color-border); }
     .kvm h2 { font-size: 14px; font-weight: 500; margin: 0 0 10px; }
     .plan { font-size: 12px; color: var(--color-text-secondary); line-height: 1.7; margin: 8px 0 12px; }
@@ -83,6 +95,7 @@
       </div>
       <div class="status" id="remoteNote">整屏远程由 RustDesk 连接界面操作；连接时请输入「对端IP:21118」，只输 IP 会走 21116 失败。</div>
       <div class="status" id="kvmStatus">正在启动 KVM…</div>
+      <div id="featureStatus" class="feature-list" aria-live="polite"></div>
       <div class="btnrow" id="startRetryRow" hidden>
         <button class="btn" id="start">重试启动</button>
       </div>
@@ -129,6 +142,8 @@
   </div>
   <script>
     const $ = id => document.getElementById(id);
+    const escapeHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const status = $('status');
     let config = null;
     const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
@@ -331,8 +346,35 @@
       } catch (e) { $('kvmStatus').textContent = '停止失败：' + e; }
     });
 
+    // 功能可用性分级：把"哪个服务没起来"翻译成用户能懂的话，绝不静默。
+    function renderHealth(h) {
+      const box = $('featureStatus');
+      if (!h || !h.features || !h.features.length) {
+        box.innerHTML = '';
+        return;
+      }
+      const cls = { ready: 'feature-ready', degraded: 'feature-degraded', unavailable: 'feature-unavailable' };
+      const label = { ready: '可用', degraded: '受限', unavailable: '不可用' };
+      let html = '';
+      h.features.forEach(function (f) {
+        const level = cls[f.level] || 'feature-unavailable';
+        const text = label[f.level] || f.level;
+        const reason = f.reason ? '<span class="feature-reason">' + escapeHtml(f.reason) + '</span>' : '';
+        html += '<div class="feature-item ' + level + '">' +
+          '<span class="feature-dot"></span>' +
+          '<span class="feature-name">' + escapeHtml(f.name) + ' · ' + text + '</span>' + reason +
+          '</div>';
+      });
+      if (h.preflight_warning) {
+        html += '<div class="feature-item feature-degraded"><span class="feature-dot"></span>' +
+          '<span class="feature-reason">' + escapeHtml(h.preflight_warning) + '</span></div>';
+      }
+      box.innerHTML = html;
+    }
+
     async function refreshWatchdog() {
       if (!invoke) { return; }
+      // 自动恢复状态
       try {
         const w = await invoke('kvm_watchdog_status');
         if (w.disabled) {
@@ -344,6 +386,9 @@
           $('watchdog').textContent = '自动恢复：待命（进程意外退出时会自动重启）';
         }
       } catch (e) { $('watchdog').textContent = '恢复状态读取失败：' + e; }
+      // 功能可用性 + 端口自检
+      try { renderHealth(await invoke('kvm_health')); }
+      catch (e) { $('featureStatus').textContent = ''; }
     }
 
     // 整屏远程入口：启动 KVM 组件（RustDesk + Deskflow）。已在跑则幂等。

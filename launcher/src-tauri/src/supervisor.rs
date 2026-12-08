@@ -53,16 +53,30 @@ pub struct Supervisor<S: ProcessSpawner> {
     state: RunState,
     /// 上次启动因文件缺失被跳过的组件（含原因），供 UI 如实回显。
     skipped: Vec<String>,
+    /// 因缺文件被跳过的组件本体。看门狗每 tick 复查：文件一旦就位就补拉，
+    /// 补上"启动时缺失 → 用户补装后必须重启 launcher 才能用"的盲区。
+    deferred: Vec<Component>,
 }
 
 impl<S: ProcessSpawner> Supervisor<S> {
     pub fn new(spawner: S) -> Self {
-        Self { spawner, managed: Vec::new(), state: RunState::Idle, skipped: Vec::new() }
+        Self {
+            spawner,
+            managed: Vec::new(),
+            state: RunState::Idle,
+            skipped: Vec::new(),
+            deferred: Vec::new(),
+        }
     }
 
     /// 只读访问 spawner（测试断言用）。
     pub fn spawner(&self) -> &S {
         &self.spawner
+    }
+
+    /// 可变访问 spawner（测试注入"文件补装就位"等场景）。
+    pub fn spawner_mut(&mut self) -> &mut S {
+        &mut self.spawner
     }
 
     pub fn state(&self) -> &RunState {
@@ -71,6 +85,11 @@ impl<S: ProcessSpawner> Supervisor<S> {
 
     pub fn running_components(&self) -> Vec<Component> {
         self.managed.iter().map(|m| m.component).collect()
+    }
+
+    /// 被推迟（缺文件）但计划里需要的组件，供健康视图展示"正在等什么"。
+    pub fn deferred_components(&self) -> &[Component] {
+        &self.deferred
     }
 
     /// 序列化快照，供 Tauri 命令回显。
@@ -94,6 +113,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
         // 先清理可能的残留（幂等：重复 start 不叠加进程）
         self.cleanup_all()?;
         self.skipped.clear();
+        self.deferred.clear();
 
         for spec in &plan.processes {
             if !self.spawner.exists(spec) {
@@ -111,6 +131,9 @@ impl<S: ProcessSpawner> Supervisor<S> {
                     spec.component.exe_name(),
                     spec.program.display()
                 ));
+                // 记下组件本体：看门狗每 tick 复查，文件补上后自动拉起，
+                // 用户装完组件不必手动重启 launcher。
+                self.deferred.push(spec.component);
                 continue;
             }
             match self.spawner.spawn(spec) {
@@ -139,8 +162,48 @@ impl<S: ProcessSpawner> Supervisor<S> {
     pub fn stop(&mut self) -> Result<(), String> {
         self.cleanup_all()?;
         self.skipped.clear();
+        self.deferred.clear();
         self.state = RunState::Idle;
         Ok(())
+    }
+
+    /// 补拉"启动时缺文件被跳过、现在文件已就位"的组件。
+    ///
+    /// 看门狗每 tick 调用：补上"用户补装组件后必须重启 launcher 才能用"的盲区。
+    /// 返回本次真正补拉成功的组件列表（供日志/UI）；仍缺文件的保留在 deferred
+    /// 等下一 tick，不误报为崩溃。
+    pub fn recover_deferred(&mut self, plan: &LaunchPlan) -> Vec<Component> {
+        let mut recovered = Vec::new();
+        let mut still_pending = Vec::new();
+        let deferred = std::mem::take(&mut self.deferred);
+        for component in deferred {
+            let spec = plan.processes.iter().find(|p| p.component == component);
+            let ready = spec.map(|s| self.spawner.exists(s)).unwrap_or(false);
+            if !ready {
+                still_pending.push(component);
+                continue;
+            }
+            let spec = spec.expect("ready 已在上面确认 spec 存在");
+            match self.spawner.spawn(spec) {
+                Ok(handle) => {
+                    self.managed.push(Managed { component, handle });
+                    recovered.push(component);
+                }
+                Err(_) => {
+                    // spawn 失败（如端口占用）保留在 deferred，下一 tick 再试；
+                    // 不置 Failed——这是降级重试，不是用户主动停止。
+                    still_pending.push(component);
+                }
+            }
+        }
+        self.deferred = still_pending;
+        // 补拉成功后，清掉对应的"已跳过"文案，避免 UI 一直显示旧降级信息。
+        self.skipped.retain(|s| {
+            !recovered
+                .iter()
+                .any(|c| s.contains(c.exe_name()))
+        });
+        recovered
     }
 
     /// 检测崩溃：返回已死亡进程的组件列表，并置 Failed 状态。

@@ -28,6 +28,9 @@ use kvm_launcher::orchestrator::{
     build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
     LaunchPlan,
 };
+use kvm_launcher::runtime_health::{
+    check_ports, feature_status, missing_components, preflight, RuntimeHealthView, TcpPortProbe,
+};
 use kvm_launcher::rustdesk_config;
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
 use kvm_launcher::manifest_fetch::{
@@ -53,6 +56,10 @@ struct Runtime {
     logger: FileLogger,
     /// G8：协同更新期间为 true，watchdog 跳过 tick，避免把刚停掉的进程又拉起来。
     updating: bool,
+    /// 启动前预检发现的端口冲突警告（空串 = 干净）。只在启动时算一次。
+    preflight_warning: String,
+    /// 最近一次启动后健康自检的摘要（watchdog 线程更新，供 UI 读取）。
+    health_summary: String,
 }
 
 /// Tauri 托管状态。Arc 克隆给后台定时器线程，命令侧仍用 `tauri::State<LauncherState>`。
@@ -76,6 +83,8 @@ impl Default for LauncherState {
                 plan: None,
                 logger: FileLogger::new(config_dir().join("logs")),
                 updating: false,
+                preflight_warning: String::new(),
+                health_summary: String::new(),
             })),
             config: Arc::new(Mutex::new(config.clone())),
             panel: Arc::new(Mutex::new(AppPanel::new(local_device_id(&config)))),
@@ -110,11 +119,16 @@ fn spawn_watchdog_thread(state: LauncherState) {
                     continue;
                 }
                 // 显式解构，避免方法调用时对 rt 整体的重复可变借用
-                let Runtime { supervisor, watchdog, logger, .. } = &mut *rt;
+                let Runtime { supervisor, watchdog, logger, health_summary, .. } = &mut *rt;
                 let outcome = watchdog.tick(supervisor, &plan);
                 if outcome != kvm_launcher::watchdog::TickOutcome::Noop {
                     let _ = logger.log(Level::Info, "watchdog", &format!("{:?}", outcome));
                 }
+                // 启动后自检：真验证端口在监听，结果供 UI 读取。
+                // 探测用短超时（TcpPortProbe 250ms×端口数），在 2s tick 内可接受。
+                let probe = TcpPortProbe::default();
+                let report = check_ports(&plan, &probe);
+                *health_summary = report.summary_text();
             }
         })
         .expect("看门狗线程启动失败");
@@ -182,11 +196,22 @@ fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStat
     };
     let mut plan = kvm_plan_from(&effective);
     plan.warnings.extend(warnings);
+
+    // 启动前预检：端口此时应空闲；被占说明是外来进程，supervisor 清不掉，
+    // 提前如实告警，避免用户面对"点了没反应"。
+    let probe = TcpPortProbe::default();
+    let preflight_report = preflight(&plan, &probe);
+    let preflight_warning = preflight_report.warning_text();
+
     let mut rt = match state.runtime.lock() {
         Ok(rt) => rt,
         Err(e) => return Err(e.to_string()),
     };
+    rt.preflight_warning = preflight_warning.clone();
     rt.watchdog.reset();
+    if !preflight_warning.is_empty() {
+        let _ = rt.logger.log(Level::Warn, "preflight", &preflight_warning);
+    }
     if let Err(e) = rt.supervisor.start(&plan) {
         // supervisor.start 内部对缺组件等失败已置 Failed，这里再兜一次前置阶段失败。
         rt.supervisor.mark_failed(&e);
@@ -303,6 +328,64 @@ fn kvm_state(state: tauri::State<'_, LauncherState>) -> RuntimeStatus {
             running: vec![],
             skipped: vec![],
         },
+    }
+}
+
+/// 运行时健康快照：功能可用性分级 + 端口自检 + 预检警告。
+///
+/// 用户视角：哪个功能能用、哪个不能、为什么——不再让"点了没反应"发生。
+/// 探测在命令内实时做（短超时），只持锁读 plan/状态，探测不阻塞其他命令。
+#[tauri::command]
+fn kvm_health(state: tauri::State<'_, LauncherState>) -> RuntimeHealthView {
+    let (plan, running, skipped, missing, preflight_warning) = match state.runtime.lock() {
+        Ok(rt) => {
+            let plan = rt.plan.clone();
+            let status = rt.supervisor.status();
+            let running = status.running;
+            let skipped = status.skipped;
+            let missing = plan
+                .as_ref()
+                .map(|p| missing_components(p, &running))
+                .unwrap_or_default();
+            (plan, running, skipped, missing, rt.preflight_warning.clone())
+        }
+        Err(_) => (None, vec![], vec![], vec![], "状态锁不可用".into()),
+    };
+
+    let plan = match plan {
+        Some(p) => p,
+        None => {
+            return RuntimeHealthView {
+                features: vec![],
+                ports: vec![],
+                preflight_warning,
+                missing: vec![],
+                summary: "KVM 尚未启动。".into(),
+            }
+        }
+    };
+
+    let probe = TcpPortProbe::default();
+    let report = check_ports(&plan, &probe);
+    let features = feature_status(&plan, &running, Some(&report), &skipped);
+    let ready = features.iter().filter(|f| f.level == kvm_launcher::runtime_health::FeatureLevel::Ready).count();
+    let degraded: Vec<&str> = features
+        .iter()
+        .filter(|f| f.level != kvm_launcher::runtime_health::FeatureLevel::Ready)
+        .map(|f| f.name.as_str())
+        .collect();
+    let summary = if degraded.is_empty() {
+        format!("{} 项功能全部可用。", ready)
+    } else {
+        format!("{} 项功能可用；不可用：{}。", ready, degraded.join("、"))
+    };
+
+    RuntimeHealthView {
+        features,
+        ports: report.ports,
+        preflight_warning,
+        missing,
+        summary,
     }
 }
 
@@ -1708,6 +1791,7 @@ fn main() {
             kvm_autostart,
             kvm_stop,
             kvm_state,
+            kvm_health,
             kvm_watchdog_status,
             kvm_diagnostic_report,
             kvm_diagnostic_export,

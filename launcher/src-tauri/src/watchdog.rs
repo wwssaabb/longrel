@@ -59,6 +59,9 @@ pub enum TickOutcome {
     GaveUp { component: Component },
     /// 重启命令本身失败。
     Failed { reason: String },
+    /// 补拉了启动时因缺文件被跳过的组件（文件已就位）。
+    /// 不计入崩溃重启次数——这是恢复，不是反复崩溃。
+    Recovered { components: Vec<Component> },
 }
 
 /// 回显给 UI 的看门狗状态。
@@ -131,7 +134,15 @@ impl Watchdog {
             return TickOutcome::Noop;
         }
 
+        // 先补拉缺文件的组件：文件就位后无需用户重启 launcher。
+        // 补拉不计入 attempts（那是崩溃退避计数），但若本 tick 有补拉，
+        // 顺带处理可能的崩溃，避免同一 tick 漏掉。
+        let recovered = sup.recover_deferred(plan);
+
         let crashed = sup.check_health();
+        if !recovered.is_empty() && crashed.is_empty() {
+            return TickOutcome::Recovered { components: recovered };
+        }
         if crashed.is_empty() {
             // 稳定运行够久，说明上次的崩溃是偶发，清零连续计数。
             if let Some(last) = self.last_restart {
