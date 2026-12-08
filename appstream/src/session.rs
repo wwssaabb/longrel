@@ -67,7 +67,14 @@ impl ProtocolSession {
     pub fn handle(&mut self, msg: &AppMessage) -> ProtocolEffect {
         let seq = msg.seq();
         if seq <= self.last_seq {
-            return ProtocolEffect::Reject("duplicate_or_stale_seq".into());
+            // 重连场景：新客户端会话总是从 seq=1 开始，而水位在桥接进程内跨连接
+            // 共享（D9 hook 每条消息新建连接）。若不重置，第二次连接起
+            // 所有消息都会被判 duplicate_or_stale_seq → 永远拿不到窗口列表。
+            if seq == 1 {
+                self.last_seq = 0;
+            } else {
+                return ProtocolEffect::Reject("duplicate_or_stale_seq".into());
+            }
         }
         let effect = match msg {
             AppMessage::AppList { .. } => ProtocolEffect::RequestWindowList,
