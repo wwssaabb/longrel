@@ -11,9 +11,10 @@
 //! - 回环 1000 帧验收：无乱序、无丢帧、payload 逐字节一致。
 
 use std::io::{self, Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::frame_hub::{FrameHub, SubscriberPoll};
 use crate::transport::{encode_header, FrameHeader, FrameStream, MAX_FRAME_BYTES};
@@ -93,6 +94,9 @@ pub fn serve_render_channel<A>(listener: TcpListener, mut admit: A, hub: FrameHu
 where
     A: FnMut(std::net::IpAddr) -> bool,
 {
+    // 拒绝日志节流：健康自检/异常客户端可能高频connect，不能把控制台刷爆。
+    let mut rejected: u64 = 0;
+    let mut last_reject_log = Instant::now();
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(s) => s,
@@ -109,29 +113,55 @@ where
             }
         };
         if !admit(peer.ip()) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            let _ = stream.shutdown(Shutdown::Both);
             eprintln!("render_channel: 拒绝对端 {}（不在准入范围）", peer);
             continue;
         }
         let subscriber = match hub.subscribe() {
             Some(s) => s,
             None => {
-                eprintln!(
-                    "render_channel: 拒绝对端 {}（渲染端已达上限 {}）",
-                    peer,
-                    crate::frame_hub::MAX_SUBSCRIBERS
-                );
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+                rejected += 1;
+                if rejected == 1 || last_reject_log.elapsed() >= Duration::from_secs(2) {
+                    eprintln!(
+                        "render_channel: 拒绝对端 {}（渲染端已达上限 {}，累计拒绝 {} 次）",
+                        peer,
+                        crate::frame_hub::MAX_SUBSCRIBERS,
+                        rejected
+                    );
+                    last_reject_log = Instant::now();
+                }
+                let _ = stream.shutdown(Shutdown::Both);
                 continue;
             }
         };
         let hub_for_log = hub.clone();
         thread::spawn(move || {
             let _ = stream.set_nodelay(true);
+            // 独立读线程检测对端 EOF：渲染端只接收不发送，健康探测连上后立刻关闭。
+            // 旧实现只有推帧写失败才退订；没有挂载窗口时一帧都不推，探测连接会
+            // 永久占住 MAX_SUBSCRIBERS 个槽位，真实渲染端反而连不上。
+            let (disconnect_tx, disconnect_rx) = mpsc::channel::<()>();
+            if let Ok(mut reader) = stream.try_clone() {
+                thread::spawn(move || {
+                    let mut sink = [0u8; 1];
+                    loop {
+                        match reader.read(&mut sink) {
+                            Ok(0) | Err(_) => {
+                                let _ = disconnect_tx.send(());
+                                break;
+                            }
+                            Ok(_) => {} // 渲染端异常发数据：忽略，继续等 EOF
+                        }
+                    }
+                });
+            }
             let mut writer = stream;
             let mut written: u64 = 0;
             loop {
-                match subscriber.poll(Duration::from_millis(500)) {
+                if disconnect_rx.try_recv().is_ok() {
+                    break;
+                }
+                match subscriber.poll(Duration::from_millis(200)) {
                     SubscriberPoll::Frame(frame) => {
                         if send_frame(&mut writer, &frame.header, frame.payload.as_slice()).is_err() {
                             break;
@@ -145,6 +175,8 @@ where
                     break;
                 }
             }
+            // 读线程持有同一 socket 的 clone，必须 shutdown 才能从阻塞 read 中醒来。
+            let _ = writer.shutdown(Shutdown::Both);
             let stats = hub_for_log.stats();
             eprintln!(
                 "render_channel: 渲染端 {} 断开，本次写出 {} 帧（累计 delivered={} dropped_stale={}）",
@@ -470,6 +502,43 @@ mod tests {
                 FrameRead::Eof => panic!("两个渲染端都应收帧"),
             }
         }
+    }
+
+    #[test]
+    fn render_channel_releases_slot_when_client_disconnects_without_frames() {
+        let hub = FrameHub::new();
+        let (addr, _server) = spawn_render_server(hub.clone());
+        // 模拟健康自检：连上立刻关闭，全程不推帧（无挂载窗口的真实场景）。
+        for expected in 1..=crate::frame_hub::MAX_SUBSCRIBERS {
+            let client = TcpStream::connect(addr).unwrap();
+            for _ in 0..100 {
+                if hub.subscriber_count() == expected {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(hub.subscriber_count(), expected, "第 {} 个探测连接应登记", expected);
+            drop(client);
+        }
+        // 旧实现只在推帧写失败时退订：没有帧就永久占满 4 个槽位。
+        for _ in 0..100 {
+            if hub.subscriber_count() == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(hub.subscriber_count(), 0, "对端断开后必须退订，即使一帧都没推过");
+
+        // 名额释放后真实渲染端应能立刻订阅。
+        let client = TcpStream::connect(addr).unwrap();
+        for _ in 0..100 {
+            if hub.subscriber_count() == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hub.subscriber_count(), 1, "退订后新渲染端应能接入");
+        drop(client);
     }
 
     #[test]

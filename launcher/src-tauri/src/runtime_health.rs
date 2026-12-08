@@ -37,7 +37,7 @@ impl Default for TcpPortProbe {
 
 impl PortProbe for TcpPortProbe {
     fn is_listening(&self, port: u16) -> bool {
-        use std::net::{TcpStream, ToSocketAddrs};
+        use std::net::{Shutdown, TcpStream, ToSocketAddrs};
         let addr = ("127.0.0.1", port);
         let sockaddr = match addr.to_socket_addrs() {
             Ok(mut addrs) => match addrs.next() {
@@ -46,7 +46,14 @@ impl PortProbe for TcpPortProbe {
             },
             Err(_) => return false,
         };
-        TcpStream::connect_timeout(&sockaddr, self.timeout).is_ok()
+        match TcpStream::connect_timeout(&sockaddr, self.timeout) {
+            // 立刻关闭：探测不应在服务端留会话/订阅槽位（尤其 38119 渲染下行）。
+            Ok(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 
@@ -136,11 +143,18 @@ impl PreflightReport {
 
 /// 启动前预检：检查我们要用的端口是否已被占。
 ///
-/// 注意：supervisor 只会清理"自己上次启动的"进程，外部程序占端口不会被清掉；
-/// 这里提前发现并如实告警，避免用户面对"点了没反应"。
-pub fn preflight(plan: &LaunchPlan, probe: &dyn PortProbe) -> PreflightReport {
+/// `already_running` 是 supervisor 当前已管理的组件：它们的端口是"我们自己占的"，
+/// 紧接着的 `supervisor.start` 会先清理再重启，不能误报成"其它程序占用"
+/// （用户点「重试启动」时必然遇到）。
+/// 外部程序占端口 supervisor 清不掉，才在这里如实告警。
+pub fn preflight(
+    plan: &LaunchPlan,
+    probe: &dyn PortProbe,
+    already_running: &[Component],
+) -> PreflightReport {
     let conflicts = expected_ports(plan)
         .into_iter()
+        .filter(|expected| !already_running.contains(&expected.component))
         .filter(|expected| probe.is_listening(expected.port))
         .map(|expected| PortCheck {
             component: expected.component,
@@ -430,7 +444,7 @@ mod tests {
     #[test]
     fn preflight_reports_foreign_port_conflict() {
         let probe = FakeProbe { listening: vec![38117] };
-        let report = preflight(&controlled_plan(), &probe);
+        let report = preflight(&controlled_plan(), &probe, &[]);
         assert!(!report.is_clean());
         assert_eq!(report.conflicts.len(), 1);
         assert_eq!(report.conflicts[0].port, 38117);
@@ -438,8 +452,17 @@ mod tests {
     }
 
     #[test]
+    fn preflight_ignores_ports_of_own_running_components() {
+        // 「重试启动」时 bridge 三个端口仍被自己的旧进程占着——start 会先清理再拉起。
+        let probe = FakeProbe { listening: vec![38117, 38118, 38119] };
+        let report = preflight(&controlled_plan(), &probe, &[Component::Bridge]);
+        assert!(report.is_clean(), "自己的端口不得误报为外来占用");
+        assert_eq!(report.warning_text(), "");
+    }
+
+    #[test]
     fn preflight_is_clean_when_all_ports_free() {
-        let report = preflight(&controlled_plan(), &FakeProbe { listening: vec![] });
+        let report = preflight(&controlled_plan(), &FakeProbe { listening: vec![] }, &[]);
         assert!(report.is_clean());
         assert_eq!(report.warning_text(), "");
     }

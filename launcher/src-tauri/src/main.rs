@@ -197,16 +197,17 @@ fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStat
     let mut plan = kvm_plan_from(&effective);
     plan.warnings.extend(warnings);
 
-    // 启动前预检：端口此时应空闲；被占说明是外来进程，supervisor 清不掉，
-    // 提前如实告警，避免用户面对"点了没反应"。
-    let probe = TcpPortProbe::default();
-    let preflight_report = preflight(&plan, &probe);
-    let preflight_warning = preflight_report.warning_text();
-
     let mut rt = match state.runtime.lock() {
         Ok(rt) => rt,
         Err(e) => return Err(e.to_string()),
     };
+    // 启动前预检：supervisor 已管理的组件端口会在 start 里先清理再拉起，
+    // 不算"外来占用"；只有管不到的进程占端口才告警。
+    let probe = TcpPortProbe::default();
+    let own_running = rt.supervisor.running_components();
+    let preflight_report = preflight(&plan, &probe, &own_running);
+    let preflight_warning = preflight_report.warning_text();
+
     rt.preflight_warning = preflight_warning.clone();
     rt.watchdog.reset();
     if !preflight_warning.is_empty() {
