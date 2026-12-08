@@ -547,8 +547,13 @@
     }
   }
 
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
   function keycapHTML(text) {
-    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + text + '</kbd>';
+    return text === '+' ? '<span class="kbd-plus">+</span>' : '<kbd class="kbd">' + escapeHtml(text) + '</kbd>';
   }
   function renderSumKeys() {
     $('sumKeys').innerHTML = hotkey.map(function (k, i) {
@@ -574,8 +579,8 @@
     return m;
   }
   function showPending() {
-    $('sumKeys').innerHTML = '<span class="pending">' +
-      (pendingMods.length ? '按住 ' + pendingMods.join(' + ') + ' + …' : '请按下组合键') + '</span>';
+    $('sumKeys').innerHTML = '<span class="pending">' + escapeHtml(
+      pendingMods.length ? '按住 ' + pendingMods.join(' + ') + ' + …' : '请按下组合键') + '</span>';
   }
 
   function beginSumCapture() {

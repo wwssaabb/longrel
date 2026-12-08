@@ -885,7 +885,12 @@
     var d = devByN(state.mounted.dev);
     var a = d ? appById(d, state.mounted.id) : null;
     if (!d || !a) { mountBar.hidden = true; return; }
-    $('mountText').innerHTML = '「' + dupTitleOf(d, a) + '」挂在 <b>' + d.name + '</b> 上';
+    var mountText = $('mountText');
+    mountText.textContent = '「' + dupTitleOf(d, a) + '」挂在 ';
+    var nameEl = document.createElement('b');
+    nameEl.textContent = d.name;
+    mountText.appendChild(nameEl);
+    mountText.appendChild(document.createTextNode(' 上'));
     mountBar.hidden = false;
   }
 
