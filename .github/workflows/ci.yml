@@ -6,10 +6,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: 测试自研 crate
-        run: cargo test -p kvm-mapping -p kvm-handoff -p kvm-bridge
+        with:
+          components: rustfmt, clippy
+      - name: 格式检查
+        run: cargo fmt --all -- --check
+      - name: 测试全部自研 crate（含 appstream）
+        run: cargo test --workspace
+      - name: Clippy（含所有 target）
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: 启动器测试与构建（G1/G2）
         working-directory: launcher/src-tauri
         run: |
           cargo test -p kvm-launcher
           cargo build -p kvm-launcher
+      - name: 应用映射 feature 构建（app-windows）
+        run: cargo build -p kvm-bridge --features app-windows
