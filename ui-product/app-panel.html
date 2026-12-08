@@ -47,7 +47,7 @@
   </style>
 </head>
 <body>
-  <div class="bar">应用映射<span id="frameInfo">等待画面…</span><span id="accentTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
+  <div class="bar">应用映射<span id="frameInfo">等待画面…</span></div>
   <div class="main">
     <p class="sub">把另一台电脑上开着的窗口，放到这台电脑上用。</p>
     <div class="peerbar">
@@ -148,7 +148,6 @@
     // 对端暂时不可达时如实提示，不拿缓存冒充真实窗口；后台定时重试。
     async function load() {
       if (!invoke) { $('status').textContent = '预览模式：Tauri 接口未就绪'; return; }
-      await applyAccent();
       try {
         render(await invoke('app_panel_refresh'));
         $('status').textContent = '';
@@ -159,30 +158,9 @@
       }
     }
 
-    // 挂载强调色：后端已做 #rrggbb 校验，空串表示跟随主色。
-    // 取不到时保持 CSS 里的默认值，不把面板卡在启动阶段。
-    let accentNow = '';
-    async function applyAccent() {
-      try {
-        const hex = await invoke('app_panel_accent');
-        const next = hex || '';
-        if (next === accentNow) return; // 没变就不碰 DOM，轮询不产生重绘
-        accentNow = next;
-        if (next) document.documentElement.style.setProperty('--color-mapped-accent', next);
-        else document.documentElement.style.removeProperty('--color-mapped-accent');
-        const tag = $('accentTag');
-        tag.textContent = '';
-        const swatch = document.createElement('span');
-        swatch.className = 'swatch';
-        tag.appendChild(swatch);
-        tag.appendChild(document.createTextNode(next ? '映射强调色 ' + next : '映射强调色跟随主题'));
-      } catch (e) { /* 颜色是外观项，失败不影响映射功能 */ }
-    }
-
     async function refresh() {
       if (!invoke) { $('status').textContent = '预览模式：无法刷新'; return; }
       $('status').textContent = '正在读取…';
-      applyAccent(); // 设置页可能刚改过颜色，刷新时顺手跟上
       try { render(await invoke('app_panel_refresh')); $('status').textContent = ''; }
       catch (e) { $('status').textContent = '刷新失败：' + e; }
     }
@@ -276,12 +254,9 @@
       if (!invoke || busy || document.hidden) return;
       try { render(await invoke('app_panel_refresh')); } catch (_) { /* 对端暂时不可达 */ }
     }
-    window.addEventListener('focus', () => { applyAccent(); silentRefresh(); });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) { applyAccent(); silentRefresh(); }
     });
     // 设置页保存后这个面板不会重新加载：拿焦点/每 800ms 轮询强调色。
-    setInterval(applyAccent, 800);
 
     // 窗口列表自动刷新：对端新开/关窗口后这里会自己跟上，不用手点「刷新」。
     // 静默重试——失败不覆盖状态栏的用户提示；挂载/取消进行中跳过，避免和勾选态打架。

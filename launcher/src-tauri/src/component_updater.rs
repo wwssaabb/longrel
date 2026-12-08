@@ -526,11 +526,11 @@ pub fn migrate_config(current: &AppConfig, incoming: &AppConfig) -> AppConfig {
         no_unmount_confirm: current.no_unmount_confirm,
         mapping_only: current.mapping_only,
         lan_control: current.lan_control,
-        mapped_accent: current.mapped_accent.clone(),
         seats: current.seats.clone(),
         password: current.password.clone(),
         components: incoming.components.clone(),
         schema_version: incoming.schema_version,
+        rustdesk_path: current.rustdesk_path.clone(),
     }
 }
 

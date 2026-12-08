@@ -51,11 +51,6 @@ pub struct AppConfig {
     /// 控制端即使置 true 也不会监听。默认 false = 安全侧，旧配置缺字段不报错。
     #[serde(default)]
     pub lan_control: bool,
-    /// 已挂载应用的强调色（`#rrggbb`）。空串 = 跟随产品主色。
-    /// 独立于全局主色，只作用于应用映射面板的挂载行与画面边框，
-    /// 避免为了改这一处把整站按钮颜色一起换掉。
-    #[serde(default)]
-    pub mapped_accent: String,
     /// 座位表（被控端绑定），G2 接线 D13。
     pub seats: Vec<SeatEntry>,
     /// DPAPI 加密后的密码 blob（base64），**绝不明文**。
@@ -65,6 +60,12 @@ pub struct AppConfig {
     pub components: BTreeMap<String, String>,
     /// 配置格式版本，升级迁移用。
     pub schema_version: u32,
+    /// RustDesk 自定义安装路径（用户自选盘符/目录）。
+    /// 非空时优先于此路径查找 rustdesk.exe；空串时走默认搜索路径
+    /// （install_dir → Program Files → 用户目录）。
+    /// 解决"RustDesk 装在 D 盘等非默认位置，launcher 找不到/更新时不可写"的问题。
+    #[serde(default)]
+    pub rustdesk_path: String,
 }
 
 impl Default for AppConfig {
@@ -84,11 +85,11 @@ impl Default for AppConfig {
             no_unmount_confirm: true,
             mapping_only: false,
             lan_control: false,
-            mapped_accent: String::new(),
             seats: Vec::new(),
             password: None,
             components: BTreeMap::new(),
             schema_version: 1,
+            rustdesk_path: String::new(),
         }
     }
 }
@@ -97,25 +98,6 @@ impl Default for AppConfig {
 ///
 /// 为什么必须校验而不是直接透传：这个值最终会被写进 `style.setProperty`，
 /// 不校验就等于允许配置文件往页面里注入任意 CSS。
-pub fn normalize_accent(raw: &str) -> String {
-    let hex = raw.trim().trim_start_matches('#');
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        format!("#{}", hex.to_ascii_lowercase())
-    } else {
-        String::new()
-    }
-}
-
-/// 设置挂载强调色并返回实际生效值（空串 = 跟随主色）。
-///
-/// 单独做成函数而不是让 UI 拼整个 config：设置页改色是"即时生效"的操作，
-/// 走一次独立写盘路径才不会依赖用户点「保存设置」（真机上就是这个坑：
-/// 用户选了颜色没点保存，配置里一直是空串，颜色当然不变）。
-pub fn set_accent(config: &mut AppConfig, raw: &str) -> String {
-    let hex = normalize_accent(raw);
-    config.mapped_accent = hex.clone();
-    hex
-}
 
 /// 序列化配置为 JSON（pretty，便于人工编辑与排查）。
 pub fn config_to_json(config: &AppConfig) -> serde_json::Result<String> {

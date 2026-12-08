@@ -27,7 +27,7 @@ use kvm_launcher::manifest_fetch::{
 };
 use kvm_launcher::orchestrator::{
     build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
-    Component, LaunchPlan,
+    resolve_rustdesk_path_with_config, Component, LaunchPlan,
 };
 use kvm_launcher::runtime_health::{
     check_ports, feature_status, missing_components, preflight, RuntimeHealthView, TcpPortProbe,
@@ -524,7 +524,7 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
     // G9：MSI 把 RustDesk 静默装到系统位置，安装根目录没有 rustdesk.exe。
     // 先看环境变量与注册表卸载项指向的目录，再决定计划里的真实路径。
     let locations = collect_rustdesk_locations();
-    let rustdesk_path = resolve_rustdesk_path(&install_dir, &locations);
+    let rustdesk_path = resolve_rustdesk_path_with_config(config, &install_dir, &locations);
     // G7：dry-run 也展示两份运行时文件将在哪里生成；只有被控端会带 --settings。
     build_launch_plan_with_runtime_paths(
         config,
@@ -662,14 +662,21 @@ fn install_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-/// G8：组件名 → 真实 exe 路径。RustDesk 走 G9 系统路径解析。
+/// G8：组件名 → 真实 exe 路径。RustDesk 走 G9 系统路径解析 +
+/// 用户自定义安装路径（config.rustdesk_path）。
 fn component_exe_path(component: &str) -> Option<std::path::PathBuf> {
     let root = install_dir();
+    // P1-18 配套：用户自定义 RustDesk 路径优先（安装到任意盘符/目录）。
+    let config = load_config(&config_path());
     match component {
         COMPONENT_LAUNCHER => Some(root.join("kvm-launcher.exe")),
         COMPONENT_BRIDGE => Some(root.join("kvm-bridge.exe")),
         COMPONENT_DESKFLOW => Some(root.join("deskflow-core.exe")),
-        COMPONENT_RUSTDESK => Some(resolve_rustdesk_path(&root, &collect_rustdesk_locations())),
+        COMPONENT_RUSTDESK => Some(resolve_rustdesk_path_with_config(
+            &config,
+            &root,
+            &collect_rustdesk_locations(),
+        )),
         _ => None,
     }
 }
@@ -1364,16 +1371,6 @@ fn app_panel_mount(
     };
     let id = WindowId(window_id);
     send_and_confirm(&addr, attach_message(id, seq))?;
-    // 挂载后补发当前框色：bridge 重启会丢掉内存里的颜色，用户在挂载前改的色
-    // 也要在出画时生效。发失败不回滚挂载——框色是外观项，画面本身仍可用，
-    // 但错误必须打日志，不能静默。
-    let accent = kvm_launcher::config::normalize_accent(&config.mapped_accent);
-    if !accent.is_empty() {
-        let accent_seq = state.panel.lock().map_err(|e| e.to_string())?.next_seq();
-        if let Err(e) = kvm_launcher::app_transport::send_accent(&addr, &accent, accent_seq) {
-            eprintln!("app_panel_mount: 框色同步失败（画面仍可显示）：{}", e);
-        }
-    }
     let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
     if !panel.mount(id) {
         return Err("窗口不在当前清单里，挂载被拒绝".to_string());
@@ -1880,59 +1877,6 @@ fn app_input_send(
     Ok(())
 }
 
-/// 应用映射面板的挂载强调色。空串 = 跟随产品主色（前端据此不改变量）。
-///
-/// 单独走一个命令而不是塞进 `PanelView`：`PanelView` 是纯逻辑结构、有 `Eq` 约束
-/// 且被十几处测试按字面量构造，加字段会让这些测试全部改一遍，收益却只是多一个色值。
-#[tauri::command]
-fn app_panel_accent() -> String {
-    let config = load_config(&config_path());
-    kvm_launcher::config::normalize_accent(&config.mapped_accent)
-}
-
-/// 设置页「选色即生效」：单独写盘，不让颜色依赖整份配置的保存动作。
-///
-/// 真机上的原故障：颜色只是 `config` 里的一个字段，用户选完色直接去看画面，
-/// 没点「保存设置」——配置里从头到尾没有过颜色，页面自然保持默认主色。
-/// 现在选色立刻落盘，返回后端**实际生效**的值，界面照这个值回显。
-#[tauri::command]
-fn app_panel_set_accent(
-    hex: String,
-    state: tauri::State<'_, LauncherState>,
-) -> Result<kvm_launcher::AccentResult, String> {
-    let path = config_path();
-    let mut config = load_config(&path);
-    let effective = kvm_launcher::config::set_accent(&mut config, &hex);
-    save_config(&path, &config).map_err(|e| e.to_string())?;
-    if let Ok(mut cached) = state.config.lock() {
-        *cached = config.clone();
-    }
-
-    // 同步到采集端：框画在画面里（不是面板 UI），所以颜色必须到 bridge 才看得到。
-    // 本地配置已经生效，远端失败不能回滚本地——但要如实回报，让用户知道画面还没变。
-    let remote = if config.peer_address.trim().is_empty() {
-        "skipped_no_peer".to_string()
-    } else {
-        let addr = match kvm_launcher::app_transport::bridge_addr(&config.peer_address) {
-            Ok(a) => a,
-            Err(e) => format!("failed:{}", e),
-        };
-        if addr.starts_with("failed:") {
-            addr
-        } else {
-            let seq = match state.panel.lock() {
-                Ok(mut p) => p.next_seq(),
-                Err(e) => return Err(format!("面板状态锁损坏：{}", e)),
-            };
-            match kvm_launcher::app_transport::send_accent(&addr, &effective, seq) {
-                Ok(()) => "synced".to_string(),
-                Err(e) => format!("failed:{}", e),
-            }
-        }
-    };
-    Ok(kvm_launcher::AccentResult { effective, remote })
-}
-
 fn main() {
     use tauri::Manager;
 
@@ -2008,8 +1952,6 @@ fn main() {
             app_panel_refresh,
             app_panel_mount,
             app_panel_unmount,
-            app_panel_accent,
-            app_panel_set_accent,
             app_frame_open,
             app_frame_close,
             app_frame_status,

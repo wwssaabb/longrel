@@ -15,10 +15,11 @@
       --base-url https://github.com/wwssaabb/longrel/releases/download/v0.2.0 \
       --key C:/Users/<you>/.longrel-signing/longrel.key \
       --out installer/out/latest.json
-  # 2) 生成清单（默认 dry-run，只写文件不上传）：
-  python installer/publish_release.py --version 0.2.0 --tag v0.2.0
+  # 2) 生成清单 + 签名（默认 dry-run；签名需 minisign CLI 与私钥环境变量）：
+  MINISIGN_SECRET_KEY='untrusted...' python installer/publish_release.py --version 0.2.0 --tag v0.2.0
   # 3) 确认无误后上传（需要 GITHUB_TOKEN 环境变量）：
   GITHUB_TOKEN='ghp_...' python installer/publish_release.py --version 0.2.0 --tag v0.2.0 --upload
+  #    --upload 时缺 MINISIGN_SECRET_KEY 会直接拒绝（未签名上传 = 客户端全部拒绝更新）
 """
 import argparse
 import hashlib
@@ -193,6 +194,10 @@ def upload_assets(repo: str, release: dict, files: list[Path], token: str):
 def collect_assets(version: str, out: Path, manifest_path: Path) -> list[Path]:
     """收集实际存在的资产，兼容遗留命名（Longrel.msi/.sig）与版本化命名。"""
     assets = [manifest_path]
+    # P0-1 配套：组件清单签名（若已签）必须随清单一起上传，否则客户端验签失败。
+    sig_path = manifest_path.with_name(manifest_path.name + ".sig")
+    if sig_path.is_file() and sig_path not in assets:
+        assets.append(sig_path)
     candidates = [
         f"Longrel_{version}_x64.msi",
         f"Longrel_{version}_x64.msi.zip",
@@ -271,6 +276,28 @@ def main():
     manifest_path = out / "component-manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"  已写入 {manifest_path}（占位符检查通过）")
+
+    # P0-1 配套：签组件清单。私钥从 MINISIGN_SECRET_KEY 环境变量取，不入库。
+    # 未签名就上传 = 客户端全部 fail-closed 拒绝更新；本地调试可 --manifest-only 跳过。
+    sig_path = manifest_path.with_name(manifest_path.name + ".sig")
+    secret_key = os.environ.get("MINISIGN_SECRET_KEY")
+    if secret_key:
+        import subprocess
+        res = subprocess.run(
+            ["minisign", "-S", "-m", str(manifest_path),
+             "-s", secret_key, "-x", str(sig_path)],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0 or not sig_path.is_file():
+            raise SystemExit(f"错误：组件清单签名失败：{res.stderr.strip() or res.stdout.strip()}")
+        print(f"  已签名 {sig_path.name}（私钥来自 MINISIGN_SECRET_KEY 环境变量，不入库）")
+    else:
+        if args.upload:
+            raise SystemExit(
+                "错误：--upload 需要 MINISIGN_SECRET_KEY 环境变量签组件清单；"
+                "未签名上传会导致所有客户端拒绝更新（fail-closed）。"
+            )
+        print("警告：未设置 MINISIGN_SECRET_KEY，跳过签名（本地 dry-run 可接受）。")
 
     if args.manifest_only:
         print("仅生成清单，跳过资产收集与上传。")

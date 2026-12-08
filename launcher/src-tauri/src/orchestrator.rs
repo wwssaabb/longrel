@@ -184,6 +184,28 @@ pub fn resolve_rustdesk_path(install_dir: &Path, extra_dirs: &[PathBuf]) -> Path
     fallback
 }
 
+/// P1-18 配套：用户自定义的 RustDesk 安装路径优先。
+/// `config.rustdesk_path` 非空且该路径下存在 rustdesk.exe 时直接采用——
+/// 用户可把 RustDesk 装到任意盘符/目录（D 盘绿色版等），launcher 按配置找，
+/// 更新时可写性检测也针对该路径，不再受 Program Files 权限限制。
+/// 配置为空或路径不存在时回退到 `resolve_rustdesk_path` 的默认搜索链。
+pub fn resolve_rustdesk_path_with_config(
+    config: &AppConfig,
+    install_dir: &Path,
+    extra_dirs: &[PathBuf],
+) -> PathBuf {
+    let exe_name = Component::Rustdesk.exe_name();
+    let custom = PathBuf::from(&config.rustdesk_path);
+    if !config.rustdesk_path.trim().is_empty() {
+        let candidate = custom.join(exe_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+        // 配置了但找不到：回退默认链，并记 warning 由调用方提示。
+    }
+    resolve_rustdesk_path(install_dir, extra_dirs)
+}
+
 /// 从配置构建启动计划。安装目录决定三个 exe 的绝对路径。
 /// RustDesk 仍按根目录处理——生产环境请用 `build_launch_plan_with_rustdesk`
 /// 传入 `resolve_rustdesk_path` 的结果，以兼容 MSI 静默安装布局。

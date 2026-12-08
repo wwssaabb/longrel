@@ -15,7 +15,6 @@ use std::time::Duration;
 
 pub mod app_router;
 pub mod frame_session;
-pub mod highlight_pixels;
 pub mod injector;
 pub mod input_executor;
 pub mod local_capture_policy;
@@ -30,10 +29,6 @@ pub mod local_capture;
 #[cfg(not(all(windows, feature = "local-capture")))]
 #[path = "local_capture_off.rs"]
 pub mod local_capture;
-// 自绘高亮框：替代 WGC 系统黄框，颜色跟随用户设置。
-#[cfg(all(windows, feature = "local-capture"))]
-pub mod window_highlight;
-
 #[cfg(windows)]
 pub use injector::Win32Injector;
 pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
@@ -580,7 +575,6 @@ fn handle_client(
                     let mut refusal: Option<(WindowId, String)> = None;
                     // 改色失败与挂载失败分开：改色不需要回滚挂载，
                     // 借用 refusal 会在 detach(WindowId(0)) 时误伤状态。
-                    let mut accent_error: Option<String> = None;
                     // ForwardInput effect 只带 window_id，输入数据从原始消息解析。
                     // 内部 tagged 枚举 AppInput(...) 序列化后是 {"type":"app_input", ...nx/ny/buttons/keys...}。
                     let parsed_input: Option<kvm_appstream::AppInput> = if kind == "app_input" {
@@ -600,12 +594,6 @@ fn handle_client(
                                     if let Err(e) = capture.begin(*window) {
                                         refusal = Some((*window, e));
                                     }
-                                }
-                            }
-                            ProtocolEffect::Accent(hex) => {
-                                // 改色必须回错误：非法值静默丢掉会让用户以为设置生效了。
-                                if let Err(e) = capture.set_border(hex) {
-                                    accent_error = Some(e);
                                 }
                             }
                             ProtocolEffect::Detach(window) => {
@@ -651,8 +639,8 @@ fn handle_client(
                             }
                         }
                     }
-                    let responses = match (refusal, accent_error) {
-                        (Some((window, reason)), _) => {
+                    let responses = match refusal {
+                        Some((window, reason)) => {
                             // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
                             // 控制端却永远等不到画面。
                             let _ = frame.lock().unwrap().detach(window);
@@ -660,12 +648,7 @@ fn handle_client(
                             eprintln!("bridge: 挂载失败并回滚 window={:?}：{}", window, reason);
                             vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
                         }
-                        (None, Some(reason)) => {
-                            // 非法颜色：如实回错误，不改任何挂载/画面状态。
-                            eprintln!("bridge: 高亮框改色失败：{}", reason);
-                            vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
-                        }
-                        (None, None) => app_out.responses.clone(),
+                        None => app_out.responses.clone(),
                     };
                     // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
                     let write_ok = responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())

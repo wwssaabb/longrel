@@ -10,8 +10,7 @@
 
 use kvm_appstream::{FrameView, RenderConfig, WindowId};
 use kvm_launcher::app_transport::{
-    accent_message, attach_message, bridge_addr, detach_message, render_addr, request_windows,
-    send_and_confirm,
+    attach_message, bridge_addr, detach_message, render_addr, request_windows, send_and_confirm,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -62,14 +61,6 @@ fn main() {
     if let Err(e) = send_and_confirm(&bridge, attach_message(WindowId(target), base + 1)) {
         eprintln!("挂载失败：{e}");
         std::process::exit(2);
-    }
-    // 可选参数 3：#rrggbb，验证「改色 → 画面框变色」整条链路。
-    if let Some(hex) = std::env::args().nth(3) {
-        if let Err(e) = send_and_confirm(&bridge, accent_message(&hex, base + 10)) {
-            eprintln!("设置框色失败：{e}");
-            std::process::exit(2);
-        }
-        println!("已设置画面框色：{hex}");
     }
 
     let (host, port) = match render_addr("127.0.0.1") {
