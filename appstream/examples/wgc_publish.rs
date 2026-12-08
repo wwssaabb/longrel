@@ -52,7 +52,12 @@ fn main() {
         buffer_seconds: 2,
     };
 
-    let publisher = match wgc_publisher::start(hwnd, cfg, FrameEndpoint::loopback(), EncodeConfig::default()) {
+    let publisher = match wgc_publisher::start(
+        hwnd,
+        cfg,
+        FrameEndpoint::loopback(),
+        EncodeConfig::default(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("启动采集失败: {}", e);
@@ -72,7 +77,10 @@ fn main() {
     std::thread::sleep(Duration::from_secs(seconds));
 
     let (queue_full, capture_errors) = publisher.capture_drops();
-    println!("采集端丢弃: 队列满={} 采集错误={}", queue_full, capture_errors);
+    println!(
+        "采集端丢弃: 队列满={} 采集错误={}",
+        queue_full, capture_errors
+    );
     if let Some(err) = publisher.first_capture_error() {
         println!("首个采集错误: {}", err);
     }

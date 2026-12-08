@@ -7,8 +7,11 @@ use kvm_launcher::component_updater::{
 };
 use kvm_launcher::manifest_fetch::{
     manifest_url, save_manifest_atomic, should_replace, validate_manifest_bytes,
+    validate_manifest_signed,
 };
+use minisign::{sign, KeyPair, SignatureBox};
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::path::PathBuf;
 
 fn sample_manifest(release: &str, commit: &str) -> ComponentManifest {
@@ -56,7 +59,11 @@ fn rejects_placeholder_commit() {
     let m = sample_manifest("0.1.1", "PLACEHOLDER_FILL_ACTUAL_COMMIT");
     let text = kvm_launcher::component_updater::serialize_manifest(&m).unwrap();
     let err = validate_manifest_bytes(&text).unwrap_err();
-    assert!(err.contains("commit") || err.contains("校验失败"), "{}", err);
+    assert!(
+        err.contains("commit") || err.contains("校验失败"),
+        "{}",
+        err
+    );
 }
 
 #[test]
@@ -134,4 +141,59 @@ fn atomic_save_rejects_invalid_text() {
     assert!(save_manifest_atomic(&path, "not json").is_err());
     assert!(!path.exists(), "无效清单不得落盘");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn sign_text(kp: &KeyPair, text: &str) -> String {
+    let sig: SignatureBox = sign(
+        Some(&kp.pk),
+        &kp.sk,
+        Cursor::new(text.as_bytes()),
+        Some("longrel-component-manifest"),
+        None,
+    )
+    .unwrap();
+    sig.into_string()
+}
+
+#[test]
+fn signed_manifest_with_valid_signature_is_accepted() {
+    let kp = KeyPair::generate_unencrypted_keypair().unwrap();
+    let pubkey = kp.pk.to_base64();
+    let m = sample_manifest("0.1.1", "554230c8fd885af8b54f1ba54bbce61f4be2f5c0");
+    let text = kvm_launcher::component_updater::serialize_manifest(&m).unwrap();
+    let sig_text = sign_text(&kp, &text);
+
+    let parsed = validate_manifest_signed(&text, &sig_text, &pubkey).unwrap();
+    assert_eq!(parsed, m);
+}
+
+#[test]
+fn signed_manifest_rejects_tampered_sha256_with_invalid_signature() {
+    let kp = KeyPair::generate_unencrypted_keypair().unwrap();
+    let pubkey = kp.pk.to_base64();
+
+    // 攻击者篡改清单：把组件 sha256 换成恶意值
+    let mut evil = sample_manifest("0.1.1", "554230c8fd885af8b54f1ba54bbce61f4be2f5c0");
+    evil.components.get_mut("deskflow").unwrap().sha256 = Some("b".repeat(64));
+    let evil_text = kvm_launcher::component_updater::serialize_manifest(&evil).unwrap();
+
+    // 签名是针对原始合法清单的，对篡改后的字节无效 → 必须拒绝
+    let good = sample_manifest("0.1.1", "554230c8fd885af8b54f1ba54bbce61f4be2f5c0");
+    let good_text = kvm_launcher::component_updater::serialize_manifest(&good).unwrap();
+    let stale_sig = sign_text(&kp, &good_text);
+    assert!(validate_manifest_signed(&evil_text, &stale_sig, &pubkey).is_err());
+
+    // 完全无效的签名文本也必须拒绝
+    assert!(validate_manifest_signed(&evil_text, "not-a-valid-signature", &pubkey).is_err());
+}
+
+#[test]
+fn signed_manifest_rejects_wrong_public_key() {
+    let kp = KeyPair::generate_unencrypted_keypair().unwrap();
+    let other = KeyPair::generate_unencrypted_keypair().unwrap();
+    let m = sample_manifest("0.1.1", "554230c8fd885af8b54f1ba54bbce61f4be2f5c0");
+    let text = kvm_launcher::component_updater::serialize_manifest(&m).unwrap();
+    let sig_text = sign_text(&kp, &text);
+
+    assert!(validate_manifest_signed(&text, &sig_text, &other.pk.to_base64()).is_err());
 }

@@ -9,9 +9,9 @@
 //!   不产生任何状态变化；
 //! - seq 去重沿用 arbiter 的 `last_seq`。
 
-use crate::SessionMode;
 use crate::arbiter::SessionArbiter;
 use crate::protocol::AppMessage;
+use crate::SessionMode;
 use kvm_mapping::WindowId;
 
 /// 协议消息触发的副作用（纯数据）。
@@ -59,7 +59,10 @@ impl Default for ProtocolSession {
 
 impl ProtocolSession {
     pub fn new() -> Self {
-        Self { arbiter: SessionArbiter::new(), last_seq: 0 }
+        Self {
+            arbiter: SessionArbiter::new(),
+            last_seq: 0,
+        }
     }
 
     /// 处理一条协议消息。返回 effect；内部只在合法迁移时改 arbiter。
@@ -75,9 +78,10 @@ impl ProtocolSession {
             | AppMessage::AppFrameMeta(_)
             | AppMessage::AppLaunched { .. }
             | AppMessage::AppLaunchFailed { .. } => ProtocolEffect::Accepted,
-            AppMessage::AppLaunch { exe, args, .. } => {
-                ProtocolEffect::Launch { exe: exe.clone(), args: args.clone() }
-            }
+            AppMessage::AppLaunch { exe, args, .. } => ProtocolEffect::Launch {
+                exe: exe.clone(),
+                args: args.clone(),
+            },
             AppMessage::AppPublished { exes, .. } => ProtocolEffect::Publish(exes.clone()),
             // 改色不受挂载状态限制：设置页可能在挂载前改色，也要生效。
             AppMessage::AppAccent { hex, .. } => ProtocolEffect::Accent(hex.clone()),
@@ -103,7 +107,9 @@ impl ProtocolSession {
                 }
                 ProtocolEffect::Detach(*window_id)
             }
-            AppMessage::AppFocus { window_id, focused, .. } => {
+            AppMessage::AppFocus {
+                window_id, focused, ..
+            } => {
                 if self.arbiter.mounted != Some(*window_id) {
                     return ProtocolEffect::Reject("window_not_mounted".into());
                 }
@@ -138,7 +144,11 @@ impl ProtocolSession {
         }
         if self.arbiter.kvm_switch(seq, seat) {
             self.last_seq = seq;
-            if seat == 0 { ProtocolEffect::Accepted } else { ProtocolEffect::SwitchFull(seat) }
+            if seat == 0 {
+                ProtocolEffect::Accepted
+            } else {
+                ProtocolEffect::SwitchFull(seat)
+            }
         } else {
             ProtocolEffect::Reject("duplicate_or_stale_seq".into())
         }
@@ -156,26 +166,52 @@ mod tests {
     use kvm_mapping::{AppInput, FrameMeta, Rect, WindowInfo};
 
     fn attach(id: u64, seq: u64) -> AppMessage {
-        AppMessage::AppAttach { window_id: WindowId(id), seq }
+        AppMessage::AppAttach {
+            window_id: WindowId(id),
+            seq,
+        }
     }
     fn focus(id: u64, focused: bool, seq: u64) -> AppMessage {
-        AppMessage::AppFocus { window_id: WindowId(id), focused, seq }
+        AppMessage::AppFocus {
+            window_id: WindowId(id),
+            focused,
+            seq,
+        }
     }
     fn input(id: u64, seq: u64) -> AppMessage {
         AppMessage::AppInput(AppInput {
-            window_id: WindowId(id), nx: 0.5, ny: 0.5, buttons: 1, keys: vec![], seq,
+            window_id: WindowId(id),
+            nx: 0.5,
+            ny: 0.5,
+            buttons: 1,
+            keys: vec![],
+            seq,
         })
     }
 
     #[test]
     fn list_and_windows_are_always_accepted() {
         let mut s = ProtocolSession::new();
-        assert_eq!(s.handle(&AppMessage::AppList { seq: 1 }), ProtocolEffect::RequestWindowList);
+        assert_eq!(
+            s.handle(&AppMessage::AppList { seq: 1 }),
+            ProtocolEffect::RequestWindowList
+        );
         let windows = vec![WindowInfo {
-            id: WindowId(1), title: "t".into(), pid: 1,
-            rect: Rect { x: 0, y: 0, w: 10, h: 10 }, dpi: 96,
+            id: WindowId(1),
+            title: "t".into(),
+            pid: 1,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 10,
+            },
+            dpi: 96,
         }];
-        assert_eq!(s.handle(&AppMessage::AppWindows { windows, seq: 2 }), ProtocolEffect::Accepted);
+        assert_eq!(
+            s.handle(&AppMessage::AppWindows { windows, seq: 2 }),
+            ProtocolEffect::Accepted
+        );
     }
 
     #[test]
@@ -183,13 +219,19 @@ mod tests {
         let mut s = ProtocolSession::new();
         // 改色不受挂载状态限制：用户可能在挂载前就选好颜色。
         assert_eq!(
-            s.handle(&AppMessage::AppAccent { hex: "#ff5500".into(), seq: 1 }),
+            s.handle(&AppMessage::AppAccent {
+                hex: "#ff5500".into(),
+                seq: 1
+            }),
             ProtocolEffect::Accent("#ff5500".into())
         );
         assert_eq!(s.snapshot().1, None, "改色不能改变挂载状态");
         // 旧 seq 必须被拒，否则拖动取色器连发时旧色会覆盖新色。
         assert_eq!(
-            s.handle(&AppMessage::AppAccent { hex: "#000000".into(), seq: 1 }),
+            s.handle(&AppMessage::AppAccent {
+                hex: "#000000".into(),
+                seq: 1
+            }),
             ProtocolEffect::Reject("duplicate_or_stale_seq".into())
         );
     }
@@ -197,9 +239,15 @@ mod tests {
     #[test]
     fn attach_sets_mounted_and_focus_enters_remote_app() {
         let mut s = ProtocolSession::new();
-        assert_eq!(s.handle(&attach(42, 1)), ProtocolEffect::Attach(WindowId(42)));
+        assert_eq!(
+            s.handle(&attach(42, 1)),
+            ProtocolEffect::Attach(WindowId(42))
+        );
         assert_eq!(s.snapshot().1, Some(WindowId(42)));
-        assert_eq!(s.handle(&focus(42, true, 2)), ProtocolEffect::FocusEnter(WindowId(42)));
+        assert_eq!(
+            s.handle(&focus(42, true, 2)),
+            ProtocolEffect::FocusEnter(WindowId(42))
+        );
         assert_eq!(s.snapshot().0, SessionMode::RemoteApp);
     }
 
@@ -208,7 +256,10 @@ mod tests {
         let mut s = ProtocolSession::new();
         s.handle(&attach(42, 1));
         let before = s.snapshot();
-        assert!(matches!(s.handle(&attach(99, 2)), ProtocolEffect::Reject(_)));
+        assert!(matches!(
+            s.handle(&attach(99, 2)),
+            ProtocolEffect::Reject(_)
+        ));
         assert_eq!(s.snapshot(), before, "拒绝必须零副作用");
     }
 
@@ -219,7 +270,10 @@ mod tests {
         // 未 focus 进入 → 非 RemoteApp → 拒绝
         assert!(matches!(s.handle(&input(42, 2)), ProtocolEffect::Reject(_)));
         s.handle(&focus(42, true, 3));
-        assert_eq!(s.handle(&input(42, 4)), ProtocolEffect::ForwardInput(WindowId(42)));
+        assert_eq!(
+            s.handle(&input(42, 4)),
+            ProtocolEffect::ForwardInput(WindowId(42))
+        );
         // 窗口不匹配 → 拒绝
         assert!(matches!(s.handle(&input(99, 5)), ProtocolEffect::Reject(_)));
     }
@@ -230,7 +284,10 @@ mod tests {
         s.handle(&attach(42, 1));
         s.handle(&focus(42, true, 2));
         assert_eq!(s.handle_kvm_switch(3, 1), ProtocolEffect::SwitchFull(1));
-        assert!(matches!(s.handle(&input(42, 4)), ProtocolEffect::Reject(_)), "KVM 整屏时硬丢弃 appstream 输入");
+        assert!(
+            matches!(s.handle(&input(42, 4)), ProtocolEffect::Reject(_)),
+            "KVM 整屏时硬丢弃 appstream 输入"
+        );
         assert_eq!(s.handle_kvm_switch(5, 0), ProtocolEffect::Accepted);
     }
 
@@ -247,10 +304,22 @@ mod tests {
     fn detach_only_for_mounted_window() {
         let mut s = ProtocolSession::new();
         s.handle(&attach(42, 1));
-        assert_eq!(s.handle(&AppMessage::AppDetach { window_id: WindowId(42), seq: 2 }), ProtocolEffect::Detach(WindowId(42)));
+        assert_eq!(
+            s.handle(&AppMessage::AppDetach {
+                window_id: WindowId(42),
+                seq: 2
+            }),
+            ProtocolEffect::Detach(WindowId(42))
+        );
         assert_eq!(s.snapshot().1, None);
         // 重复 detach → 拒绝
-        assert!(matches!(s.handle(&AppMessage::AppDetach { window_id: WindowId(42), seq: 3 }), ProtocolEffect::Reject(_)));
+        assert!(matches!(
+            s.handle(&AppMessage::AppDetach {
+                window_id: WindowId(42),
+                seq: 3
+            }),
+            ProtocolEffect::Reject(_)
+        ));
     }
 
     #[test]
@@ -258,12 +327,38 @@ mod tests {
         let mut s = ProtocolSession::new();
         s.handle(&attach(42, 1));
         let before = s.snapshot();
-        assert_eq!(s.handle(&AppMessage::AppAttached { window_id: WindowId(42), seq: 2 }), ProtocolEffect::Accepted);
-        assert_eq!(s.handle(&AppMessage::AppFrameMeta(FrameMeta {
-            window_id: WindowId(42), cw: 10, ch: 10, dpi: 96, seq: 3,
-        })), ProtocolEffect::Accepted);
-        assert_eq!(s.handle(&AppMessage::AppLaunched { window_id: WindowId(42), pid: 1, seq: 4 }), ProtocolEffect::Accepted);
-        assert_eq!(s.handle(&AppMessage::AppLaunchFailed { reason: "timeout".into(), seq: 5 }), ProtocolEffect::Accepted);
+        assert_eq!(
+            s.handle(&AppMessage::AppAttached {
+                window_id: WindowId(42),
+                seq: 2
+            }),
+            ProtocolEffect::Accepted
+        );
+        assert_eq!(
+            s.handle(&AppMessage::AppFrameMeta(FrameMeta {
+                window_id: WindowId(42),
+                cw: 10,
+                ch: 10,
+                dpi: 96,
+                seq: 3,
+            })),
+            ProtocolEffect::Accepted
+        );
+        assert_eq!(
+            s.handle(&AppMessage::AppLaunched {
+                window_id: WindowId(42),
+                pid: 1,
+                seq: 4
+            }),
+            ProtocolEffect::Accepted
+        );
+        assert_eq!(
+            s.handle(&AppMessage::AppLaunchFailed {
+                reason: "timeout".into(),
+                seq: 5
+            }),
+            ProtocolEffect::Accepted
+        );
         assert_eq!(s.snapshot(), before, "ack/通知类消息不得改会话状态");
     }
 
@@ -271,11 +366,21 @@ mod tests {
     fn launch_and_publish_effects_are_exposed() {
         let mut s = ProtocolSession::new();
         assert_eq!(
-            s.handle(&AppMessage::AppLaunch { exe: "notepad.exe".into(), args: "".into(), seq: 1 }),
-            ProtocolEffect::Launch { exe: "notepad.exe".into(), args: "".into() }
+            s.handle(&AppMessage::AppLaunch {
+                exe: "notepad.exe".into(),
+                args: "".into(),
+                seq: 1
+            }),
+            ProtocolEffect::Launch {
+                exe: "notepad.exe".into(),
+                args: "".into()
+            }
         );
         assert_eq!(
-            s.handle(&AppMessage::AppPublished { exes: vec!["a.exe".into()], seq: 2 }),
+            s.handle(&AppMessage::AppPublished {
+                exes: vec!["a.exe".into()],
+                seq: 2
+            }),
             ProtocolEffect::Publish(vec!["a.exe".into()])
         );
     }
@@ -285,14 +390,20 @@ mod tests {
         let mut s = ProtocolSession::new();
         s.handle(&attach(42, 10));
         let before = s.snapshot();
-        assert!(matches!(s.handle(&attach(42, 9)), ProtocolEffect::Reject(_)));
+        assert!(matches!(
+            s.handle(&attach(42, 9)),
+            ProtocolEffect::Reject(_)
+        ));
         assert_eq!(s.snapshot(), before);
     }
 
     #[test]
     fn focus_for_unmounted_window_is_rejected() {
         let mut s = ProtocolSession::new();
-        assert!(matches!(s.handle(&focus(99, true, 1)), ProtocolEffect::Reject(_)));
+        assert!(matches!(
+            s.handle(&focus(99, true, 1)),
+            ProtocolEffect::Reject(_)
+        ));
         assert_eq!(s.snapshot(), (SessionMode::Local, None));
     }
 
@@ -304,7 +415,10 @@ mod tests {
         s.handle(&attach(42, 1));
         s.handle_kvm_switch(2, 1); // → RemoteFull
         let before = s.snapshot();
-        assert!(matches!(s.handle(&focus(42, true, 3)), ProtocolEffect::Reject(_)));
+        assert!(matches!(
+            s.handle(&focus(42, true, 3)),
+            ProtocolEffect::Reject(_)
+        ));
         assert_eq!(s.snapshot(), before);
     }
 }

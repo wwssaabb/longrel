@@ -13,16 +13,27 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let addr = args.first().cloned().unwrap_or_else(|| "127.0.0.1:38119".to_string());
+    let addr = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1:38119".to_string());
     let want: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
-    let out_path = args.get(2).cloned().unwrap_or_else(|| "out/f7-preview.jpg".to_string());
+    let out_path = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "out/f7-preview.jpg".to_string());
 
     let (host, port) = addr
         .rsplit_once(':')
         .and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)))
         .expect("地址需形如 host:port");
 
-    let cfg = RenderConfig { host, port, max_width: 1280, jpeg_quality: 70 };
+    let cfg = RenderConfig {
+        host,
+        port,
+        max_width: 1280,
+        jpeg_quality: 70,
+    };
     let view = Arc::new(FrameView::new(cfg));
     if let Err(e) = view.connect() {
         eprintln!("probe: 启动失败：{}", e);
@@ -79,7 +90,11 @@ fn main() {
     view.request_stop();
     println!(
         "probe: 收帧 {} / 收到 {} / 编码 {} / 拒绝 {} / 覆盖旧帧 {} / 连接失败 {}",
-        got, stats.received, stats.encoded, stats.rejected, stats.dropped_stale,
+        got,
+        stats.received,
+        stats.encoded,
+        stats.rejected,
+        stats.dropped_stale,
         stats.connect_failures
     );
     if let (Some((seq, w, h, bytes)), Some(t0)) = (saved, first_ts) {

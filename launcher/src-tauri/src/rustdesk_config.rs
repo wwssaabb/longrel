@@ -44,7 +44,8 @@ fn dirs_fallback() -> PathBuf {
 }
 
 /// 需要写入 `[options]` 段的目标键（有序）。
-const DIRECT_KEYS: [(&str, &str); 2] = [("direct-server", "Y"), ("direct-access-port", DIRECT_PORT)];
+const DIRECT_KEYS: [(&str, &str); 2] =
+    [("direct-server", "Y"), ("direct-access-port", DIRECT_PORT)];
 
 /// 把 RustDesk2.toml 改写为"直连开启"状态（纯文本变换，便于单测）。
 ///
@@ -132,14 +133,15 @@ pub fn render_direct_toml(text: &str) -> (String, bool) {
 
 /// 原子写入：临时文件 + rename，避免 RustDesk 启动瞬间读到半截配置。
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| format!("无父目录：{}", path.display()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("无父目录：{}", path.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("创建目录 {} 失败：{}", parent.display(), e))?;
     let tmp = path.with_extension("toml.longrel-tmp");
     std::fs::write(&tmp, content)
         .map_err(|e| format!("写入临时配置 {} 失败：{}", tmp.display(), e))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("替换配置 {} 失败：{}", path.display(), e))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换配置 {} 失败：{}", path.display(), e))?;
     Ok(())
 }
 
@@ -171,7 +173,8 @@ pub fn is_direct_access_configured(text: &str) -> bool {
         .lines()
         .filter_map(|l| {
             let t = l.trim();
-            t.find('=').map(|eq| (t[..eq].trim(), t[eq + 1..].trim().trim_matches('\'')))
+            t.find('=')
+                .map(|eq| (t[..eq].trim(), t[eq + 1..].trim().trim_matches('\'')))
         })
         .collect();
     options.get("direct-server") == Some(&"Y")
@@ -229,7 +232,9 @@ mod tests {
 
     #[test]
     fn is_direct_access_configured_detects_partial_config() {
-        assert!(!is_direct_access_configured("[options]\ndirect-server = 'Y'\n"));
+        assert!(!is_direct_access_configured(
+            "[options]\ndirect-server = 'Y'\n"
+        ));
         assert!(is_direct_access_configured(
             "[options]\ndirect-server = 'Y'\ndirect-access-port = '21118'\n"
         ));

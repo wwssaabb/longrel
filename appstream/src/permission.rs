@@ -93,25 +93,41 @@ mod tests {
     use super::*;
 
     fn medium() -> WindowPermission {
-        WindowPermission { integrity: IntegrityLevel::Medium, secure_desktop: false, cross_process: false }
+        WindowPermission {
+            integrity: IntegrityLevel::Medium,
+            secure_desktop: false,
+            cross_process: false,
+        }
     }
 
     #[test]
     fn normal_same_integrity_is_allowed() {
-        assert_eq!(evaluate_attach(medium(), IntegrityLevel::Medium, false), PermissionDecision::Allow);
+        assert_eq!(
+            evaluate_attach(medium(), IntegrityLevel::Medium, false),
+            PermissionDecision::Allow
+        );
     }
 
     #[test]
     fn lower_integrity_target_is_allowed_not_denied() {
         // 纠偏①：设计稿写「低于当前进程则拒绝」是错的。低 IL 目标不构成 UIPI 风险。
-        let target = WindowPermission { integrity: IntegrityLevel::Low, ..medium() };
-        assert_eq!(evaluate_attach(target, IntegrityLevel::Medium, false), PermissionDecision::Allow);
+        let target = WindowPermission {
+            integrity: IntegrityLevel::Low,
+            ..medium()
+        };
+        assert_eq!(
+            evaluate_attach(target, IntegrityLevel::Medium, false),
+            PermissionDecision::Allow
+        );
     }
 
     #[test]
     fn higher_integrity_warns_but_allows_by_default() {
         // 纠偏②：C17-04 实测普通权限可向 High IL 窗口注入，默认不硬拒。
-        let target = WindowPermission { integrity: IntegrityLevel::High, ..medium() };
+        let target = WindowPermission {
+            integrity: IntegrityLevel::High,
+            ..medium()
+        };
         assert_eq!(
             evaluate_attach(target, IntegrityLevel::Medium, false),
             PermissionDecision::WarnButAllow(UiHint::AdminNeedsHostLaunch)
@@ -120,7 +136,10 @@ mod tests {
 
     #[test]
     fn strict_mode_denies_higher_integrity() {
-        let target = WindowPermission { integrity: IntegrityLevel::High, ..medium() };
+        let target = WindowPermission {
+            integrity: IntegrityLevel::High,
+            ..medium()
+        };
         assert_eq!(
             evaluate_attach(target, IntegrityLevel::Medium, true),
             PermissionDecision::Deny(UiHint::AdminNeedsHostLaunch)
@@ -130,7 +149,10 @@ mod tests {
     #[test]
     fn secure_desktop_is_always_denied() {
         // 纠偏③：UAC 弹窗 / 锁屏 WGC 抓不到（C17-05），与 IL 无关，硬拒绝。
-        let target = WindowPermission { secure_desktop: true, ..medium() };
+        let target = WindowPermission {
+            secure_desktop: true,
+            ..medium()
+        };
         assert_eq!(
             evaluate_attach(target, IntegrityLevel::High, false),
             PermissionDecision::Deny(UiHint::SwitchToFullDesktop)
@@ -143,7 +165,10 @@ mod tests {
 
     #[test]
     fn cross_process_popup_is_denied_with_scope_hint() {
-        let target = WindowPermission { cross_process: true, ..medium() };
+        let target = WindowPermission {
+            cross_process: true,
+            ..medium()
+        };
         assert_eq!(
             evaluate_attach(target, IntegrityLevel::Medium, false),
             PermissionDecision::Deny(UiHint::WindowOutOfScope)
@@ -152,7 +177,11 @@ mod tests {
 
     #[test]
     fn security_precedence_secure_desktop_over_cross_process() {
-        let target = WindowPermission { secure_desktop: true, cross_process: true, ..medium() };
+        let target = WindowPermission {
+            secure_desktop: true,
+            cross_process: true,
+            ..medium()
+        };
         assert_eq!(
             evaluate_attach(target, IntegrityLevel::Medium, false),
             PermissionDecision::Deny(UiHint::SwitchToFullDesktop)
@@ -162,7 +191,11 @@ mod tests {
     #[test]
     fn is_blocked_only_for_deny() {
         assert!(!is_blocked(PermissionDecision::Allow));
-        assert!(!is_blocked(PermissionDecision::WarnButAllow(UiHint::AdminNeedsHostLaunch)));
-        assert!(is_blocked(PermissionDecision::Deny(UiHint::SwitchToFullDesktop)));
+        assert!(!is_blocked(PermissionDecision::WarnButAllow(
+            UiHint::AdminNeedsHostLaunch
+        )));
+        assert!(is_blocked(PermissionDecision::Deny(
+            UiHint::SwitchToFullDesktop
+        )));
     }
 }

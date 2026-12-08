@@ -16,7 +16,11 @@ pub const FALLBACK_MONITOR_HZ: u32 = 60;
 
 /// 探测值 → 计算用的显示器刷新率。0 表示探测失败（真实 API 的失败哨兵）。
 pub fn monitor_hz_or_fallback(detected_hz: u32) -> u32 {
-    if detected_hz > 0 { detected_hz } else { FALLBACK_MONITOR_HZ }
+    if detected_hz > 0 {
+        detected_hz
+    } else {
+        FALLBACK_MONITOR_HZ
+    }
 }
 
 /// 排障用的环境变量上限。非法 / 越界值一律回落默认上限（fail-safe），
@@ -29,7 +33,10 @@ pub fn fps_cap_from_override(raw: Option<&str>) -> u32 {
 
 /// 目标 fps = min(探测刷新率（失败回退 60）, 配置上限)。
 pub fn target_fps(detected_hz: u32, cap_override: Option<&str>) -> u32 {
-    frame_rate_cap(monitor_hz_or_fallback(detected_hz), fps_cap_from_override(cap_override))
+    frame_rate_cap(
+        monitor_hz_or_fallback(detected_hz),
+        fps_cap_from_override(cap_override),
+    )
 }
 
 /// 边框颜色解析。
@@ -89,7 +96,14 @@ mod tests {
         assert_eq!(resolve_border_color("#ff5500"), Ok(Some(0xFF5500)));
         assert_eq!(resolve_border_color("#00FF88"), Ok(Some(0x00FF88)));
         assert_eq!(resolve_border_color("  #abcdef  "), Ok(Some(0xABCDEF)));
-        for bad in ["red", "#fff", "#12345g", "#1234567", "#ff5500;x", "##ff5500"] {
+        for bad in [
+            "red",
+            "#fff",
+            "#12345g",
+            "#1234567",
+            "#ff5500;x",
+            "##ff5500",
+        ] {
             let err = resolve_border_color(bad).unwrap_err();
             assert!(err.contains("#rrggbb"), "错误要说明格式：{}", err);
         }

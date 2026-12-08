@@ -1,6 +1,4 @@
-use kvm_handoff::{
-    new_device_id, Seat, SeatTable, DEFAULT_SEAT_LIMIT, LOCAL_SEAT,
-};
+use kvm_handoff::{new_device_id, Seat, SeatTable, DEFAULT_SEAT_LIMIT, LOCAL_SEAT};
 
 #[test]
 fn fresh_table_has_only_local_seat() {
@@ -124,9 +122,24 @@ fn restore_enforces_limit_and_ignores_seat_zero() {
     use kvm_handoff::SeatSnapshot;
     let mut table = SeatTable::with_limit(2);
     table.restore(&[
-        SeatSnapshot { seat: 0, device_id: "fake".into(), name: "伪本机".into(), connected: true },
-        SeatSnapshot { seat: 1, device_id: "a".into(), name: "A".into(), connected: true },
-        SeatSnapshot { seat: 5, device_id: "b".into(), name: "B".into(), connected: true },
+        SeatSnapshot {
+            seat: 0,
+            device_id: "fake".into(),
+            name: "伪本机".into(),
+            connected: true,
+        },
+        SeatSnapshot {
+            seat: 1,
+            device_id: "a".into(),
+            name: "A".into(),
+            connected: true,
+        },
+        SeatSnapshot {
+            seat: 5,
+            device_id: "b".into(),
+            name: "B".into(),
+            connected: true,
+        },
     ]);
     assert_eq!(table.device_at(0), Some(("本机", true)));
     assert_eq!(table.seat_of("a"), Some(Seat::from(1)));

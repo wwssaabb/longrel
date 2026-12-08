@@ -111,7 +111,12 @@ mod tests {
             id: WindowId(id),
             title: title.into(),
             pid,
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
             dpi: 96,
         }
     }
@@ -158,7 +163,14 @@ mod tests {
     #[test]
     fn duplicate_titles_get_pid_disambiguation() {
         let mut p = PanelState::new("local".into());
-        p.select_peer(1, vec![win(1, "无标题", 1234), win(2, "无标题", 5678), win(3, "计算器", 9)]);
+        p.select_peer(
+            1,
+            vec![
+                win(1, "无标题", 1234),
+                win(2, "无标题", 5678),
+                win(3, "计算器", 9),
+            ],
+        );
         let labels = p.labels();
         assert_eq!(labels[0], "无标题 (PID 1234)");
         assert_eq!(labels[1], "无标题 (PID 5678)");
@@ -168,11 +180,29 @@ mod tests {
     #[test]
     fn peers_sorted_by_seat() {
         let peers = vec![
-            PeerSummary { seat: 2, name: "B".into(), address: "192.168.1.2".into(), connected: true },
-            PeerSummary { seat: 0, name: "本机".into(), address: "127.0.0.1".into(), connected: true },
-            PeerSummary { seat: 1, name: "A".into(), address: "192.168.1.1".into(), connected: false },
+            PeerSummary {
+                seat: 2,
+                name: "B".into(),
+                address: "192.168.1.2".into(),
+                connected: true,
+            },
+            PeerSummary {
+                seat: 0,
+                name: "本机".into(),
+                address: "127.0.0.1".into(),
+                connected: true,
+            },
+            PeerSummary {
+                seat: 1,
+                name: "A".into(),
+                address: "192.168.1.1".into(),
+                connected: false,
+            },
         ];
         let out = sort_peers(peers);
-        assert_eq!(out.iter().map(|p| p.seat).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            out.iter().map(|p| p.seat).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 }

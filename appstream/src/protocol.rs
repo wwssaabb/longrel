@@ -25,7 +25,11 @@ pub enum AppMessage {
     AppInput(AppInput),
     /// 焦点进出（驱动 handoff 仲裁）。
     #[serde(rename = "app_focus")]
-    AppFocus { window_id: WindowId, focused: bool, seq: u64 },
+    AppFocus {
+        window_id: WindowId,
+        focused: bool,
+        seq: u64,
+    },
     /// 请求 A 启动应用并自动挂载（V3，F17）。
     #[serde(rename = "app_launch")]
     AppLaunch { exe: String, args: String, seq: u64 },
@@ -49,7 +53,11 @@ pub enum AppMessage {
     AppFrameMeta(FrameMeta),
     /// 启动成功并已 attach。
     #[serde(rename = "app_launched")]
-    AppLaunched { window_id: WindowId, pid: u32, seq: u64 },
+    AppLaunched {
+        window_id: WindowId,
+        pid: u32,
+        seq: u64,
+    },
     /// 启动失败：not_found / elevation_required / timeout。
     #[serde(rename = "app_launch_failed")]
     AppLaunchFailed { reason: String, seq: u64 },
@@ -98,20 +106,32 @@ mod tests {
 
     #[test]
     fn app_accent_roundtrip() {
-        let msg = AppMessage::AppAccent { hex: "#ff5500".into(), seq: 12 };
+        let msg = AppMessage::AppAccent {
+            hex: "#ff5500".into(),
+            seq: 12,
+        };
         let s = serde_json::to_string(&msg).unwrap();
-        assert_eq!(s, "{\"type\":\"app_accent\",\"hex\":\"#ff5500\",\"seq\":12}");
+        assert_eq!(
+            s,
+            "{\"type\":\"app_accent\",\"hex\":\"#ff5500\",\"seq\":12}"
+        );
         let back: AppMessage = serde_json::from_str(&s).unwrap();
         assert_eq!(back, msg);
         assert_eq!(back.seq(), 12);
         // 恢复默认：空串也必须能过线，让采集端把框去掉。
-        let clear = AppMessage::AppAccent { hex: "".into(), seq: 13 };
+        let clear = AppMessage::AppAccent {
+            hex: "".into(),
+            seq: 13,
+        };
         let s = serde_json::to_string(&clear).unwrap();
         assert_eq!(serde_json::from_str::<AppMessage>(&s).unwrap(), clear);
     }
 
     fn app_attach_roundtrip() {
-        let msg = AppMessage::AppAttach { window_id: WindowId(42), seq: 9 };
+        let msg = AppMessage::AppAttach {
+            window_id: WindowId(42),
+            seq: 9,
+        };
         let s = serde_json::to_string(&msg).unwrap();
         let back: AppMessage = serde_json::from_str(&s).unwrap();
         assert_eq!(back, msg);
@@ -120,10 +140,21 @@ mod tests {
     #[test]
     fn app_windows_carries_window_info() {
         let windows = vec![WindowInfo {
-            id: WindowId(1), title: "记事本".into(), pid: 1234,
-            rect: Rect { x: 10, y: 20, w: 800, h: 600 }, dpi: 144,
+            id: WindowId(1),
+            title: "记事本".into(),
+            pid: 1234,
+            rect: Rect {
+                x: 10,
+                y: 20,
+                w: 800,
+                h: 600,
+            },
+            dpi: 144,
         }];
-        let msg = AppMessage::AppWindows { windows: windows.clone(), seq: 3 };
+        let msg = AppMessage::AppWindows {
+            windows: windows.clone(),
+            seq: 3,
+        };
         let s = serde_json::to_string(&msg).unwrap();
         let back: AppMessage = serde_json::from_str(&s).unwrap();
         assert_eq!(back, msg);
@@ -133,11 +164,22 @@ mod tests {
     #[test]
     fn embedded_input_and_meta_seq_are_visible() {
         let input = AppInput {
-            window_id: WindowId(1), nx: 0.5, ny: 0.5, buttons: 1, keys: vec![], seq: 88,
+            window_id: WindowId(1),
+            nx: 0.5,
+            ny: 0.5,
+            buttons: 1,
+            keys: vec![],
+            seq: 88,
         };
         let msg = AppMessage::AppInput(input);
         assert_eq!(msg.seq(), 88);
-        let meta = FrameMeta { window_id: WindowId(1), cw: 800, ch: 600, dpi: 96, seq: 89 };
+        let meta = FrameMeta {
+            window_id: WindowId(1),
+            cw: 800,
+            ch: 600,
+            dpi: 96,
+            seq: 89,
+        };
         assert_eq!(AppMessage::AppFrameMeta(meta).seq(), 89);
     }
 
@@ -145,22 +187,73 @@ mod tests {
     fn all_messages_have_distinct_type_tags() {
         let msgs = vec![
             AppMessage::AppList { seq: 1 },
-            AppMessage::AppAttach { window_id: WindowId(1), seq: 1 },
-            AppMessage::AppDetach { window_id: WindowId(1), seq: 1 },
-            AppMessage::AppInput(AppInput { window_id: WindowId(1), nx: 0.0, ny: 0.0, buttons: 0, keys: vec![], seq: 1 }),
-            AppMessage::AppFocus { window_id: WindowId(1), focused: true, seq: 1 },
-            AppMessage::AppLaunch { exe: "x".into(), args: "".into(), seq: 1 },
-            AppMessage::AppPublished { exes: vec![], seq: 1 },
-            AppMessage::AppAccent { hex: "#ff5500".into(), seq: 1 },
-            AppMessage::AppWindows { windows: vec![], seq: 1 },
-            AppMessage::AppAttached { window_id: WindowId(1), seq: 1 },
-            AppMessage::AppFrameMeta(FrameMeta { window_id: WindowId(1), cw: 1, ch: 1, dpi: 96, seq: 1 }),
-            AppMessage::AppLaunched { window_id: WindowId(1), pid: 1, seq: 1 },
-            AppMessage::AppLaunchFailed { reason: "timeout".into(), seq: 1 },
+            AppMessage::AppAttach {
+                window_id: WindowId(1),
+                seq: 1,
+            },
+            AppMessage::AppDetach {
+                window_id: WindowId(1),
+                seq: 1,
+            },
+            AppMessage::AppInput(AppInput {
+                window_id: WindowId(1),
+                nx: 0.0,
+                ny: 0.0,
+                buttons: 0,
+                keys: vec![],
+                seq: 1,
+            }),
+            AppMessage::AppFocus {
+                window_id: WindowId(1),
+                focused: true,
+                seq: 1,
+            },
+            AppMessage::AppLaunch {
+                exe: "x".into(),
+                args: "".into(),
+                seq: 1,
+            },
+            AppMessage::AppPublished {
+                exes: vec![],
+                seq: 1,
+            },
+            AppMessage::AppAccent {
+                hex: "#ff5500".into(),
+                seq: 1,
+            },
+            AppMessage::AppWindows {
+                windows: vec![],
+                seq: 1,
+            },
+            AppMessage::AppAttached {
+                window_id: WindowId(1),
+                seq: 1,
+            },
+            AppMessage::AppFrameMeta(FrameMeta {
+                window_id: WindowId(1),
+                cw: 1,
+                ch: 1,
+                dpi: 96,
+                seq: 1,
+            }),
+            AppMessage::AppLaunched {
+                window_id: WindowId(1),
+                pid: 1,
+                seq: 1,
+            },
+            AppMessage::AppLaunchFailed {
+                reason: "timeout".into(),
+                seq: 1,
+            },
         ];
         let mut tags: Vec<String> = msgs
             .iter()
-            .map(|m| serde_json::to_value(m).unwrap()["type"].as_str().unwrap().to_string())
+            .map(|m| {
+                serde_json::to_value(m).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         let n = tags.len();
         tags.sort();

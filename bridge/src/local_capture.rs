@@ -23,14 +23,16 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use kvm_appstream::capture::CaptureConfig;
-use kvm_appstream::wgc_publisher;
 use kvm_appstream::frame_publisher::EncodeConfig;
+use kvm_appstream::wgc_publisher;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
 // 目标 fps 上限 / 探测失败回退 / 颜色解析都放在无条件编译的纯策略模块里，
 // 默认 feature 的 cargo test 也能回归；此处只保留真机调用。
+use crate::local_capture_policy::{
+    fps_cap_from_override, monitor_hz_or_fallback, resolve_border_color,
+};
 pub use crate::local_capture_policy::{CAPTURE_FPS_CAP, FALLBACK_MONITOR_HZ};
-use crate::local_capture_policy::{fps_cap_from_override, monitor_hz_or_fallback, resolve_border_color};
 
 /// 等采集线程报告启动结果的上限。WGC 建采集通常几十毫秒，
 /// 超过这个数说明卡在别处了，不能再让控制端干等。
@@ -59,7 +61,11 @@ pub struct LocalCapture {
 
 impl LocalCapture {
     pub fn new(uplink: Option<FrameEndpoint>) -> Self {
-        Self { uplink, current: Mutex::new(None), border: Arc::new(AtomicU32::new(0)) }
+        Self {
+            uplink,
+            current: Mutex::new(None),
+            border: Arc::new(AtomicU32::new(0)),
+        }
     }
 
     /// 设置画面高亮框颜色（`#rrggbb`）。只接受合法六位十六进制，
@@ -69,7 +75,8 @@ impl LocalCapture {
         // 当成非法色拒绝会让用户永远去掉不了框。
         match resolve_border_color(hex) {
             Ok(color) => {
-                self.border.store(color.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+                self.border
+                    .store(color.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => Err(e),
@@ -83,7 +90,10 @@ impl LocalCapture {
 
     /// 当前正在采集的窗口。
     pub fn window(&self) -> Option<WindowId> {
-        self.current.lock().ok().and_then(|g| g.as_ref().map(|r| r.window))
+        self.current
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.window))
     }
 
     /// 开始采集 `window`。同一窗口重复挂载是幂等的，不重启采集
@@ -139,7 +149,11 @@ impl LocalCapture {
             Ok(Ok(_)) => {
                 // 高亮框已停用：它盖在被控端桌面上会干扰远程界面显示。
                 // 采集照常，画面不描边、窗口不画框。
-                *slot = Some(Running { window, stop: stop_tx, worker });
+                *slot = Some(Running {
+                    window,
+                    stop: stop_tx,
+                    worker,
+                });
                 Ok(())
             }
             Ok(Err(e)) => {
@@ -179,7 +193,11 @@ impl LocalCapture {
     }
 
     fn stop_running(running: Running) {
-        let Running { window: _, stop, worker } = running;
+        let Running {
+            window: _,
+            stop,
+            worker,
+        } = running;
         // 先丢停止信号再 join：采集对象在 worker 里 drop，join 才算真收尾。
         drop(stop);
         let _ = worker.join();
@@ -227,7 +245,11 @@ fn capture_config(window: u64) -> CaptureConfig {
 fn encode_config(_border: Arc<AtomicU32>) -> EncodeConfig {
     // 画面内描边已停用：它会在映射窗口四周画一圈色框，用户要的是干净画面。
     // 保留参数只为不改调用签名；颜色原子仍可设置，但不再往 JPEG 里画。
-    EncodeConfig { max_width: 1280, quality: 70, border: None }
+    EncodeConfig {
+        max_width: 1280,
+        quality: 70,
+        border: None,
+    }
 }
 
 #[cfg(test)]
@@ -249,7 +271,11 @@ mod tests {
         cap.set_border("").unwrap();
         assert_eq!(cap.border.load(Ordering::Relaxed), 0, "恢复默认必须清掉框");
         assert!(cap.set_border("red").is_err(), "非法色必须拒绝");
-        assert_eq!(cap.border.load(Ordering::Relaxed), 0, "非法色不能污染当前值");
+        assert_eq!(
+            cap.border.load(Ordering::Relaxed),
+            0,
+            "非法色不能污染当前值"
+        );
     }
 
     /// 高刷屏必须能跑满探测刷新率，且帧池容量不能随 fps 放大到 WGC 拒绝。

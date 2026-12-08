@@ -14,7 +14,7 @@
 //! - 几何查不到（窗口已关 / 多显示器拓扑异常）时 fail-closed：跳过注入，不猜坐标。
 //! - 一次注入失败只记日志、不影响后续输入；UIPI 拦截等权限问题由调用方感知。
 
-use kvm_appstream::{AppInput, InjectAction, InputDelta, plan_input};
+use kvm_appstream::{plan_input, AppInput, InjectAction, InputDelta};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 执行端 trait：真机用 Win32 SendInput，测试/非 Windows 用记录实现。
@@ -88,7 +88,12 @@ fn virtual_desktop_bounds() -> Option<kvm_appstream::Rect> {
     if w <= 0 || h <= 0 {
         return None;
     }
-    Some(kvm_appstream::Rect { x, y, w: w as u32, h: h as u32 })
+    Some(kvm_appstream::Rect {
+        x,
+        y,
+        w: w as u32,
+        h: h as u32,
+    })
 }
 
 /// Win32 SendInput 执行端：把 InjectAction 逐条转成 INPUT 事件。
@@ -163,11 +168,10 @@ impl InputSink for Win32InputSink {
     fn apply(&self, actions: &[InjectAction]) -> Result<(), String> {
         use windows_sys::Win32::Foundation::TRUE;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-            MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-            MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+            MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+            MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+            MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
         };
         let mut injected = 0usize;
         for action in actions {
@@ -180,7 +184,9 @@ impl InputSink for Win32InputSink {
                             dx: x as i32,
                             dy: y as i32,
                             mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                            dwFlags: MOUSEEVENTF_MOVE
+                                | MOUSEEVENTF_ABSOLUTE
+                                | MOUSEEVENTF_VIRTUALDESK,
                             time: 0,
                             dwExtraInfo: Self::EXTRA,
                         },
@@ -201,8 +207,12 @@ impl InputSink for Win32InputSink {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
-                                dx: 0, dy: 0, mouseData: 0, dwFlags: flags,
-                                time: 0, dwExtraInfo: Self::EXTRA,
+                                dx: 0,
+                                dy: 0,
+                                mouseData: 0,
+                                dwFlags: flags,
+                                time: 0,
+                                dwExtraInfo: Self::EXTRA,
                             },
                         },
                     }
@@ -239,7 +249,11 @@ impl InputSink for Win32InputSink {
             };
             let mut input = input;
             let sent = unsafe {
-                SendInput(1, &mut input as *mut INPUT, std::mem::size_of::<INPUT>() as i32)
+                SendInput(
+                    1,
+                    &mut input as *mut INPUT,
+                    std::mem::size_of::<INPUT>() as i32,
+                )
             };
             if sent == 0 {
                 // UIPI 拦截 / 会话隔离：记一次失败但不中断后续动作。
@@ -268,7 +282,12 @@ pub struct InputExecutor {
 
 impl InputExecutor {
     pub fn new(geometry: Box<dyn GeometryProvider>, sink: Box<dyn InputSink>) -> Self {
-        Self { delta: InputDelta::new(), geometry, sink, focused_window: None }
+        Self {
+            delta: InputDelta::new(),
+            geometry,
+            sink,
+            focused_window: None,
+        }
     }
 
     /// 注入一条输入快照。窗口几何查不到时静默跳过（fail-closed）。
@@ -352,16 +371,30 @@ mod tests {
 
     fn input(nx: f64, ny: f64, buttons: u32, keys: &[u32]) -> AppInput {
         AppInput {
-            window_id: WindowId(42), nx, ny, buttons,
-            keys: keys.to_vec(), seq: 1,
+            window_id: WindowId(42),
+            nx,
+            ny,
+            buttons,
+            keys: keys.to_vec(),
+            seq: 1,
         }
     }
 
     #[test]
     fn executor_diffs_across_frames() {
         let geo = Box::new(FakeGeometry {
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
-            bounds: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
             calls: AtomicU64::new(0),
         });
         let sink = RecordingInputSink::default();
@@ -372,7 +405,9 @@ mod tests {
         let applied = applied_handle.lock().unwrap();
         assert_eq!(applied.len(), 1, "第二帧无变化不应调用 sink");
         let first = &applied[0];
-        assert!(first.iter().any(|a| matches!(a, InjectAction::ButtonDown(0))));
+        assert!(first
+            .iter()
+            .any(|a| matches!(a, InjectAction::ButtonDown(0))));
         assert!(first.iter().any(|a| matches!(a, InjectAction::KeyDown(65))));
     }
 
@@ -380,7 +415,9 @@ mod tests {
     fn focus_then_release_restores_window_once() {
         struct NoGeometry;
         impl GeometryProvider for NoGeometry {
-            fn geometry(&self, _: u64) -> Option<(Rect, Rect)> { None }
+            fn geometry(&self, _: u64) -> Option<(Rect, Rect)> {
+                None
+            }
         }
         let sink = RecordingInputSink::default();
         let focused = std::sync::Arc::clone(&sink.focused);
@@ -397,12 +434,17 @@ mod tests {
     fn executor_fails_closed_when_geometry_missing() {
         struct NoGeometry;
         impl GeometryProvider for NoGeometry {
-            fn geometry(&self, _: u64) -> Option<(Rect, Rect)> { None }
+            fn geometry(&self, _: u64) -> Option<(Rect, Rect)> {
+                None
+            }
         }
         let sink = RecordingInputSink::default();
         let applied_handle = std::sync::Arc::clone(&sink.applied);
         let mut exec = InputExecutor::new(Box::new(NoGeometry), Box::new(sink));
         exec.inject(&input(0.5, 0.5, 1, &[65])).unwrap();
-        assert!(applied_handle.lock().unwrap().is_empty(), "几何缺失不得注入");
+        assert!(
+            applied_handle.lock().unwrap().is_empty(),
+            "几何缺失不得注入"
+        );
     }
 }

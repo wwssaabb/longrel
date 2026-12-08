@@ -76,8 +76,8 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
 
 /// 校验公钥是合法的 minisign base64 公钥，拒绝空串与占位符。
 pub fn validate_pubkey(pubkey: &str) -> Result<(), String> {
-    let key = PublicKey::from_base64(pubkey.trim())
-        .map_err(|e| format!("更新签名公钥无效：{}", e))?;
+    let key =
+        PublicKey::from_base64(pubkey.trim()).map_err(|e| format!("更新签名公钥无效：{}", e))?;
     // 全零 key id 说明是占位/损坏数据，不接受。
     if key.keynum().iter().all(|b| *b == 0) {
         return Err("更新签名公钥是占位值".to_string());
@@ -88,8 +88,8 @@ pub fn validate_pubkey(pubkey: &str) -> Result<(), String> {
 /// 独立验签：下载字节 + manifest 中的 signature + 配置里的公钥。
 /// 任何一步失败都返回 Err（fail-closed，绝不"先装上再说"）。
 pub fn verify_signature(data: &[u8], signature_text: &str, pubkey: &str) -> Result<(), String> {
-    let key = PublicKey::from_base64(pubkey.trim())
-        .map_err(|e| format!("更新签名公钥无效：{}", e))?;
+    let key =
+        PublicKey::from_base64(pubkey.trim()).map_err(|e| format!("更新签名公钥无效：{}", e))?;
     let sig = SignatureBox::from_string(signature_text.trim())
         .map_err(|e| format!("更新签名格式无效：{}", e))?;
     verify(&key, &sig, Cursor::new(data), true, false, false)

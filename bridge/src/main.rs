@@ -39,7 +39,9 @@ fn main() -> std::io::Result<()> {
     });
 
     // 控制口：默认回环；跨机联调需显式 --control-lan 或 --control-bind。
-    let control_ep = parsed.control_endpoint.unwrap_or_else(FrameEndpoint::control_loopback);
+    let control_ep = parsed
+        .control_endpoint
+        .unwrap_or_else(FrameEndpoint::control_loopback);
     let listener = TcpListener::bind(control_ep.socket_addr())?;
     println!("bridge listening on {}", listener.local_addr()?);
 
@@ -48,7 +50,9 @@ fn main() -> std::io::Result<()> {
         println!("bridge: 帧通道已关闭（--no-frame），app_attach 将 fail-closed");
         None
     } else {
-        let ep = parsed.frame_endpoint.unwrap_or_else(FrameEndpoint::loopback);
+        let ep = parsed
+            .frame_endpoint
+            .unwrap_or_else(FrameEndpoint::loopback);
         println!("bridge: 帧通道端点 {}（{}）", ep, ep.port);
         Some(ep)
     };
@@ -58,7 +62,9 @@ fn main() -> std::io::Result<()> {
         println!("bridge: 渲染下行已关闭（--no-render），B 端将看不到画面");
         None
     } else {
-        let ep = parsed.render_endpoint.unwrap_or_else(FrameEndpoint::render_loopback);
+        let ep = parsed
+            .render_endpoint
+            .unwrap_or_else(FrameEndpoint::render_loopback);
         println!("bridge: 渲染下行端点 {}（{}）", ep, ep.port);
         Some(ep)
     };

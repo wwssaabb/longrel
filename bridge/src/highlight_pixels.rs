@@ -19,8 +19,12 @@ pub fn paint_border_bgra(bits: &mut [u8], width: usize, height: usize, color: u3
     if color == 0 {
         return false;
     }
-    let Some(stride) = width.checked_mul(4) else { return false };
-    let Some(total) = stride.checked_mul(height) else { return false };
+    let Some(stride) = width.checked_mul(4) else {
+        return false;
+    };
+    let Some(total) = stride.checked_mul(height) else {
+        return false;
+    };
     if bits.len() < total {
         return false;
     }
@@ -100,7 +104,11 @@ mod tests {
         assert_eq!(pixel(&bits, w, 9, 5), edge, "右边");
         assert_eq!(pixel(&bits, w, 0, 5), edge, "左边");
         assert_eq!(pixel(&bits, w, 5, 9), edge, "下边");
-        assert_eq!(pixel(&bits, w, 5, 5), [0, 0, 0, 0], "内部必须透明，不能盖住目标窗口");
+        assert_eq!(
+            pixel(&bits, w, 5, 5),
+            [0, 0, 0, 0],
+            "内部必须透明，不能盖住目标窗口"
+        );
         let opaque = bits.chunks_exact(4).filter(|p| p[3] == 255).count();
         assert_eq!(opaque, 2 * w * 4 + 2 * (h - 8) * 4, "只画 4px 边框");
     }
@@ -119,10 +127,16 @@ mod tests {
     #[test]
     fn tiny_or_malformed_rectangles_fail_closed() {
         let mut tiny = vec![0xAAu8; 4];
-        assert!(!paint_border_bgra(&mut tiny, 1, 1, 0x112233), "1×1 无处留内部");
+        assert!(
+            !paint_border_bgra(&mut tiny, 1, 1, 0x112233),
+            "1×1 无处留内部"
+        );
         assert_eq!(tiny, [0, 0, 0, 0], "厚度钳到 0 时仍先清掉旧帧");
         let mut short = vec![0xAAu8; 4];
-        assert!(!paint_border_bgra(&mut short, 10, 10, 0x112233), "缓冲不足不得越界写");
+        assert!(
+            !paint_border_bgra(&mut short, 10, 10, 0x112233),
+            "缓冲不足不得越界写"
+        );
         assert_eq!(short, [0xAA; 4]);
         let mut all_edge = vec![0u8; 2 * 2 * 4];
         assert!(paint_border_bgra(&mut all_edge, 2, 2, 0xFFFFFF));

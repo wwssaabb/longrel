@@ -1,18 +1,18 @@
 //! Longrel 启动器核心逻辑（不依赖 Tauri，便于单元测试）。
 //! Tauri 命令层只做薄封装，业务逻辑全部在这里。
 
-use std::path::PathBuf;
 use serde::Serialize;
+use std::path::PathBuf;
 
 pub mod app_panel;
 pub mod app_transport;
 pub mod component_download;
 pub mod component_updater;
-pub mod manifest_fetch;
 pub mod config;
 pub mod crypto;
 pub mod deskflow_config;
 pub mod diagnostics;
+pub mod manifest_fetch;
 pub mod orchestrator;
 pub mod runtime_health;
 pub mod rustdesk_config;
@@ -51,7 +51,11 @@ pub fn app_meta() -> AppMeta {
     AppMeta {
         name: "Longrel",
         version: env!("CARGO_PKG_VERSION"),
-        build: if cfg!(debug_assertions) { "debug" } else { "release" },
+        build: if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
     }
 }
 
@@ -129,9 +133,6 @@ mod tests {
 
     #[test]
     fn process_order_is_bridge_then_deskflow_then_rustdesk() {
-        assert_eq!(
-            managed_processes(),
-            &["bridge", "deskflow", "rustdesk"]
-        );
+        assert_eq!(managed_processes(), &["bridge", "deskflow", "rustdesk"]);
     }
 }

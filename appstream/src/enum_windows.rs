@@ -74,7 +74,10 @@ pub fn dedupe_by_hwnd(windows: Vec<RawWindow>) -> Vec<RawWindow> {
 
 /// 丢弃无标题窗口（V1：无标题的隐藏工具窗不进面板）。
 pub fn drop_untitled(windows: Vec<RawWindow>) -> Vec<RawWindow> {
-    windows.into_iter().filter(|w| !w.title.trim().is_empty()).collect()
+    windows
+        .into_iter()
+        .filter(|w| !w.title.trim().is_empty())
+        .collect()
 }
 
 /// 完整流水线：原始窗口 → 去重 → 去无标题 → 转候选 → 四级过滤 + 白名单。
@@ -103,11 +106,26 @@ mod tests {
 
     fn raw(hwnd: u64, title: &str) -> RawWindow {
         RawWindow {
-            hwnd, title: title.into(), pid: 100, exe: r"C:\App\test.exe".into(),
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
-            visible: true, minimized: false, secure_desktop: false,
-            z: 0, owner: 0, popup: false,
-            tool_window: false, app_window: false, cloaked: false,
+            hwnd,
+            title: title.into(),
+            pid: 100,
+            exe: r"C:\App\test.exe".into(),
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            dpi: 96,
+            visible: true,
+            minimized: false,
+            secure_desktop: false,
+            z: 0,
+            owner: 0,
+            popup: false,
+            tool_window: false,
+            app_window: false,
+            cloaked: false,
         }
     }
 
@@ -132,7 +150,10 @@ mod tests {
     #[test]
     fn dedupe_keeps_first_and_preserves_order() {
         let out = dedupe_by_hwnd(vec![raw(1, "a"), raw(2, "b"), raw(1, "dup"), raw(3, "c")]);
-        assert_eq!(out.iter().map(|w| w.hwnd).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(
+            out.iter().map(|w| w.hwnd).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         assert_eq!(out[0].title, "a"); // 保留第一条
     }
 
@@ -153,10 +174,7 @@ mod tests {
         untitled.exe = r"C:\App\x.exe".into();
         let dup = raw(1, "duplicate"); // 重复 HWND 应去重
 
-        let list = build_window_list(
-            vec![a, sys, untitled, dup],
-            &PublishedWhitelist::default(),
-        );
+        let list = build_window_list(vec![a, sys, untitled, dup], &PublishedWhitelist::default());
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "记事本");
         assert_eq!(list[0].id, WindowId(1));
@@ -170,7 +188,9 @@ mod tests {
         let mut b = raw(2, "Excel");
         b.exe = r"C:\Office\EXCEL.EXE".into();
 
-        let wl = PublishedWhitelist { exes: vec![r"C:\Office\WINWORD.EXE".into()] };
+        let wl = PublishedWhitelist {
+            exes: vec![r"C:\Office\WINWORD.EXE".into()],
+        };
         let list = build_window_list(vec![a, b], &wl);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "Word");
@@ -178,7 +198,10 @@ mod tests {
 
     #[test]
     fn exe_basename_handles_windows_paths() {
-        assert_eq!(exe_basename(r"C:\Program Files\Office\WINWORD.EXE"), "WINWORD.EXE");
+        assert_eq!(
+            exe_basename(r"C:\Program Files\Office\WINWORD.EXE"),
+            "WINWORD.EXE"
+        );
         assert_eq!(exe_basename("notepad.exe"), "notepad.exe");
     }
 }

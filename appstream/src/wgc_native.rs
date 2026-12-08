@@ -21,7 +21,7 @@
 use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 
-use windows::core::{HRESULT, HSTRING, Interface, Result as WinResult};
+use windows::core::{Interface, Result as WinResult, HRESULT, HSTRING};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -32,9 +32,9 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
@@ -49,7 +49,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 
 use crate::capture::CaptureConfig;
-use crate::frame::{FramePixels, extract_bgra_rows};
+use crate::frame::{extract_bgra_rows, FramePixels};
 
 /// WGC capture item 的 WinRT runtime class 全名（RoGetActivationFactory 的 activatableclassid）。
 pub const CAPTURE_ITEM_ACTIVATION_CLASS: &str = "Windows.Graphics.Capture.GraphicsCaptureItem";
@@ -80,7 +80,13 @@ impl ComMtaGuard {
     pub fn new() -> WinResult<Self> {
         // 已初始化过时返回 S_FALSE，windows-rs 的 HRESULT::ok() 视为成功——
         // 此时依然要 CoUninitialize 抵消这次引用计数，所以照样标记为已初始化。
-        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok()? };
+        unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            )
+            .ok()?
+        };
         Ok(Self { initialized: true })
     }
 }
@@ -131,9 +137,7 @@ pub fn capture_item_for_window(hwnd: u64) -> WinResult<GraphicsCaptureItem> {
     let interop: IGraphicsCaptureItemInterop =
         unsafe { RoGetActivationFactory(&HSTRING::from(CAPTURE_ITEM_ACTIVATION_CLASS))? };
     // windows 0.101 的 HWND 内部为 *mut c_void（0.62 是 isize），升级后按新版构造。
-    unsafe {
-        interop.CreateForWindow::<GraphicsCaptureItem>(HWND(hwnd as *mut core::ffi::c_void))
-    }
+    unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(hwnd as *mut core::ffi::c_void)) }
 }
 
 /// 建立帧池 + 会话（不启动）。item/device 由调用方提供。
@@ -142,7 +146,10 @@ pub fn build_frame_pool_and_session(
     device: &IDirect3DDevice,
     config: &CaptureConfig,
 ) -> WinResult<(Direct3D11CaptureFramePool, GraphicsCaptureSession)> {
-    let size = SizeInt32 { Width: config.width as i32, Height: config.height as i32 };
+    let size = SizeInt32 {
+        Width: config.width as i32,
+        Height: config.height as i32,
+    };
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         device,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -157,7 +164,9 @@ pub fn build_frame_pool_and_session(
     let _ = session.SetIsBorderRequired(false);
     // 24H2+ 默认 16ms 最小更新间隔会把高刷屏上的帧率量化成 55fps；
     // 老系统没有这个接口会返回 Err，忽略即可（行为与修改前一致）。
-    let _ = session.SetMinUpdateInterval(TimeSpan { duration: MIN_UPDATE_INTERVAL_100NS });
+    let _ = session.SetMinUpdateInterval(TimeSpan {
+        duration: MIN_UPDATE_INTERVAL_100NS,
+    });
     Ok((pool, session))
 }
 
@@ -219,26 +228,28 @@ pub fn register_frame_arrived<S: FrameSink>(
     // 之前每帧新建 2MB 纹理，回调线程被 D3D11 创建开销拖到 ~54fps，
     // 即便显示器是 165Hz 也拿不到高刷帧流。
     let reader = Arc::new(FrameReader::new(device_clone.clone()));
-    let handler = TypedEventHandler::<
-        Direct3D11CaptureFramePool,
-        windows::core::IInspectable,
-    >::new(move |_sender, _args| {
-        // 每帧必须在回调内 TryGetNextFrame（WGC 帧池队列语义）。
-        let frame = match pool_clone.TryGetNextFrame() {
-            Ok(f) => f,
-            Err(e) => {
-                sink.deliver(Err(e));
-                return Ok(());
+    let handler = TypedEventHandler::<Direct3D11CaptureFramePool, windows::core::IInspectable>::new(
+        move |_sender, _args| {
+            // 每帧必须在回调内 TryGetNextFrame（WGC 帧池队列语义）。
+            let frame = match pool_clone.TryGetNextFrame() {
+                Ok(f) => f,
+                Err(e) => {
+                    sink.deliver(Err(e));
+                    return Ok(());
+                }
+            };
+            match reader.read(&frame) {
+                Ok(pixels) => sink.deliver(Ok(pixels)),
+                Err(e) => sink.deliver(Err(e)),
             }
-        };
-        match reader.read(&frame) {
-            Ok(pixels) => sink.deliver(Ok(pixels)),
-            Err(e) => sink.deliver(Err(e)),
-        }
-        Ok(())
-    });
+            Ok(())
+        },
+    );
     let token = pool.FrameArrived(&handler)?;
-    Ok(FrameArrivedRegistration { pool: pool.clone(), token })
+    Ok(FrameArrivedRegistration {
+        pool: pool.clone(),
+        token,
+    })
 }
 
 /// 只接受 8bit/4 字节像素格式（BGRA8 / RGBA8 / BGRX8，含 sRGB）。
@@ -280,8 +291,8 @@ pub struct FrameReader {
 
 impl FrameReader {
     pub fn new(device: ID3D11Device) -> Self {
-        let context = unsafe { device.GetImmediateContext() }
-            .expect("D3D11 immediate context 获取失败");
+        let context =
+            unsafe { device.GetImmediateContext() }.expect("D3D11 immediate context 获取失败");
         Self {
             device,
             context,
@@ -296,7 +307,11 @@ impl FrameReader {
     /// 链路：frame.Surface() → IDirect3DSurface → cast ID3D11Texture2D → staging copy
     ///       → Map(READ) → extract_bgra_rows（去 RowPitch padding）→ Unmap。
     pub fn read(&self, frame: &Direct3D11CaptureFrame) -> WinResult<FramePixels> {
-        let started = if self.stats { Some(std::time::Instant::now()) } else { None };
+        let started = if self.stats {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let surface: IDirect3DSurface = frame.Surface()?;
         // 真机踩过的坑：不能把 WinRT 的 IDirect3DSurface 直接 `cast::<ID3D11Texture2D>()`
         // （实测返回 E_NOINTERFACE 0x80004002）。WGC 的 surface 要经 DXGI 接口访问器
@@ -332,15 +347,22 @@ impl FrameReader {
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: desc.Format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Usage: D3D11_USAGE_STAGING,
                 BindFlags: 0,
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 MiscFlags: 0,
             };
             let mut created = None;
-            unsafe { self.device.CreateTexture2D(&staging_desc, None, Some(&mut created))? };
-            let created = created.ok_or_else(|| windows::core::Error::from(HRESULT(-2147467259)))?;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut created))?
+            };
+            let created =
+                created.ok_or_else(|| windows::core::Error::from(HRESULT(-2147467259)))?;
             *guard = Some(StagingEntry {
                 width: desc.Width,
                 height: desc.Height,
@@ -352,7 +374,10 @@ impl FrameReader {
         unsafe { self.context.CopyResource(staging, &texture) };
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe { self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        unsafe {
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?
+        };
         let result = (|| {
             if mapped.pData.is_null() {
                 return Err(windows::core::Error::from(HRESULT(-2147467259)));
@@ -377,7 +402,11 @@ impl FrameReader {
             stat.0 += 1;
             stat.1 += t0.elapsed().as_micros() as u64;
             if stat.0 >= 120 {
-                eprintln!("[wgc] 读帧平均 {:.2}ms（{} 帧）", stat.1 as f64 / stat.0 as f64 / 1000.0, stat.0);
+                eprintln!(
+                    "[wgc] 读帧平均 {:.2}ms（{} 帧）",
+                    stat.1 as f64 / stat.0 as f64 / 1000.0,
+                    stat.0
+                );
                 *stat = (0, 0);
             }
         }
@@ -405,7 +434,10 @@ mod tests {
     #[test]
     fn activation_class_id_matches_winrt_runtime_name() {
         // 常量必须与 windows 0.101 RuntimeName for GraphicsCaptureItem 一致（防手误）。
-        assert_eq!(CAPTURE_ITEM_ACTIVATION_CLASS, "Windows.Graphics.Capture.GraphicsCaptureItem");
+        assert_eq!(
+            CAPTURE_ITEM_ACTIVATION_CLASS,
+            "Windows.Graphics.Capture.GraphicsCaptureItem"
+        );
     }
 
     #[test]
@@ -421,8 +453,11 @@ mod tests {
         let _ = to_winrt_device as fn(&ID3D11Device) -> WinResult<IDirect3DDevice>;
         let _ = capture_item_for_window as fn(u64) -> WinResult<GraphicsCaptureItem>;
         let _ = build_frame_pool_and_session
-            as fn(&GraphicsCaptureItem, &IDirect3DDevice, &CaptureConfig)
-                -> WinResult<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>;
+            as fn(
+                &GraphicsCaptureItem,
+                &IDirect3DDevice,
+                &CaptureConfig,
+            ) -> WinResult<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>;
         let _ = start_capture as fn(&GraphicsCaptureSession) -> WinResult<()>;
         let _ = register_frame_arrived::<Sender<WinResult<FramePixels>>>
             as fn(

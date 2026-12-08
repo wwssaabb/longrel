@@ -9,13 +9,14 @@
 
 use std::ffi::c_void;
 
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, MONITORINFO,
-    MONITORINFOEXW, ENUM_CURRENT_SETTINGS, MONITOR_DEFAULTTONEAREST,
+    EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -23,10 +24,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::{PCWSTR, PWSTR};
 
 use kvm_mapping::Rect;
 
@@ -187,18 +187,18 @@ pub fn window_refresh_hz(hwnd: u64) -> u32 {
         return 0;
     }
     unsafe {
-        let monitor = MonitorFromWindow(
-            HWND(hwnd as *mut c_void),
-            MONITOR_DEFAULTTONEAREST,
-        );
+        let monitor = MonitorFromWindow(HWND(hwnd as *mut c_void), MONITOR_DEFAULTTONEAREST);
         if monitor.0.is_null() {
             return 0;
         }
         let mut info = MONITORINFOEXW::default();
         // cbSize 必须是 EX 版本的大小，否则 GetMonitorInfoW 不会填 szDevice。
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO)
-            .as_bool()
+        if !GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+        .as_bool()
         {
             return 0;
         }
@@ -227,7 +227,12 @@ unsafe fn process_exe_path(pid: u32) -> Option<String> {
     let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
     let mut buf = [0u16; 32768]; // Windows 路径上限 32767 字符
     let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(handle, windows::Win32::System::Threading::PROCESS_NAME_NATIVE, PWSTR(buf.as_mut_ptr()), &mut len);
+    let ok = QueryFullProcessImageNameW(
+        handle,
+        windows::Win32::System::Threading::PROCESS_NAME_NATIVE,
+        PWSTR(buf.as_mut_ptr()),
+        &mut len,
+    );
     let _ = windows::Win32::Foundation::CloseHandle(handle);
     if ok.is_ok() && len > 0 {
         Some(String::from_utf16_lossy(&buf[..len as usize]))
@@ -238,5 +243,8 @@ unsafe fn process_exe_path(pid: u32) -> Option<String> {
 
 fn is_secure_desktop_exe(exe: &str) -> bool {
     let name = crate::enum_windows::exe_basename(exe).to_ascii_lowercase();
-    matches!(name.as_str(), "consent.exe" | "logonui.exe" | "winlogon.exe")
+    matches!(
+        name.as_str(),
+        "consent.exe" | "logonui.exe" | "winlogon.exe"
+    )
 }

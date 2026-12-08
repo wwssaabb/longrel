@@ -34,7 +34,9 @@ fn start_server(injector: RecordingInjector) -> std::net::SocketAddr {
 /// 模拟 D9 hook：每条消息新建一条连接，发完即关（不等响应）。
 fn fire_and_forget(addr: std::net::SocketAddr, line: &str) {
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
     writeln!(stream, "{}", line).unwrap();
     stream.flush().unwrap();
     // 读完 bridge 回送，模拟真实 hook 的行为（虽然 hook 不读，读掉避免 RST）
@@ -44,8 +46,7 @@ fn fire_and_forget(addr: std::net::SocketAddr, line: &str) {
         match reader.read_line(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                if buf.trim().starts_with("\"type\":\"ack\"")
-                    || buf.contains("\"type\":\"ack\"") {
+                if buf.trim().starts_with("\"type\":\"ack\"") || buf.contains("\"type\":\"ack\"") {
                     break;
                 }
             }
@@ -131,7 +132,12 @@ fn hook_fire_and_forget_without_reading_ack_still_injects_ctrl() {
 
     let mut stream = TcpStream::connect(addr).unwrap();
     // 单连接一次发三条（匹配当前 deskflow-core 单连接 hook）
-    writeln!(stream, "{}", r#"{"type":"hello","role":"controller","seq":0}"#).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        r#"{"type":"hello","role":"controller","seq":0}"#
+    )
+    .unwrap();
     writeln!(stream, "{}", r#"{"type":"keyup","key":"ctrl","seq":1}"#).unwrap();
     writeln!(stream, "{}", r#"{"type":"switch","to":"remote","seq":2}"#).unwrap();
     stream.flush().unwrap();

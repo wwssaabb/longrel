@@ -35,14 +35,23 @@ impl ProcessSpawner for FakeSpawner {
         !self.missing.contains(&spec.component)
     }
 
-    fn spawn(&mut self, spec: &kvm_launcher::orchestrator::ProcessSpec) -> Result<Self::Handle, String> {
+    fn spawn(
+        &mut self,
+        spec: &kvm_launcher::orchestrator::ProcessSpec,
+    ) -> Result<Self::Handle, String> {
         self.spawned.push(spec.component);
         if self.fail_on == Some(spec.component) {
-            return Err(format!("spawn {} failed (injected)", spec.component.exe_name()));
+            return Err(format!(
+                "spawn {} failed (injected)",
+                spec.component.exe_name()
+            ));
         }
         let flag = Arc::new(AtomicBool::new(true));
         self.alive.push((spec.component, flag.clone()));
-        Ok(FakeHandle { component: spec.component, alive: flag })
+        Ok(FakeHandle {
+            component: spec.component,
+            alive: flag,
+        })
     }
 
     fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String> {
@@ -86,7 +95,10 @@ fn start_spawns_in_dependency_order() {
 fn running_components_are_tracked() {
     let mut sup = Supervisor::new(FakeSpawner::default());
     sup.start(&controlled_plan()).unwrap();
-    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]);
+    assert_eq!(
+        sup.running_components(),
+        vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]
+    );
 }
 
 // ---- 反序停止 ----
@@ -150,7 +162,10 @@ fn refuses_to_start_when_plan_blocked() {
     let mut sup = Supervisor::new(FakeSpawner::default());
     let err = sup.start(&blocked).unwrap_err();
     assert!(err.contains("对端地址"));
-    assert!(sup.spawner().spawned.is_empty(), "未就绪计划不得启动任何进程");
+    assert!(
+        sup.spawner().spawned.is_empty(),
+        "未就绪计划不得启动任何进程"
+    );
 }
 
 // ---- 崩溃检测与重启 ----
@@ -160,22 +175,35 @@ fn detects_crashed_process() {
     let mut sup = Supervisor::new(FakeSpawner::default());
     sup.start(&controlled_plan()).unwrap();
     // 模拟 deskflow 崩溃
-    let deskflow_flag = sup.spawner().alive.iter()
+    let deskflow_flag = sup
+        .spawner()
+        .alive
+        .iter()
         .find(|(c, _)| *c == Component::Deskflow)
-        .unwrap().1.clone();
+        .unwrap()
+        .1
+        .clone();
     deskflow_flag.store(false, Ordering::SeqCst);
 
     assert_eq!(sup.check_health(), vec![Component::Deskflow]);
-    assert_eq!(sup.state(), &RunState::Failed("deskflow-core.exe 崩溃".into()));
+    assert_eq!(
+        sup.state(),
+        &RunState::Failed("deskflow-core.exe 崩溃".into())
+    );
 }
 
 #[test]
 fn restart_replaces_crashed_process_without_touching_healthy_ones() {
     let mut sup = Supervisor::new(FakeSpawner::default());
     sup.start(&controlled_plan()).unwrap();
-    let deskflow_flag = sup.spawner().alive.iter()
+    let deskflow_flag = sup
+        .spawner()
+        .alive
+        .iter()
         .find(|(c, _)| *c == Component::Deskflow)
-        .unwrap().1.clone();
+        .unwrap()
+        .1
+        .clone();
     deskflow_flag.store(false, Ordering::SeqCst);
 
     let crashed = sup.check_health();
@@ -183,10 +211,21 @@ fn restart_replaces_crashed_process_without_touching_healthy_ones() {
 
     let f = sup.spawner();
     // bridge 与 rustdesk 未被重复 spawn；deskflow 被清掉旧的再起新的
-    assert_eq!(f.spawned, vec![Component::Bridge, Component::Deskflow, Component::Rustdesk, Component::Deskflow]);
+    assert_eq!(
+        f.spawned,
+        vec![
+            Component::Bridge,
+            Component::Deskflow,
+            Component::Rustdesk,
+            Component::Deskflow
+        ]
+    );
     assert_eq!(f.terminated, vec![Component::Deskflow]);
     assert_eq!(sup.state(), &RunState::Running);
-    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Rustdesk, Component::Deskflow]);
+    assert_eq!(
+        sup.running_components(),
+        vec![Component::Bridge, Component::Rustdesk, Component::Deskflow]
+    );
 }
 
 #[test]
@@ -203,16 +242,27 @@ fn check_health_on_healthy_supervisor_keeps_running() {
 fn stop_after_restart_terminates_every_live_handle() {
     let mut sup = Supervisor::new(FakeSpawner::default());
     sup.start(&controlled_plan()).unwrap();
-    let flag = sup.spawner().alive.iter()
+    let flag = sup
+        .spawner()
+        .alive
+        .iter()
         .find(|(c, _)| *c == Component::Bridge)
-        .unwrap().1.clone();
+        .unwrap()
+        .1
+        .clone();
     flag.store(false, Ordering::SeqCst);
     let crashed = sup.check_health();
     sup.restart(&crashed, &controlled_plan()).unwrap();
     sup.stop().unwrap();
 
     let f = sup.spawner();
-    assert_eq!(f.terminated.iter().filter(|c| **c == Component::Bridge).count(), 2);
+    assert_eq!(
+        f.terminated
+            .iter()
+            .filter(|c| **c == Component::Bridge)
+            .count(),
+        2
+    );
     assert!(sup.running_components().is_empty());
 }
 
@@ -235,18 +285,28 @@ fn start_skips_missing_optional_components() {
     // 跳过原因如实回显给 UI，不能静默降级
     let status = sup.status();
     assert_eq!(status.skipped.len(), 2);
-    assert!(status.skipped.iter().any(|s| s.contains("deskflow-core.exe")));
+    assert!(status
+        .skipped
+        .iter()
+        .any(|s| s.contains("deskflow-core.exe")));
     assert!(status.skipped.iter().any(|s| s.contains("rustdesk.exe")));
     assert!(status.skipped.iter().all(|s| s.contains("已跳过")));
 }
 
 #[test]
 fn start_fails_closed_when_bridge_missing() {
-    let fake = FakeSpawner { missing: vec![Component::Bridge], ..Default::default() };
+    let fake = FakeSpawner {
+        missing: vec![Component::Bridge],
+        ..Default::default()
+    };
     let mut sup = Supervisor::new(fake);
     let err = sup.start(&controlled_plan()).unwrap_err();
 
-    assert!(err.contains("kvm-bridge.exe"), "错误要指名缺哪个文件：{}", err);
+    assert!(
+        err.contains("kvm-bridge.exe"),
+        "错误要指名缺哪个文件：{}",
+        err
+    );
     assert!(err.contains("画面通道"), "要说清后果：{}", err);
     assert_eq!(sup.state(), &RunState::Failed(err));
     // 一个都不该起，不能半启动
@@ -255,20 +315,29 @@ fn start_fails_closed_when_bridge_missing() {
 
 #[test]
 fn stop_clears_skipped_list() {
-    let fake = FakeSpawner { missing: vec![Component::Rustdesk], ..Default::default() };
+    let fake = FakeSpawner {
+        missing: vec![Component::Rustdesk],
+        ..Default::default()
+    };
     let mut sup = Supervisor::new(fake);
     sup.start(&controlled_plan()).unwrap();
     assert_eq!(sup.status().skipped.len(), 1);
 
     sup.stop().unwrap();
-    assert!(sup.status().skipped.is_empty(), "停止后不应残留上次的跳过信息");
+    assert!(
+        sup.status().skipped.is_empty(),
+        "停止后不应残留上次的跳过信息"
+    );
 }
 
 // ---- 看门狗补盲：缺文件组件就位后补拉 ----
 
 #[test]
 fn deferred_component_is_recorded_after_skip() {
-    let fake = FakeSpawner { missing: vec![Component::Rustdesk], ..Default::default() };
+    let fake = FakeSpawner {
+        missing: vec![Component::Rustdesk],
+        ..Default::default()
+    };
     let mut sup = Supervisor::new(fake);
     sup.start(&controlled_plan()).unwrap();
     assert_eq!(sup.deferred_components(), &[Component::Rustdesk]);
@@ -281,7 +350,10 @@ fn recover_deferred_pulls_up_component_once_file_arrives() {
         ..Default::default()
     });
     sup.start(&controlled_plan()).unwrap();
-    assert_eq!(sup.running_components(), vec![Component::Bridge, Component::Deskflow]);
+    assert_eq!(
+        sup.running_components(),
+        vec![Component::Bridge, Component::Deskflow]
+    );
 
     // 文件仍缺：补拉为空，且保持 Running（降级不是崩溃）。
     assert_eq!(sup.deferred_components(), &[Component::Rustdesk]);
@@ -295,7 +367,10 @@ fn recover_deferred_pulls_up_component_once_file_arrives() {
         sup.running_components(),
         vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]
     );
-    assert!(sup.deferred_components().is_empty(), "补拉成功后不再 deferred");
+    assert!(
+        sup.deferred_components().is_empty(),
+        "补拉成功后不再 deferred"
+    );
     assert!(sup.status().skipped.is_empty(), "补拉后清掉旧的跳过文案");
     assert_eq!(sup.state(), &RunState::Running);
 }

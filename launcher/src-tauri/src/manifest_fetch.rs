@@ -7,7 +7,7 @@
 //! - 防降级：线上 release 版本低于本地时拒绝覆盖（即使 force 也不绕过）。
 
 use crate::component_updater::{missing_source_info, parse_manifest, ComponentManifest};
-use crate::updater::compare_versions;
+use crate::updater::{compare_versions, verify_signature};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
@@ -30,6 +30,21 @@ pub fn validate_manifest_bytes(text: &str) -> Result<ComponentManifest, String> 
         return Err(format!("线上清单合规校验失败：{}", problems.join("；")));
     }
     Ok(manifest)
+}
+
+/// 校验线上清单：先验证签名（覆盖清单原始字节），再走原有 fail-closed 结构校验。
+///
+/// 清单来自 GitHub Releases，一旦被篡改可下发恶意组件 URL 造成供应链 RCE。
+/// 因此线上清单必须先验签再解析；验签失败一律拒绝，绝不"先解析再用"。
+/// `signature` 为 minisign 签名文本，`pubkey` 为 minisign base64 公钥。
+pub fn validate_manifest_signed(
+    text: &str,
+    signature: &str,
+    pubkey: &str,
+) -> Result<ComponentManifest, String> {
+    verify_signature(text.as_bytes(), signature, pubkey)
+        .map_err(|e| format!("线上清单签名验证失败：{}", e))?;
+    validate_manifest_bytes(text)
 }
 
 /// 判断是否需要用线上清单覆盖本地清单。
@@ -60,20 +75,17 @@ pub fn should_replace(
 pub fn save_manifest_atomic(path: &Path, text: &str) -> Result<(), String> {
     // 写入前先校验字节，非法内容绝不落盘。
     parse_manifest(text)?;
-    let parent = path.parent().ok_or_else(|| {
-        format!("清单路径无父目录：{}", path.display())
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("清单路径无父目录：{}", path.display()))?;
     fs::create_dir_all(parent)
         .map_err(|e| format!("创建清单目录 {} 失败：{}", parent.display(), e))?;
     let tmp = path.with_extension("json.part");
-    fs::write(&tmp, text)
-        .map_err(|e| format!("写入临时清单 {} 失败：{}", tmp.display(), e))?;
+    fs::write(&tmp, text).map_err(|e| format!("写入临时清单 {} 失败：{}", tmp.display(), e))?;
     // 回读校验，确认临时文件完整。
     let written = fs::read_to_string(&tmp)
         .map_err(|e| format!("回读临时清单 {} 失败：{}", tmp.display(), e))?;
-    parse_manifest(&written)
-        .map_err(|e| format!("临时清单校验失败，拒绝替换：{}", e))?;
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("原子替换清单 {} 失败：{}", path.display(), e))?;
+    parse_manifest(&written).map_err(|e| format!("临时清单校验失败，拒绝替换：{}", e))?;
+    fs::rename(&tmp, path).map_err(|e| format!("原子替换清单 {} 失败：{}", path.display(), e))?;
     Ok(())
 }

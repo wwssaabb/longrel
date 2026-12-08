@@ -44,7 +44,10 @@ fn version_compare_handles_v_prefix_and_patch() {
     assert!(is_newer("v0.1.10", "v0.1.9"));
     assert!(!is_newer("0.1.0", "0.1.0"));
     assert!(!is_newer("0.1.0", "0.2.0"));
-    assert_eq!(compare_versions("1.2.3", "1.2.4").cmp(&std::cmp::Ordering::Less), std::cmp::Ordering::Equal);
+    assert_eq!(
+        compare_versions("1.2.3", "1.2.4").cmp(&std::cmp::Ordering::Less),
+        std::cmp::Ordering::Equal
+    );
 }
 
 #[test]
@@ -80,13 +83,12 @@ fn valid_signature_verifies_and_tampered_file_fails() {
 fn wrong_public_key_cannot_verify() {
     let kp = KeyPair::generate_unencrypted_keypair().unwrap();
     let other = KeyPair::generate_unencrypted_keypair().unwrap();
-    let sig: SignatureBox = sign(
-        Some(&kp.pk),
-        &kp.sk,
-        Cursor::new(b"payload"),
-        None,
-        None,
+    let sig: SignatureBox =
+        sign(Some(&kp.pk), &kp.sk, Cursor::new(b"payload"), None, None).unwrap();
+    assert!(verify_signature(
+        b"payload",
+        &sig.clone().into_string(),
+        &other.pk.to_base64()
     )
-    .unwrap();
-    assert!(verify_signature(b"payload", &sig.clone().into_string(), &other.pk.to_base64()).is_err());
+    .is_err());
 }

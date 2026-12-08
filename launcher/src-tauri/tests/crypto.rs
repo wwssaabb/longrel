@@ -41,8 +41,12 @@ fn protected_password_as_base64_has_no_plaintext() {
     let b64 = to_base64(&protected.blob);
     assert!(!b64.contains("PlainSecret789"));
     let decoded = from_base64(&b64).unwrap();
-    assert_eq!(unprotect(&kvm_launcher::crypto::ProtectedBlob {
-        blob: decoded,
-        scheme: protected.scheme,
-    }).unwrap(), "PlainSecret789");
+    assert_eq!(
+        unprotect(&kvm_launcher::crypto::ProtectedBlob {
+            blob: decoded,
+            scheme: protected.scheme,
+        })
+        .unwrap(),
+        "PlainSecret789"
+    );
 }

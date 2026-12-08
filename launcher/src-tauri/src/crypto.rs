@@ -27,7 +27,10 @@ mod dpapi {
             cbData: plain.len() as u32,
             pbData: plain.as_ptr() as *mut u8,
         };
-        let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        };
         let ok = unsafe {
             CryptProtectData(
                 &input,
@@ -40,11 +43,18 @@ mod dpapi {
             )
         };
         if ok == 0 {
-            return Err(format!("CryptProtectData 失败: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "CryptProtectData 失败: {}",
+                std::io::Error::last_os_error()
+            ));
         }
-        let bytes = unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        let bytes =
+            unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
         unsafe { LocalFree(output.pbData as *mut std::ffi::c_void) };
-        Ok(ProtectedBlob { blob: bytes, scheme: "dpapi-user" })
+        Ok(ProtectedBlob {
+            blob: bytes,
+            scheme: "dpapi-user",
+        })
     }
 
     pub fn unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
@@ -52,7 +62,10 @@ mod dpapi {
             cbData: blob.len() as u32,
             pbData: blob.as_ptr() as *mut u8,
         };
-        let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        };
         let ok = unsafe {
             CryptUnprotectData(
                 &input,
@@ -65,9 +78,13 @@ mod dpapi {
             )
         };
         if ok == 0 {
-            return Err(format!("CryptUnprotectData 失败: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "CryptUnprotectData 失败: {}",
+                std::io::Error::last_os_error()
+            ));
         }
-        let bytes = unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        let bytes =
+            unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
         unsafe { LocalFree(output.pbData as *mut std::ffi::c_void) };
         Ok(bytes)
     }
@@ -81,7 +98,10 @@ mod fallback {
     pub fn protect(plain: &[u8]) -> Result<ProtectedBlob, String> {
         let mut blob = b"LONGREL-TEST\x00".to_vec();
         blob.extend(plain.iter().rev().map(|b| b ^ 0xA5));
-        Ok(ProtectedBlob { blob, scheme: "reversible-test" })
+        Ok(ProtectedBlob {
+            blob,
+            scheme: "reversible-test",
+        })
     }
 
     pub fn unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
@@ -89,22 +109,34 @@ mod fallback {
         if !blob.starts_with(prefix) {
             return Err("非法测试密文".into());
         }
-        Ok(blob[prefix.len()..].iter().rev().map(|b| b ^ 0xA5).collect())
+        Ok(blob[prefix.len()..]
+            .iter()
+            .rev()
+            .map(|b| b ^ 0xA5)
+            .collect())
     }
 }
 
 pub fn protect(plain: &str) -> Result<ProtectedBlob, String> {
     #[cfg(windows)]
-    { dpapi::protect(plain.as_bytes()) }
+    {
+        dpapi::protect(plain.as_bytes())
+    }
     #[cfg(not(windows))]
-    { fallback::protect(plain.as_bytes()) }
+    {
+        fallback::protect(plain.as_bytes())
+    }
 }
 
 pub fn unprotect(blob: &ProtectedBlob) -> Result<String, String> {
     #[cfg(windows)]
-    { String::from_utf8(dpapi::unprotect(&blob.blob)?).map_err(|e| e.to_string()) }
+    {
+        String::from_utf8(dpapi::unprotect(&blob.blob)?).map_err(|e| e.to_string())
+    }
     #[cfg(not(windows))]
-    { String::from_utf8(fallback::unprotect(&blob.blob)?).map_err(|e| e.to_string()) }
+    {
+        String::from_utf8(fallback::unprotect(&blob.blob)?).map_err(|e| e.to_string())
+    }
 }
 
 /// base64 编码（不引入 crate，用标准字母表手写）。
@@ -118,8 +150,16 @@ pub fn to_base64(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -143,12 +183,24 @@ pub fn from_base64(s: &str) -> Result<Vec<u8>, String> {
     for chunk in bytes.chunks(4) {
         let a = val(chunk[0]).ok_or("非法 base64 字符")? as u32;
         let b = val(chunk[1]).ok_or("非法 base64 字符")? as u32;
-        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2]).ok_or("非法 base64 字符")? as u32 };
-        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3]).ok_or("非法 base64 字符")? as u32 };
+        let c = if chunk[2] == b'=' {
+            0
+        } else {
+            val(chunk[2]).ok_or("非法 base64 字符")? as u32
+        };
+        let d = if chunk[3] == b'=' {
+            0
+        } else {
+            val(chunk[3]).ok_or("非法 base64 字符")? as u32
+        };
         let n = (a << 18) | (b << 12) | (c << 6) | d;
         out.push((n >> 16) as u8);
-        if chunk[2] != b'=' { out.push((n >> 8) as u8); }
-        if chunk[3] != b'=' { out.push(n as u8); }
+        if chunk[2] != b'=' {
+            out.push((n >> 8) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push(n as u8);
+        }
     }
     Ok(out)
 }

@@ -99,13 +99,21 @@ impl Handoff {
         if seq == self.last_seq {
             return None;
         }
-        let target = if self.seat == LOCAL_SEAT { 1 } else { LOCAL_SEAT };
+        let target = if self.seat == LOCAL_SEAT {
+            1
+        } else {
+            LOCAL_SEAT
+        };
         self.switch_to(seq, target)?;
         Some(self.owner)
     }
 
     pub fn on_switch_with_modifiers(&mut self, seq: u64) -> Vec<HandoffEvent> {
-        let target = if self.seat == LOCAL_SEAT { 1 } else { LOCAL_SEAT };
+        let target = if self.seat == LOCAL_SEAT {
+            1
+        } else {
+            LOCAL_SEAT
+        };
         self.on_switch_to_with_modifiers(seq, target)
     }
 

@@ -38,7 +38,9 @@ fn switch_returns_ack_and_state() {
     });
 
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     stream.set_nodelay(true).unwrap();
 
     writeln!(stream, r#"{{"type":"hello","role":"controller","seq":0}}"#).unwrap();
@@ -47,15 +49,49 @@ fn switch_returns_ack_and_state() {
 
     let lines = read_until_ack(stream, 1);
     assert!(
-        lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("ack")
-            && v.get("seq").and_then(|s| s.as_u64()) == Some(1)),
+        lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("ack")
+                && v.get("seq").and_then(|s| s.as_u64()) == Some(1)),
         "缺少 ack: {:?}",
         lines
     );
     assert!(
-        lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
-            && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
+        lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
+                && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
         "缺少 state(remote): {:?}",
+        lines
+    );
+}
+
+#[test]
+fn half_open_control_connection_does_not_block_next_client() {
+    // P0-6 另一半：控制口 accept 循环不能卡在"连上不发数据"的连接上。
+    // 旧实现串行 handle_client + 无限 read_line，第二条连接的 switch 永远收不到；
+    // 新实现每连接独立线程 + 读超时，第二条连接必须正常拿到 ack/state。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let _ = kvm_bridge::serve(listener);
+    });
+
+    // 半开连接：连上后既不发数据，也不关闭。
+    let _idle = TcpStream::connect(addr).unwrap();
+
+    let mut live = TcpStream::connect(addr).unwrap();
+    live.set_read_timeout(Some(Duration::from_millis(1200)))
+        .unwrap();
+    writeln!(live, r#"{{"type":"switch","to":"remote","seq":1}}"#).unwrap();
+    live.flush().unwrap();
+    let lines = read_until_ack(live, 1);
+    assert!(
+        lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("ack")
+                && v.get("seq").and_then(|s| s.as_u64()) == Some(1)),
+        "半开连接不得阻塞控制口后续客户端，实际: {:?}",
         lines
     );
 }
@@ -69,15 +105,19 @@ fn duplicate_seq_is_acked_without_state_change() {
     });
 
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     stream.set_nodelay(true).unwrap();
 
     writeln!(stream, r#"{{"type":"switch","to":"remote","seq":7}}"#).unwrap();
     stream.flush().unwrap();
     let first = read_until_ack(stream.try_clone().unwrap(), 7);
     assert!(
-        first.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
-            && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
+        first
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")
+                && v.get("owner").and_then(|o| o.as_str()) == Some("remote")),
         "首次 switch 应切到 remote: {:?}",
         first
     );
@@ -120,24 +160,32 @@ fn duplicate_seq_across_connections_is_acked_without_state_change() {
 
     // 第一次连接：switch seq=5
     let mut first = TcpStream::connect(addr).unwrap();
-    first.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    first
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     writeln!(first, r#"{{"type":"switch","to":"remote","seq":5}}"#).unwrap();
     first.flush().unwrap();
     let first_lines = read_until_ack(first, 5);
     assert!(
-        first_lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")),
+        first_lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")),
         "首次 switch 应产生 state: {:?}",
         first_lines
     );
 
     // 第二次连接重发 seq=5（模拟 D9 hook 重发）
     let mut second = TcpStream::connect(addr).unwrap();
-    second.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    second
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     writeln!(second, r#"{{"type":"switch","to":"remote","seq":5}}"#).unwrap();
     second.flush().unwrap();
     let duplicate_lines = read_until_ack(second, 5);
     assert!(
-        !duplicate_lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")),
+        !duplicate_lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("state")),
         "跨连接重复 seq 不应再产生 state: {:?}",
         duplicate_lines
     );
@@ -153,20 +201,30 @@ fn keyup_before_switch_releases_modifier_on_remote() {
 
     // D9 hook 顺序：keyup ctrl(seq=1) → switch remote(seq=2)，各占一条新连接
     let mut keyup_stream = TcpStream::connect(addr).unwrap();
-    keyup_stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    keyup_stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     writeln!(keyup_stream, r#"{{"type":"keyup","key":"ctrl","seq":1}}"#).unwrap();
     keyup_stream.flush().unwrap();
     let _ = read_until_ack(keyup_stream, 1);
 
     let mut switch_stream = TcpStream::connect(addr).unwrap();
-    switch_stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    writeln!(switch_stream, r#"{{"type":"switch","to":"remote","seq":2}}"#).unwrap();
+    switch_stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    writeln!(
+        switch_stream,
+        r#"{{"type":"switch","to":"remote","seq":2}}"#
+    )
+    .unwrap();
     switch_stream.flush().unwrap();
     let lines = read_until_ack(switch_stream, 2);
 
     assert!(
-        lines.iter().any(|v| v.get("type").and_then(|t| t.as_str()) == Some("keyup")
-            && v.get("key").and_then(|k| k.as_str()) == Some("ctrl")),
+        lines
+            .iter()
+            .any(|v| v.get("type").and_then(|t| t.as_str()) == Some("keyup")
+                && v.get("key").and_then(|k| k.as_str()) == Some("ctrl")),
         "switch 应回送 keyup(ctrl) 以释放远端残留修饰键: {:?}",
         lines
     );

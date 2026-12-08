@@ -12,7 +12,7 @@
 //! - 滚轮用 `keys` 里的保留码承载（协议 `AppInput` 没有 wheel 字段），识别后
 //!   转成 Wheel 动作，且不进入按键状态（滚轮是瞬时事件，没有按下/抬起）。
 
-use kvm_mapping::{AppInput, Normalized, Rect, WindowInfo, to_sendinput, window_to_host};
+use kvm_mapping::{to_sendinput, window_to_host, AppInput, Normalized, Rect, WindowInfo};
 
 /// 滚轮保留码：前端把滚轮事件塞进 `keys`，避免改动 AppInput 协议结构。
 /// 选 0xFFFF_FFFx 段——正常 VK 码不会落到这里。
@@ -169,15 +169,24 @@ mod tests {
     #[test]
     fn first_cursor_sample_moves_then_same_position_is_idempotent() {
         let mut d = InputDelta::new();
-        assert_eq!(d.diff(Some(n(100, 200)), 0, &[]), vec![InjectAction::Move { x: 100, y: 200 }]);
-        assert!(d.diff(Some(n(100, 200)), 0, &[]).is_empty(), "相同位置不得重复移动");
+        assert_eq!(
+            d.diff(Some(n(100, 200)), 0, &[]),
+            vec![InjectAction::Move { x: 100, y: 200 }]
+        );
+        assert!(
+            d.diff(Some(n(100, 200)), 0, &[]).is_empty(),
+            "相同位置不得重复移动"
+        );
     }
 
     #[test]
     fn cursor_change_emits_move() {
         let mut d = InputDelta::new();
         d.diff(Some(n(100, 200)), 0, &[]);
-        assert_eq!(d.diff(Some(n(150, 210)), 0, &[]), vec![InjectAction::Move { x: 150, y: 210 }]);
+        assert_eq!(
+            d.diff(Some(n(150, 210)), 0, &[]),
+            vec![InjectAction::Move { x: 150, y: 210 }]
+        );
     }
 
     #[test]
@@ -295,8 +304,18 @@ mod tests {
         let mut d = InputDelta::new();
         // 窗口在桌面 (100,200)，尺寸 800×600；桌面 1920×1080。
         // 点窗口正中 → 屏幕 (500,500) → 归一化约 (500/1919, 500/1079)*65535。
-        let rect = Rect { x: 100, y: 200, w: 800, h: 600 };
-        let bounds = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let rect = Rect {
+            x: 100,
+            y: 200,
+            w: 800,
+            h: 600,
+        };
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         let actions = plan_input(&mut d, &app_input(0.5, 0.5, 0, &[]), rect, bounds);
         let InjectAction::Move { x, y } = actions[0] else {
             panic!("应有光标移动动作");
@@ -309,8 +328,18 @@ mod tests {
     #[test]
     fn plan_input_fails_closed_on_zero_bounds_or_rect() {
         let mut d = InputDelta::new();
-        let good = Rect { x: 0, y: 0, w: 800, h: 600 };
-        let zero = Rect { x: 0, y: 0, w: 0, h: 0 };
+        let good = Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600,
+        };
+        let zero = Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
         assert!(plan_input(&mut d, &app_input(0.5, 0.5, 1, &[]), good, zero).is_empty());
         assert!(plan_input(&mut d, &app_input(0.5, 0.5, 1, &[]), zero, good).is_empty());
     }
@@ -318,8 +347,18 @@ mod tests {
     #[test]
     fn plan_input_keeps_diff_semantics_across_frames() {
         let mut d = InputDelta::new();
-        let rect = Rect { x: 0, y: 0, w: 800, h: 600 };
-        let bounds = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600,
+        };
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         let down = plan_input(&mut d, &app_input(0.5, 0.5, 1, &[65]), rect, bounds);
         assert!(down.contains(&InjectAction::ButtonDown(0)));
         assert!(down.contains(&InjectAction::KeyDown(65)));

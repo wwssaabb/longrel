@@ -38,12 +38,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sk = secret_box.into_secret_key(Some(password))?;
     let pk = minisign::PublicKey::from_secret_key(&sk)?;
 
-    let sig = sign(Some(&pk), &sk, Cursor::new(&data), Some("Longrel update"), None)?;
+    let sig = sign(
+        Some(&pk),
+        &sk,
+        Cursor::new(&data),
+        Some("Longrel update"),
+        None,
+    )?;
     let sig_text = sig.into_string();
-    let filename = zip
-        .file_name()
-        .ok_or("zip 路径无文件名")?
-        .to_string_lossy();
+    let filename = zip.file_name().ok_or("zip 路径无文件名")?.to_string_lossy();
     let sig_path = zip.with_extension("sig");
     std::fs::write(&sig_path, &sig_text)?;
 
@@ -67,8 +70,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&out, serde_json::to_string_pretty(&manifest)?)?;
 
     // 用与运行时相同的验签函数自检，防止发版配置与校验逻辑漂移。
-    kvm_launcher::updater::verify_signature(&data, &manifest.platforms[WINDOWS_TARGET].signature, &pk.to_base64())?;
-    println!("已生成：{} / {}", Path::new(&sig_path).display(), out.display());
+    kvm_launcher::updater::verify_signature(
+        &data,
+        &manifest.platforms[WINDOWS_TARGET].signature,
+        &pk.to_base64(),
+    )?;
+    println!(
+        "已生成：{} / {}",
+        Path::new(&sig_path).display(),
+        out.display()
+    );
     Ok(())
 }
 

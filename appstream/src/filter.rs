@@ -43,9 +43,17 @@ pub const MIN_MAPPABLE_HEIGHT: u32 = 120;
 /// 是用户正经要映射的对象，而桌面本体（`Program Manager`）已经被 WS_EX_TOOLWINDOW
 /// 规则排掉了，不需要靠进程名连带误伤。
 pub const DEFAULT_SYSTEM_EXCLUDES: &[&str] = &[
-    "dwm.exe", "svchost.exe", "csrss.exe", "searchhost.exe",
-    "sihost.exe", "startmenuexperiencehost.exe", "shellapplicationmanager.exe",
-    "winlogon.exe", "lsass.exe", "services.exe", "fontdrvhost.exe",
+    "dwm.exe",
+    "svchost.exe",
+    "csrss.exe",
+    "searchhost.exe",
+    "sihost.exe",
+    "startmenuexperiencehost.exe",
+    "shellapplicationmanager.exe",
+    "winlogon.exe",
+    "lsass.exe",
+    "services.exe",
+    "fontdrvhost.exe",
 ];
 
 /// 本产品自身的进程：把启动器窗口列进“可映射应用”没有意义（自己映射自己）。
@@ -91,7 +99,10 @@ fn basename_lower(path: &str) -> String {
 /// 口径是**“有任务栏按钮的应用窗口”**，不追求列出所有可见窗口：
 /// 用户要的是“在系统底部栏上的应用”，所以托盘态、桌面小组件、吉祥物、
 /// 对话框/子面板一律不列。
-pub fn filter_windows(candidates: Vec<CandidateWindow>, whitelist: &PublishedWhitelist) -> Vec<WindowInfo> {
+pub fn filter_windows(
+    candidates: Vec<CandidateWindow>,
+    whitelist: &PublishedWhitelist,
+) -> Vec<WindowInfo> {
     candidates
         .into_iter()
         .filter(|c| {
@@ -147,7 +158,12 @@ mod tests {
                 id: WindowId(pid as u64),
                 title: title.into(),
                 pid,
-                rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
                 dpi: 96,
             },
             exe: exe.into(),
@@ -199,7 +215,10 @@ mod tests {
         let mut secure = candidate("UAC", 3, "app.exe");
         secure.secure_desktop = true;
         let ok = candidate("正常", 4, "app.exe");
-        let out = filter_windows(vec![hidden, min, secure, ok], &PublishedWhitelist::default());
+        let out = filter_windows(
+            vec![hidden, min, secure, ok],
+            &PublishedWhitelist::default(),
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].title, "正常");
     }
@@ -228,7 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn display_label_disambiguates_duplicate_titles() {        let info = candidate("无标题", 1234, "chrome.exe").info;
+    fn display_label_disambiguates_duplicate_titles() {
+        let info = candidate("无标题", 1234, "chrome.exe").info;
         assert_eq!(display_label(&info, false), "无标题");
         assert_eq!(display_label(&info, true), "无标题 (PID 1234)");
     }

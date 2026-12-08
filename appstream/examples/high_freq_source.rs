@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, PeekMessageW,
     PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage, CW_USEDEFAULT, MSG, PM_REMOVE,
-    SW_SHOW, WNDCLASSW, WM_DESTROY, WM_PAINT, WM_QUIT, WS_OVERLAPPEDWINDOW,
+    SW_SHOW, WM_DESTROY, WM_PAINT, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 static COLOR: AtomicU32 = AtomicU32::new(0);
@@ -80,7 +80,11 @@ fn main() {
         )
         .expect("CreateWindowExW 失败");
         let _ = ShowWindow(hwnd, SW_SHOW);
-        println!("高频源窗口 hwnd={} pid={}", hwnd.0 as u64, std::process::id());
+        println!(
+            "高频源窗口 hwnd={} pid={}",
+            hwnd.0 as u64,
+            std::process::id()
+        );
         // DWM 实际合成帧率：EnumDisplaySettings 报的 165Hz 只是显示模式，
         // 远程会话/省电时 DWM 可能仍按 60Hz 合成，WGC 就拿不到高刷帧。
         let mut timing = DWM_TIMING_INFO::default();
@@ -114,7 +118,10 @@ fn main() {
             let _ = InvalidateRect(Some(hwnd), None, false);
             if report.elapsed() >= Duration::from_secs(2) {
                 let n = PAINTS.swap(0, Ordering::Relaxed);
-                println!("源窗口 WM_PAINT {:.1}/s", n as f64 / report.elapsed().as_secs_f64());
+                println!(
+                    "源窗口 WM_PAINT {:.1}/s",
+                    n as f64 / report.elapsed().as_secs_f64()
+                );
                 report = std::time::Instant::now();
             }
             // 不让这个进程把整个 CPU 吃满；1000 次/秒足够喂饱 165Hz 合成。

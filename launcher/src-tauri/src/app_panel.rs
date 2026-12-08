@@ -107,7 +107,9 @@ pub fn parse_app_reply(value: &Value, seq: u64) -> AppReply {
             let windows = value
                 .get("windows")
                 .and_then(Value::as_array)
-                .and_then(|a| serde_json::from_value::<Vec<WindowInfo>>(Value::Array(a.clone())).ok());
+                .and_then(|a| {
+                    serde_json::from_value::<Vec<WindowInfo>>(Value::Array(a.clone())).ok()
+                });
             match windows {
                 Some(w) => AppReply::Windows(w),
                 None => AppReply::Error("invalid_window_list".to_string()),
@@ -204,26 +206,30 @@ impl AppPanel {
         let (list_state, notice_key) = if self.has_real_list() {
             ("ready", None)
         } else {
-            (
-                "unavailable",
-                Some("AppListNoProvider".to_string()),
-            )
+            ("unavailable", Some("AppListNoProvider".to_string()))
         };
         PanelView {
             selected_seat: self.state.selected_seat,
-            peers: peers.iter().map(|p| PeerView {
-                seat: p.seat,
-                name: p.name.clone(),
-                address: p.address.clone(),
-                connected: p.connected,
-                // device_id 只做归属匹配，不显示；本机取 PanelState 的自生成 GUID。
-                device_id: if p.seat == 0 {
-                    self.state.local_device_id.clone()
-                } else {
-                    config.seats.iter().find(|s| s.seat == p.seat)
-                        .map(|s| s.device_id.clone()).unwrap_or_default()
-                },
-            }).collect(),
+            peers: peers
+                .iter()
+                .map(|p| PeerView {
+                    seat: p.seat,
+                    name: p.name.clone(),
+                    address: p.address.clone(),
+                    connected: p.connected,
+                    // device_id 只做归属匹配，不显示；本机取 PanelState 的自生成 GUID。
+                    device_id: if p.seat == 0 {
+                        self.state.local_device_id.clone()
+                    } else {
+                        config
+                            .seats
+                            .iter()
+                            .find(|s| s.seat == p.seat)
+                            .map(|s| s.device_id.clone())
+                            .unwrap_or_default()
+                    },
+                })
+                .collect(),
             windows,
             mounted: mounted_id,
             switch_hint: self.state.switch_hint().map(|s| s.to_string()),
@@ -270,7 +276,12 @@ mod tests {
             id: WindowId(id),
             title: title.to_string(),
             pid,
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
             dpi: 96,
         }
     }
@@ -278,13 +289,19 @@ mod tests {
     #[test]
     fn local_device_id_uses_seat_zero_guid() {
         assert_eq!(local_device_id(&config()), "guid-local");
-        assert_eq!(local_device_id(&AppConfig::default()), "local-device-unbound");
+        assert_eq!(
+            local_device_id(&AppConfig::default()),
+            "local-device-unbound"
+        );
     }
 
     #[test]
     fn peers_are_sorted_and_carry_real_status() {
         let peers = peers_from_config(&config());
-        assert_eq!(peers.iter().map(|p| p.seat).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            peers.iter().map(|p| p.seat).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         assert_eq!(peers[1].name, "办公台式");
         assert_eq!(peers[1].address, "192.168.1.20");
         assert!(peers[2].connected == false);
@@ -335,13 +352,22 @@ mod tests {
     #[test]
     fn replies_only_apply_matching_seq() {
         let v = serde_json::json!({"type":"app_windows","seq":7,"windows":[win(1,"w",1)]});
-        assert_eq!(parse_app_reply(&v, 7), AppReply::Windows(vec![win(1, "w", 1)]));
+        assert_eq!(
+            parse_app_reply(&v, 7),
+            AppReply::Windows(vec![win(1, "w", 1)])
+        );
         assert_eq!(parse_app_reply(&v, 8), AppReply::Ignored);
         let e = serde_json::json!({"type":"app_error","reason":"no_window_provider","seq":7});
-        assert_eq!(parse_app_reply(&e, 7), AppReply::Error("no_window_provider".to_string()));
+        assert_eq!(
+            parse_app_reply(&e, 7),
+            AppReply::Error("no_window_provider".to_string())
+        );
         let ack = serde_json::json!({"type":"app_ack","seq":7});
         assert_eq!(parse_app_reply(&ack, 7), AppReply::Ack);
-        assert_eq!(parse_app_reply(&serde_json::json!({}), 7), AppReply::Ignored);
+        assert_eq!(
+            parse_app_reply(&serde_json::json!({}), 7),
+            AppReply::Ignored
+        );
     }
 
     #[test]

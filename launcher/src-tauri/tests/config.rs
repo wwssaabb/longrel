@@ -1,7 +1,7 @@
+use kvm_handoff::{Seat, SeatTable};
 use kvm_launcher::config::{
     config_from_json, config_to_json, seats_from_config, seats_to_config, AppConfig, SeatEntry,
 };
-use kvm_handoff::{Seat, SeatTable};
 
 #[test]
 fn default_config_matches_ui_keys() {

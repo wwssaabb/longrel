@@ -105,8 +105,7 @@ pub fn save_downloaded_asset(task: &DownloadTask, data: &[u8]) -> Result<(), Str
             .map_err(|e| format!("创建 staging 目录 {} 失败：{}", parent.display(), e))?;
     }
     let tmp = task.dest.with_extension(format!("{}.part", task.asset));
-    fs::write(&tmp, data)
-        .map_err(|e| format!("写入临时文件 {} 失败：{}", tmp.display(), e))?;
+    fs::write(&tmp, data).map_err(|e| format!("写入临时文件 {} 失败：{}", tmp.display(), e))?;
     if task.dest.exists() {
         fs::remove_file(&task.dest)
             .map_err(|e| format!("删除旧资产 {} 失败：{}", task.dest.display(), e))?;

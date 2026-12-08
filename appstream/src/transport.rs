@@ -84,9 +84,8 @@ pub fn decode_header(bytes: &[u8]) -> Option<FrameHeader> {
     if bytes.len() < HEADER_LEN {
         return None;
     }
-    let codec = PayloadCodec::from_magic(u32::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-    ]))?;
+    let codec =
+        PayloadCodec::from_magic(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))?;
     let payload_len = u32::from_be_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]);
     if payload_len > MAX_FRAME_BYTES {
         return None;

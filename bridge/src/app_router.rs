@@ -11,10 +11,9 @@
 //! 跨连接 seq 去重：app 消息走独立的 `ProtocolSession.last_seq`，与 bridge 主
 //! `BridgeState.last_seq` 隔离，避免应用映射消息意外推进 KVM seq 水位。
 
-use kvm_appstream::{
-    AppMessage, ProtocolEffect, ProtocolSession, WindowId, WindowInfo,
-};
+use kvm_appstream::{AppMessage, ProtocolEffect, ProtocolSession, WindowId, WindowInfo};
 use serde_json::Value;
+use std::sync::Mutex;
 
 /// 窗口清单提供者：由宿主侧（A 机采集端）实现真枚举。
 /// bridge 纯逻辑 crate 不依赖 Win32——通过 trait 注入，测试可用 mock。
@@ -44,13 +43,20 @@ pub struct AppRouteResult {
 
 impl Default for AppRouteResult {
     fn default() -> Self {
-        Self { responses: Vec::new(), effects: Vec::new() }
+        Self {
+            responses: Vec::new(),
+            effects: Vec::new(),
+        }
     }
 }
 
 /// 应用映射路由器。包住 ProtocolSession，按 seq 幂等。
+///
+/// P0-7：会话状态用短临界区 Mutex 保护，`route` 是 `&self`；慢速
+/// `window_provider.list_windows()`（Win32 EnumWindows）在**任何锁外**执行。
+/// 调用方可以直接用 `Arc<AppRouter>` 跨连接共享，不必再套外层大锁。
 pub struct AppRouter {
-    session: ProtocolSession,
+    session: Mutex<ProtocolSession>,
     /// None = A 机未接采集端：app_list 明确报 no_window_provider，不返回假清单。
     window_provider: Option<std::sync::Arc<dyn WindowListProvider>>,
 }
@@ -63,7 +69,10 @@ impl Default for AppRouter {
 
 impl AppRouter {
     pub fn new() -> Self {
-        Self { session: ProtocolSession::new(), window_provider: None }
+        Self {
+            session: Mutex::new(ProtocolSession::new()),
+            window_provider: None,
+        }
     }
 
     /// 注入窗口清单提供者（A 机采集端）。未注入时 app_list 走 fail-closed。
@@ -81,7 +90,10 @@ impl AppRouter {
     }
 
     /// 路由一条完整 JSON 消息。解析失败返回 `error` 响应，不改变会话状态。
-    pub fn route(&mut self, value: &Value) -> AppRouteResult {
+    ///
+    /// 会话锁只在状态转移期间持有，随后立即释放；`app_list` 的窗口枚举
+    /// 在锁外完成，枚举慢不会阻塞其它协议操作。
+    pub fn route(&self, value: &Value) -> AppRouteResult {
         let msg: AppMessage = match serde_json::from_value(value.clone()) {
             Ok(m) => m,
             Err(e) => {
@@ -96,7 +108,10 @@ impl AppRouter {
         };
         let seq = msg.seq();
         let is_app_list = matches!(msg, AppMessage::AppList { .. });
-        let effect = self.session.handle(&msg);
+        let effect = {
+            let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            session.handle(&msg)
+        }; // 会话锁在此释放；下面的慢枚举绝不在锁内
         let mut result = AppRouteResult::default();
         match effect {
             ProtocolEffect::Reject(reason) => {
@@ -109,7 +124,7 @@ impl AppRouter {
                 result.effects.push(other);
                 if is_app_list {
                     // app_list 特殊：有 provider 时回真实清单（app_windows），否则明确报错。
-                    match &self.window_provider {
+                    match self.window_provider.as_ref() {
                         Some(p) => {
                             let windows = p.list_windows();
                             result.responses.push(serde_json::json!({
@@ -140,7 +155,11 @@ impl AppRouter {
 
     /// 当前会话快照（供诊断/UI）。
     pub fn snapshot(&self) -> (String, Option<u64>) {
-        let (mode, mounted) = self.session.snapshot();
+        let (mode, mounted) = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
         let name = match mode {
             kvm_appstream::SessionMode::Local => "local",
             kvm_appstream::SessionMode::RemoteFull => "remote_full",
@@ -153,6 +172,70 @@ impl AppRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn slow_window_enumeration_does_not_block_other_router_operations() {
+        // P0-7：EnumWindows 慢枚举不能在共享锁内执行。这里用故意慢 700ms 的
+        // mock provider 占住一次 app_list，同时从另一条路径路由 app_attach；
+        // 若枚举在锁内，第二次调用会被阻塞超过 300ms。
+        struct SlowProvider {
+            started: Arc<AtomicBool>,
+        }
+        impl WindowListProvider for SlowProvider {
+            fn list_windows(&self) -> Vec<WindowInfo> {
+                use kvm_appstream::{Rect, WindowId};
+                self.started.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(700));
+                vec![WindowInfo {
+                    id: WindowId(42),
+                    title: "慢窗口".into(),
+                    pid: 7,
+                    rect: Rect {
+                        x: 0,
+                        y: 0,
+                        w: 640,
+                        h: 480,
+                    },
+                    dpi: 96,
+                }]
+            }
+        }
+
+        let started = Arc::new(AtomicBool::new(false));
+        let router = Arc::new(
+            AppRouter::new().with_window_provider(Arc::new(SlowProvider {
+                started: Arc::clone(&started),
+            })),
+        );
+        let slow_router = Arc::clone(&router);
+        let slow = thread::spawn(move || {
+            let out = slow_router.route(&serde_json::json!({"type": "app_list", "seq": 1}));
+            assert_eq!(out.responses[1]["type"], "app_windows");
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(started.load(Ordering::SeqCst), "慢枚举应已进入 provider");
+
+        let begin = Instant::now();
+        let other = router.route(&serde_json::json!({
+            "type": "app_attach", "window_id": 9, "seq": 2
+        }));
+        let elapsed = begin.elapsed();
+        assert!(other.effects.contains(&ProtocolEffect::Attach(WindowId(9))));
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "慢枚举期间其它路由操作不应被阻塞，实际耗时 {:?}",
+            elapsed
+        );
+        slow.join().unwrap();
+    }
 
     #[test]
     fn detects_app_messages_by_prefix() {
@@ -177,8 +260,16 @@ mod tests {
         use kvm_appstream::{Rect, WindowId};
         let provider = FnWindowListProvider(|| {
             vec![WindowInfo {
-                id: WindowId(42), title: "记事本".into(), pid: 7,
-                rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
+                id: WindowId(42),
+                title: "记事本".into(),
+                pid: 7,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
+                dpi: 96,
             }]
         });
         let mut r = AppRouter::new().with_window_provider(std::sync::Arc::new(provider));
@@ -229,14 +320,18 @@ mod tests {
         let f = r.route(&serde_json::json!({
             "type": "app_focus", "window_id": 42, "focused": true, "seq": 2
         }));
-        assert!(f.effects.contains(&ProtocolEffect::FocusEnter(WindowId(42))));
+        assert!(f
+            .effects
+            .contains(&ProtocolEffect::FocusEnter(WindowId(42))));
         let i = r.route(&serde_json::json!({
             "type": "app_input", "window_id": 42, "nx": 0.5, "ny": 0.5,
             "buttons": 1, "keys": [65], "seq": 3
         }));
         assert!(
-            i.effects.contains(&ProtocolEffect::ForwardInput(WindowId(42))),
-            "focus 后的输入必须被放行，实际 effects={:?}", i.effects
+            i.effects
+                .contains(&ProtocolEffect::ForwardInput(WindowId(42))),
+            "focus 后的输入必须被放行，实际 effects={:?}",
+            i.effects
         );
         assert!(i.responses.iter().all(|v| v["type"] != "app_error"));
     }

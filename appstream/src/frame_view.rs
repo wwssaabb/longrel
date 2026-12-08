@@ -34,7 +34,12 @@ pub struct RenderConfig {
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self { host: "127.0.0.1".to_string(), port: RENDER_PORT, max_width: 1280, jpeg_quality: 70 }
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: RENDER_PORT,
+            max_width: 1280,
+            jpeg_quality: 70,
+        }
     }
 }
 
@@ -96,7 +101,12 @@ pub struct ScaledRgb {
 ///
 /// 只做最近邻：远程应用是"看清界面"，双线性会糊文字且慢一倍。源比目标窄时不放大
 /// （放大只会浪费带宽并让文字发虚）。
-pub fn downscale_bgra(src: &[u8], width: u32, height: u32, max_width: u32) -> Result<ScaledRgb, String> {
+pub fn downscale_bgra(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+) -> Result<ScaledRgb, String> {
     if width == 0 || height == 0 {
         return Err(format!("帧尺寸非法：{}×{}", width, height));
     }
@@ -122,10 +132,18 @@ pub fn downscale_bgra(src: &[u8], width: u32, height: u32, max_width: u32) -> Re
     };
     let mut rgb = Vec::with_capacity(out_w as usize * out_h as usize * 3);
     for y in 0..out_h {
-        let sy = if out_h == height { y } else { (y as u64 * height as u64 / out_h as u64) as u32 };
+        let sy = if out_h == height {
+            y
+        } else {
+            (y as u64 * height as u64 / out_h as u64) as u32
+        };
         let row = sy as usize * width as usize * 4;
         for x in 0..out_w {
-            let sx = if out_w == width { x } else { (x as u64 * width as u64 / out_w as u64) as u32 };
+            let sx = if out_w == width {
+                x
+            } else {
+                (x as u64 * width as u64 / out_w as u64) as u32
+            };
             let i = row + sx as usize * 4;
             // BGRA → RGB
             rgb.push(src[i + 2]);
@@ -133,7 +151,11 @@ pub fn downscale_bgra(src: &[u8], width: u32, height: u32, max_width: u32) -> Re
             rgb.push(src[i]);
         }
     }
-    Ok(ScaledRgb { width: out_w, height: out_h, rgb })
+    Ok(ScaledRgb {
+        width: out_w,
+        height: out_h,
+        rgb,
+    })
 }
 
 /// 被映射窗口高亮框的颜色（0x00RRGGBB），共享给采集线程。
@@ -210,7 +232,12 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: u8) -> Result<V
     let mut out = Vec::new();
     let encoder = jpeg_encoder::Encoder::new(&mut out, quality);
     encoder
-        .encode(rgb, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+        .encode(
+            rgb,
+            width as u16,
+            height as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
         .map_err(|e| format!("JPEG 编码失败：{}", e))?;
     Ok(out)
 }
@@ -237,7 +264,12 @@ pub fn to_render_frame(
         PayloadCodec::Bgra8 => {
             let scaled = downscale_bgra(payload, header.cw, header.ch, cfg.max_width)?;
             let jpeg = encode_jpeg(&scaled.rgb, scaled.width, scaled.height, cfg.jpeg_quality)?;
-            Ok(RenderFrame { seq: header.seq, width: scaled.width, height: scaled.height, jpeg })
+            Ok(RenderFrame {
+                seq: header.seq,
+                width: scaled.width,
+                height: scaled.height,
+                jpeg,
+            })
         }
         PayloadCodec::Jpeg => {
             if header.cw == 0 || header.ch == 0 {
@@ -444,7 +476,10 @@ fn run_receiver(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
 }
 
 fn is_timeout(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
@@ -467,7 +502,11 @@ mod tests {
     }
 
     fn solid_bgra(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
-        px.iter().copied().cycle().take(w as usize * h as usize * 4).collect()
+        px.iter()
+            .copied()
+            .cycle()
+            .take(w as usize * h as usize * 4)
+            .collect()
     }
 
     fn header(seq: u64, cw: u32, ch: u32, len: usize) -> FrameHeader {
@@ -483,7 +522,10 @@ mod tests {
     }
 
     fn jpeg_header(seq: u64, cw: u32, ch: u32, len: usize) -> FrameHeader {
-        FrameHeader { codec: PayloadCodec::Jpeg, ..header(seq, cw, ch, len) }
+        FrameHeader {
+            codec: PayloadCodec::Jpeg,
+            ..header(seq, cw, ch, len)
+        }
     }
 
     /// 采集端已编码的帧必须**原样透传**：字节一个都不能变。
@@ -562,7 +604,11 @@ mod tests {
         let jpeg = encode_jpeg(&rgb, 32, 32, 70).unwrap();
         assert!(jpeg.len() > 100, "JPEG 不应是空壳");
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "JPEG 必须含 SOI 标记");
-        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9], "JPEG 必须含 EOI 标记");
+        assert_eq!(
+            &jpeg[jpeg.len() - 2..],
+            &[0xFF, 0xD9],
+            "JPEG 必须含 EOI 标记"
+        );
     }
 
     #[test]
@@ -611,7 +657,10 @@ mod tests {
         let payload = solid_bgra(64, 64, bgra_pixel(1, 2, 3));
         view.ingest(&header(5, 64, 64, payload.len()), &payload);
         assert!(view.next(0, Duration::from_millis(0)).is_some());
-        assert!(view.next(5, Duration::from_millis(0)).is_none(), "同一 seq 不得重复投递");
+        assert!(
+            view.next(5, Duration::from_millis(0)).is_none(),
+            "同一 seq 不得重复投递"
+        );
     }
 
     #[test]
@@ -661,8 +710,20 @@ mod tests {
         assert_eq!(parse_border_color("#ff5500"), Some(0xFF5500));
         assert_eq!(parse_border_color("ff5500"), Some(0xFF5500));
         assert_eq!(parse_border_color("  #00FF88  "), Some(0x00FF88));
-        for bad in ["", "#fff", "red", "#12345g", "#1234567", "#ff5500;background:x"] {
-            assert_eq!(parse_border_color(bad), None, "非法颜色必须 fail-closed: {}", bad);
+        for bad in [
+            "",
+            "#fff",
+            "red",
+            "#12345g",
+            "#1234567",
+            "#ff5500;background:x",
+        ] {
+            assert_eq!(
+                parse_border_color(bad),
+                None,
+                "非法颜色必须 fail-closed: {}",
+                bad
+            );
         }
     }
 
@@ -671,8 +732,19 @@ mod tests {
         // 改色来自设置页字符串，不能让带脚本/换行的输入蒙混成合法颜色。
         assert_eq!(parse_border_color("#00ffFF"), Some(0x00FFFF));
         assert_eq!(parse_border_color("#ABCDEF"), Some(0xABCDEF));
-        for bad in ["#ff5500\n#000000", "#ff5500;background:x", "0xff5500", "#１２３４５６", "##abcdef"] {
-            assert_eq!(parse_border_color(bad), None, "非法颜色必须 fail-closed: {}", bad);
+        for bad in [
+            "#ff5500\n#000000",
+            "#ff5500;background:x",
+            "0xff5500",
+            "#１２３４５６",
+            "##abcdef",
+        ] {
+            assert_eq!(
+                parse_border_color(bad),
+                None,
+                "非法颜色必须 fail-closed: {}",
+                bad
+            );
         }
     }
 

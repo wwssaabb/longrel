@@ -177,7 +177,8 @@ pub struct UpdatePlan {
 ///
 /// RustDesk 策略：清单版本必须与 `RUSTDESK_LOCKED_VERSION` 一致，否则 blocker；
 /// 版本切换必须 `auto_update && c15_verified`，否则跳过并说明原因。
-/// Deskflow 策略：本地重编产物必须有 SHA-256，否则 blocker（无校验不替换）。
+/// SHA-256 策略：所有需要替换的组件必须有 SHA-256，否则 blocker（无校验不替换）。
+/// Deskflow 作为本地重编产物另在 `missing_source_info` 中强制校验占位符。
 pub fn build_update_plan(
     current: &BTreeMap<String, String>,
     desired: &ComponentManifest,
@@ -185,7 +186,7 @@ pub fn build_update_plan(
 ) -> UpdatePlan {
     let mut actions = Vec::new();
     let mut skipped = Vec::new();
-    let mut warnings = Vec::new();
+    let warnings = Vec::new();
     let mut blockers = Vec::new();
 
     for (name, entry) in &desired.components {
@@ -216,7 +217,8 @@ pub fn build_update_plan(
                     component: name.clone(),
                     current: cur,
                     desired: entry.version.clone(),
-                    reason: "RustDesk 默认锁定，不跟随官方升级（配置格式变化会导致直连失效）".to_string(),
+                    reason: "RustDesk 默认锁定，不跟随官方升级（配置格式变化会导致直连失效）"
+                        .to_string(),
                 });
                 continue;
             }
@@ -258,10 +260,8 @@ pub fn build_update_plan(
             continue;
         }
         if entry.sha256.is_none() {
-            warnings.push(format!(
-                "组件 {} 未提供 SHA-256，替换前无法校验完整性",
-                name
-            ));
+            blockers.push(format!("组件 {} 未提供 SHA-256，拒绝无校验替换", name));
+            continue;
         }
 
         let kind = if cur.is_empty() {
@@ -349,8 +349,8 @@ pub fn restart_order() -> Vec<&'static str> {
 
 /// 计算文件 SHA-256（小写十六进制）。
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|e| format!("无法读取 {}：{}", path.display(), e))?;
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("无法读取 {}：{}", path.display(), e))?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)
         .map_err(|e| format!("计算 {} 哈希失败：{}", path.display(), e))?;
@@ -361,7 +361,10 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 pub fn check_file_hash(path: &Path, expected: &str) -> Result<(), String> {
     let expected = expected.trim();
     if is_placeholder(expected) {
-        return Err(format!("{} 的期望哈希是占位符，拒绝替换（请填实际 SHA-256）", path.display()));
+        return Err(format!(
+            "{} 的期望哈希是占位符，拒绝替换（请填实际 SHA-256）",
+            path.display()
+        ));
     }
     let actual = sha256_file(path)?;
     if !actual.eq_ignore_ascii_case(expected) {
@@ -402,16 +405,14 @@ pub fn replace_binary(
     let tmp = dest.with_extension("new");
     let backup = backup_binary_path(dest);
     let _ = fs::remove_file(&tmp);
-    fs::copy(source, &tmp)
-        .map_err(|e| format!("复制更新资产失败：{}", e))?;
+    fs::copy(source, &tmp).map_err(|e| format!("复制更新资产失败：{}", e))?;
 
     if backup.exists() {
         fs::remove_file(&backup).map_err(|e| format!("清理旧备份失败：{}", e))?;
     }
     let had_old = dest.exists();
     if had_old {
-        fs::rename(dest, &backup)
-            .map_err(|e| format!("备份现有二进制失败：{}", e))?;
+        fs::rename(dest, &backup).map_err(|e| format!("备份现有二进制失败：{}", e))?;
     }
     if let Err(e) = fs::rename(&tmp, dest) {
         // 尝试还原现场；即便还原失败也要把错误报出去
@@ -461,10 +462,8 @@ pub fn backup_config(
     version: &str,
     unix_secs: u64,
 ) -> Result<PathBuf, String> {
-    let bytes = fs::read(config_path)
-        .map_err(|e| format!("读取配置失败：{}", e))?;
-    fs::create_dir_all(backup_dir)
-        .map_err(|e| format!("创建配置备份目录失败：{}", e))?;
+    let bytes = fs::read(config_path).map_err(|e| format!("读取配置失败：{}", e))?;
+    fs::create_dir_all(backup_dir).map_err(|e| format!("创建配置备份目录失败：{}", e))?;
     let dest = backup_dir.join(backup_file_name(version, unix_secs));
     let tmp = dest.with_extension("tmp");
     fs::write(&tmp, &bytes).map_err(|e| format!("写配置备份失败：{}", e))?;
@@ -477,11 +476,9 @@ pub fn backup_config(
 
 /// 从备份恢复 config.json（回滚用）。
 pub fn restore_config(backup_path: &Path, config_path: &Path) -> Result<(), String> {
-    let bytes = fs::read(backup_path)
-        .map_err(|e| format!("读取配置备份失败：{}", e))?;
+    let bytes = fs::read(backup_path).map_err(|e| format!("读取配置备份失败：{}", e))?;
     if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("创建配置目录失败：{}", e))?;
+        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{}", e))?;
     }
     let tmp = config_path.with_extension("json.tmp");
     fs::write(&tmp, &bytes).map_err(|e| format!("写回滚配置失败：{}", e))?;
@@ -621,7 +618,10 @@ pub fn missing_source_info(manifest: &ComponentManifest) -> Vec<String> {
             }
         };
         if source.repo.trim().is_empty() || is_placeholder(&source.commit) {
-            problems.push(format!("组件 {} 的源码声明缺少 repo 或精确 commit（占位符不算）", name));
+            problems.push(format!(
+                "组件 {} 的源码声明缺少 repo 或精确 commit（占位符不算）",
+                name
+            ));
         }
         if entry.sha256.as_deref().map(is_placeholder).unwrap_or(false) {
             problems.push(format!("组件 {} 的 sha256 仍是占位符，拒绝发版", name));

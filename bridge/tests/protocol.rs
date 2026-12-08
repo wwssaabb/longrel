@@ -14,7 +14,9 @@ fn spawn_bridge() -> u16 {
 /// 发一批 JSON 行，读到对端关闭，返回所有响应行。
 fn talk(port: u16, messages: &[Value]) -> Vec<Value> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     for m in messages {
         writeln!(stream, "{}", m).unwrap();
     }
@@ -62,12 +64,7 @@ fn switch_to_carries_seat_in_state() {
 #[test]
 fn switch_to_seat_zero_returns_local() {
     let port = spawn_bridge();
-    let responses = talk(
-        port,
-        &[
-            json!({"type": "switch_to", "seat": 1, "seq": 1}),
-        ],
-    );
+    let responses = talk(port, &[json!({"type": "switch_to", "seat": 1, "seq": 1})]);
     assert_eq!(state_of(&responses)["seat"], 1);
     let responses = talk(
         port,
@@ -129,7 +126,9 @@ fn out_of_range_seat_is_ignored() {
         ],
     );
     assert!(!responses.iter().any(|v| v["type"] == "state"));
-    assert!(responses.iter().any(|v| v["type"] == "ack" && v["seq"] == 2));
+    assert!(responses
+        .iter()
+        .any(|v| v["type"] == "ack" && v["seq"] == 2));
 }
 
 #[test]
@@ -143,6 +142,8 @@ fn keyup_then_switch_to_releases_modifiers() {
             json!({"type": "switch_to", "seat": 2, "seq": 3}),
         ],
     );
-    assert!(responses.iter().any(|v| v["type"] == "keyup" && v["key"] == "ctrl"));
+    assert!(responses
+        .iter()
+        .any(|v| v["type"] == "keyup" && v["key"] == "ctrl"));
     assert_eq!(state_of(&responses)["seat"], 2);
 }

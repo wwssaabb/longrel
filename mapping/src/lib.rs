@@ -1,13 +1,16 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rect { pub x: i32, pub y: i32, pub w: u32, pub h: u32 }
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
 
 impl Rect {
     pub fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.x && y >= self.y
-            && x < self.x + self.w as i32
-            && y < self.y + self.h as i32
+        x >= self.x && y >= self.y && x < self.x + self.w as i32 && y < self.y + self.h as i32
     }
 }
 
@@ -55,7 +58,11 @@ pub struct AppInput {
 /// 输入钳制到 [0,1]，NaN 视为 0，避免非法输入把光标甩出窗口。
 pub fn window_to_host(info: &WindowInfo, nx: f64, ny: f64) -> (i32, i32) {
     let clamp01 = |v: f64| -> f64 {
-        if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(0.0, 1.0)
+        }
     };
     let x = info.rect.x as f64 + clamp01(nx) * info.rect.w as f64;
     let y = info.rect.y as f64 + clamp01(ny) * info.rect.h as f64;
@@ -71,16 +78,35 @@ pub struct Monitor {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct VirtualDesktop { pub monitors: Vec<Monitor> }
+pub struct VirtualDesktop {
+    pub monitors: Vec<Monitor>,
+}
 
 impl VirtualDesktop {
-    pub fn from_json(s: &str) -> Self { serde_json::from_str(s).unwrap() }
+    pub fn from_json(s: &str) -> Self {
+        serde_json::from_str(s).unwrap()
+    }
     pub fn bounds(&self) -> Rect {
         let min_x = self.monitors.iter().map(|m| m.rect.x).min().unwrap();
         let min_y = self.monitors.iter().map(|m| m.rect.y).min().unwrap();
-        let max_x = self.monitors.iter().map(|m| m.rect.x + m.rect.w as i32).max().unwrap();
-        let max_y = self.monitors.iter().map(|m| m.rect.y + m.rect.h as i32).max().unwrap();
-        Rect { x: min_x, y: min_y, w: (max_x - min_x) as u32, h: (max_y - min_y) as u32 }
+        let max_x = self
+            .monitors
+            .iter()
+            .map(|m| m.rect.x + m.rect.w as i32)
+            .max()
+            .unwrap();
+        let max_y = self
+            .monitors
+            .iter()
+            .map(|m| m.rect.y + m.rect.h as i32)
+            .max()
+            .unwrap();
+        Rect {
+            x: min_x,
+            y: min_y,
+            w: (max_x - min_x) as u32,
+            h: (max_y - min_y) as u32,
+        }
     }
     pub fn monitor_at(&self, x: i32, y: i32) -> Option<&Monitor> {
         self.monitors.iter().find(|m| m.rect.contains(x, y))
@@ -88,17 +114,27 @@ impl VirtualDesktop {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Viewport { pub width: u32, pub height: u32 }
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transform { pub scale: f64, pub offset_x: f64, pub offset_y: f64 }
+pub struct Transform {
+    pub scale: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
 
 pub fn fit_transform(bounds: Rect, vp: Viewport) -> Transform {
-    let scale = (vp.width as f64 / bounds.w as f64)
-        .min(vp.height as f64 / bounds.h as f64);
+    let scale = (vp.width as f64 / bounds.w as f64).min(vp.height as f64 / bounds.h as f64);
     let offset_x = (vp.width as f64 - bounds.w as f64 * scale) / 2.0;
     let offset_y = (vp.height as f64 - bounds.h as f64 * scale) / 2.0;
-    Transform { scale, offset_x, offset_y }
+    Transform {
+        scale,
+        offset_x,
+        offset_y,
+    }
 }
 
 /// 视口像素坐标 → 被控端虚拟桌面物理像素坐标。
@@ -117,7 +153,10 @@ pub fn client_to_host(d: &VirtualDesktop, vp: Viewport, px: f64, py: f64) -> Opt
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Normalized { pub x: u16, pub y: u16 }
+pub struct Normalized {
+    pub x: u16,
+    pub y: u16,
+}
 
 /// 虚拟桌面物理像素 → SendInput 的 0..=65535 归一化绝对坐标。
 /// 调用方必须同时设置 MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK。
@@ -137,19 +176,34 @@ mod tests {
     use super::*;
     #[test]
     fn rect_contains_inside_point() {
-        let r = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let r = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         assert!(r.contains(100, 200));
         assert!(!r.contains(2000, 200));
     }
 
     #[test]
     fn parses_dual_monitor_layout() {
-        let d = VirtualDesktop::from_json(r#"{"monitors":[
+        let d = VirtualDesktop::from_json(
+            r#"{"monitors":[
             {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
             {"id":"b","rect":{"x":1920,"y":0,"w":2560,"h":1440},"dpi":144,"primary":false}
-        ]}"#);
+        ]}"#,
+        );
         assert_eq!(d.monitors.len(), 2);
-        assert_eq!(d.bounds(), Rect { x: 0, y: 0, w: 4480, h: 1440 });
+        assert_eq!(
+            d.bounds(),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4480,
+                h: 1440
+            }
+        );
         assert_eq!(d.monitor_at(2000, 100).unwrap().id, "b");
     }
 
@@ -158,9 +212,18 @@ mod tests {
         let s = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/fixtures/negative_origin.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let d = VirtualDesktop::from_json(&s);
-        assert_eq!(d.bounds(), Rect { x: -1920, y: -200, w: 3840, h: 1280 });
+        assert_eq!(
+            d.bounds(),
+            Rect {
+                x: -1920,
+                y: -200,
+                w: 3840,
+                h: 1280
+            }
+        );
         assert_eq!(d.monitor_at(-1000, 0).unwrap().id, "left");
     }
 
@@ -169,10 +232,19 @@ mod tests {
         let s = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/fixtures/single_1080p.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let d = VirtualDesktop::from_json(&s);
         assert_eq!(d.monitors.len(), 1);
-        assert_eq!(d.bounds(), Rect { x: 0, y: 0, w: 1920, h: 1080 });
+        assert_eq!(
+            d.bounds(),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080
+            }
+        );
         assert_eq!(d.monitor_at(1919, 1079).unwrap().id, "single");
         assert!(d.monitor_at(1920, 0).is_none());
     }
@@ -180,8 +252,16 @@ mod tests {
     #[test]
     fn letterbox_transform() {
         let t = fit_transform(
-            Rect { x: 0, y: 0, w: 3840, h: 1080 },
-            Viewport { width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 3840,
+                h: 1080,
+            },
+            Viewport {
+                width: 1920,
+                height: 1080,
+            },
         );
         assert_eq!(t.scale, 0.5);
         assert_eq!(t.offset_x, 0.0);
@@ -190,11 +270,16 @@ mod tests {
 
     #[test]
     fn maps_client_to_second_monitor() {
-        let d = VirtualDesktop::from_json(r#"{"monitors":[
+        let d = VirtualDesktop::from_json(
+            r#"{"monitors":[
           {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
           {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":144,"primary":false}
-        ]}"#);
-        let vp = Viewport { width: 1920, height: 540 };
+        ]}"#,
+        );
+        let vp = Viewport {
+            width: 1920,
+            height: 540,
+        };
         let p = client_to_host(&d, vp, 1500.0, 270.0).unwrap();
         assert_eq!(p, (3000, 540));
     }
@@ -203,31 +288,58 @@ mod tests {
     fn letterbox_click_returns_none() {
         // 双屏横排 3840x1080，视口 1920x1080 → scale=0.5, offset_y=270
         // 上方 0..270 为黑边区，点击 py=10 落在黑边内，应返回 None
-        let d = VirtualDesktop::from_json(r#"{"monitors":[
+        let d = VirtualDesktop::from_json(
+            r#"{"monitors":[
           {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
           {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":96,"primary":false}
-        ]}"#);
-        let vp = Viewport { width: 1920, height: 1080 };
+        ]}"#,
+        );
+        let vp = Viewport {
+            width: 1920,
+            height: 1080,
+        };
         assert_eq!(client_to_host(&d, vp, 100.0, 10.0), None);
     }
 
     #[test]
     fn topology_changed_recomputes_mapping() {
-        let before = VirtualDesktop::from_json(r#"{"monitors":[
+        let before = VirtualDesktop::from_json(
+            r#"{"monitors":[
           {"id":"a","rect":{"x":0,"y":0,"w":1920,"h":1080},"dpi":96,"primary":true},
           {"id":"b","rect":{"x":1920,"y":0,"w":1920,"h":1080},"dpi":96,"primary":false}
-        ]}"#);
+        ]}"#,
+        );
         let s = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/fixtures/topology_changed.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let after = VirtualDesktop::from_json(&s);
 
-        assert_eq!(before.bounds(), Rect { x: 0, y: 0, w: 3840, h: 1080 });
-        assert_eq!(after.bounds(), Rect { x: 0, y: 0, w: 1280, h: 720 });
+        assert_eq!(
+            before.bounds(),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 3840,
+                h: 1080
+            }
+        );
+        assert_eq!(
+            after.bounds(),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720
+            }
+        );
         assert_ne!(before.bounds(), after.bounds());
 
-        let vp = Viewport { width: 1920, height: 1080 };
+        let vp = Viewport {
+            width: 1920,
+            height: 1080,
+        };
         let p_before = client_to_host(&before, vp, 1500.0, 270.0);
         let p_after = client_to_host(&after, vp, 1500.0, 270.0);
         assert_eq!(p_before, Some((3000, 0)));
@@ -237,14 +349,27 @@ mod tests {
 
     #[test]
     fn normalizes_to_65535_range() {
-        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        let b = Rect {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 1080,
+        };
         assert_eq!(to_sendinput(b, 0, 0), Normalized { x: 0, y: 0 });
-        assert_eq!(to_sendinput(b, 3839, 1079), Normalized { x: 65535, y: 65535 });
+        assert_eq!(
+            to_sendinput(b, 3839, 1079),
+            Normalized { x: 65535, y: 65535 }
+        );
     }
 
     #[test]
     fn normalizes_monotonically() {
-        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        let b = Rect {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 1080,
+        };
         let a = to_sendinput(b, 1000, 500);
         let c = to_sendinput(b, 2000, 600);
         assert!(c.x > a.x && c.y > a.y);
@@ -252,16 +377,32 @@ mod tests {
 
     #[test]
     fn normalizes_clamps_out_of_bounds() {
-        let b = Rect { x: 0, y: 0, w: 3840, h: 1080 };
+        let b = Rect {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 1080,
+        };
         assert_eq!(to_sendinput(b, -500, -500), Normalized { x: 0, y: 0 });
-        assert_eq!(to_sendinput(b, 99999, 99999), Normalized { x: 65535, y: 65535 });
+        assert_eq!(
+            to_sendinput(b, 99999, 99999),
+            Normalized { x: 65535, y: 65535 }
+        );
     }
 
     #[test]
     fn normalizes_with_negative_origin() {
-        let b = Rect { x: -1920, y: -200, w: 3840, h: 1280 };
+        let b = Rect {
+            x: -1920,
+            y: -200,
+            w: 3840,
+            h: 1280,
+        };
         assert_eq!(to_sendinput(b, -1920, -200), Normalized { x: 0, y: 0 });
-        assert_eq!(to_sendinput(b, 1919, 1079), Normalized { x: 65535, y: 65535 });
+        assert_eq!(
+            to_sendinput(b, 1919, 1079),
+            Normalized { x: 65535, y: 65535 }
+        );
     }
 
     // ---- F1/F2：应用映射（RemoteApp）公共类型与窗口客户区换算 ----
@@ -274,7 +415,12 @@ mod tests {
             id: WindowId(7),
             title: "notepad".into(),
             pid: 1234,
-            rect: Rect { x: 100, y: 200, w: 800, h: 600 },
+            rect: Rect {
+                x: 100,
+                y: 200,
+                w: 800,
+                h: 600,
+            },
             dpi: 96,
         };
         assert_eq!(window_to_host(&info, 0.5, 0.5), (500, 500));
@@ -286,19 +432,41 @@ mod tests {
     fn window_to_host_dpi_does_not_affect_result() {
         // rect 已是物理像素，dpi 只作元数据携带，不参与换算（与 client_to_host 同纪律）。
         let base = WindowInfo {
-            id: WindowId(1), title: "x".into(), pid: 1,
-            rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, dpi: 96,
+            id: WindowId(1),
+            title: "x".into(),
+            pid: 1,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+            dpi: 96,
         };
-        let hidpi = WindowInfo { dpi: 144, ..base.clone() };
-        assert_eq!(window_to_host(&base, 0.25, 0.75), window_to_host(&hidpi, 0.25, 0.75));
+        let hidpi = WindowInfo {
+            dpi: 144,
+            ..base.clone()
+        };
+        assert_eq!(
+            window_to_host(&base, 0.25, 0.75),
+            window_to_host(&hidpi, 0.25, 0.75)
+        );
         assert_eq!(window_to_host(&hidpi, 0.25, 0.75), (480, 810));
     }
 
     #[test]
     fn window_to_host_clamps_out_of_range_input() {
         let info = WindowInfo {
-            id: WindowId(2), title: "x".into(), pid: 2,
-            rect: Rect { x: 10, y: 20, w: 100, h: 50 }, dpi: 96,
+            id: WindowId(2),
+            title: "x".into(),
+            pid: 2,
+            rect: Rect {
+                x: 10,
+                y: 20,
+                w: 100,
+                h: 50,
+            },
+            dpi: 96,
         };
         assert_eq!(window_to_host(&info, -0.5, 2.0), (10, 70));
         assert_eq!(window_to_host(&info, f64::NAN, 0.0), (10, 20));
@@ -307,8 +475,12 @@ mod tests {
     #[test]
     fn app_input_and_frame_meta_serde_roundtrip() {
         let input = AppInput {
-            window_id: WindowId(9), nx: 0.1, ny: 0.2,
-            buttons: 1, keys: vec![65], seq: 42,
+            window_id: WindowId(9),
+            nx: 0.1,
+            ny: 0.2,
+            buttons: 1,
+            keys: vec![65],
+            seq: 42,
         };
         let s = serde_json::to_string(&input).unwrap();
         let back: AppInput = serde_json::from_str(&s).unwrap();
@@ -317,7 +489,11 @@ mod tests {
         assert_eq!(back.keys, vec![65]);
 
         let meta = FrameMeta {
-            window_id: WindowId(9), cw: 800, ch: 600, dpi: 144, seq: 43,
+            window_id: WindowId(9),
+            cw: 800,
+            ch: 600,
+            dpi: 144,
+            seq: 43,
         };
         let s = serde_json::to_string(&meta).unwrap();
         let back: FrameMeta = serde_json::from_str(&s).unwrap();
@@ -328,8 +504,16 @@ mod tests {
     #[test]
     fn window_info_serde_roundtrip() {
         let info = WindowInfo {
-            id: WindowId(3), title: "计算器".into(), pid: 99,
-            rect: Rect { x: -100, y: 0, w: 640, h: 480 }, dpi: 144,
+            id: WindowId(3),
+            title: "计算器".into(),
+            pid: 99,
+            rect: Rect {
+                x: -100,
+                y: 0,
+                w: 640,
+                h: 480,
+            },
+            dpi: 144,
         };
         let s = serde_json::to_string(&info).unwrap();
         let back: WindowInfo = serde_json::from_str(&s).unwrap();

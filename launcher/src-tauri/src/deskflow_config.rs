@@ -36,7 +36,11 @@ const QT_KEY_F1: u32 = 0x01000030;
 
 /// 解析 UI 热键字符串为 Qt 键码序列。未知键返回 Err，不静默丢键。
 pub fn parse_hotkey(text: &str) -> Result<Vec<u32>, String> {
-    let tokens: Vec<&str> = text.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let tokens: Vec<&str> = text
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if tokens.is_empty() {
         return Err("热键不能为空".to_string());
     }
@@ -117,10 +121,7 @@ pub fn render_hotkey_config(hotkeys: &BTreeMap<String, String>) -> Result<Render
             continue;
         }
         match deskflow_hotkey_text(value) {
-            Ok(text) => valid.push(format!(
-                "\tkeystroke({}) = switchToNextScreen\n",
-                text
-            )),
+            Ok(text) => valid.push(format!("\tkeystroke({}) = switchToNextScreen\n", text)),
             Err(e) => warnings.push(format!("热键 {} 已跳过：{}（{}）", name, e, value)),
         }
     }

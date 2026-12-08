@@ -82,7 +82,12 @@ impl Slot {
     fn new(id: u64) -> Self {
         Self {
             id,
-            cell: Mutex::new(SlotCell { frame: None, taken: 0, dropped: 0, closed: false }),
+            cell: Mutex::new(SlotCell {
+                frame: None,
+                taken: 0,
+                dropped: 0,
+                closed: false,
+            }),
             cv: Condvar::new(),
         }
     }
@@ -129,7 +134,10 @@ impl FrameHub {
             slots.push(Arc::clone(&slot));
             slot
         };
-        Some(FrameSubscriber { slot, inner: Arc::clone(&self.inner) })
+        Some(FrameSubscriber {
+            slot,
+            inner: Arc::clone(&self.inner),
+        })
     }
 
     /// 分发一帧。无订阅者时只记计数（采集端照常推、不因没人看而报错）。
@@ -157,7 +165,11 @@ impl FrameHub {
             delivered += 1;
             slot.cv.notify_all();
         }
-        PublishReport { subscribers: slots.len(), delivered, dropped_stale }
+        PublishReport {
+            subscribers: slots.len(),
+            delivered,
+            dropped_stale,
+        }
     }
 
     pub fn stats(&self) -> HubStats {
@@ -220,7 +232,10 @@ impl FrameSubscriber {
 
     pub fn stats(&self) -> SubscriberStats {
         let cell = self.slot.cell.lock().unwrap();
-        SubscriberStats { taken: cell.taken, dropped: cell.dropped }
+        SubscriberStats {
+            taken: cell.taken,
+            dropped: cell.dropped,
+        }
     }
 
     /// 是否已退订（连接断开/被关闭）。
@@ -235,7 +250,11 @@ impl FrameSubscriber {
             cell.closed = true;
         }
         self.slot.cv.notify_all();
-        self.inner.slots.lock().unwrap().retain(|s| s.id != self.slot.id);
+        self.inner
+            .slots
+            .lock()
+            .unwrap()
+            .retain(|s| s.id != self.slot.id);
     }
 }
 
@@ -264,8 +283,8 @@ pub fn summarize(subscribers: &[FrameSubscriber]) -> HashMap<u64, SubscriberStat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::PayloadCodec;
     use crate::transport::FrameHeader;
+    use crate::transport::PayloadCodec;
     use kvm_mapping::WindowId;
     use std::thread;
 
@@ -320,7 +339,13 @@ mod tests {
             SubscriberPoll::Frame(f) => assert_eq!(f.header.seq, 2, "慢消费者只该看到最新帧"),
             other => panic!("应收到帧，实际 {:?}", other),
         }
-        assert_eq!(sub.stats(), SubscriberStats { taken: 1, dropped: 1 });
+        assert_eq!(
+            sub.stats(),
+            SubscriberStats {
+                taken: 1,
+                dropped: 1
+            }
+        );
     }
 
     #[test]
@@ -330,7 +355,10 @@ mod tests {
         let slow = hub.subscribe().unwrap();
         frame(&hub, 1, 5);
         // fast 取走；slow 不取，随后又推一帧：slow 丢旧，fast 拿新。
-        assert!(matches!(fast.poll(Duration::from_millis(0)), SubscriberPoll::Frame(_)));
+        assert!(matches!(
+            fast.poll(Duration::from_millis(0)),
+            SubscriberPoll::Frame(_)
+        ));
         let report = frame(&hub, 2, 6);
         assert_eq!(report.subscribers, 2);
         assert_eq!(report.dropped_stale, 1, "只有慢订阅者被丢旧");
@@ -353,7 +381,10 @@ mod tests {
         let sub = hub.subscribe().unwrap();
         let started = Instant::now();
         assert_eq!(sub.poll(Duration::from_millis(30)), SubscriberPoll::Timeout);
-        assert!(started.elapsed() >= Duration::from_millis(25), "必须真的等够时间");
+        assert!(
+            started.elapsed() >= Duration::from_millis(25),
+            "必须真的等够时间"
+        );
         assert_eq!(sub.stats().taken, 0);
     }
 
@@ -387,7 +418,9 @@ mod tests {
     #[test]
     fn subscriber_limit_is_enforced() {
         let hub = FrameHub::new();
-        let subs: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| hub.subscribe().unwrap()).collect();
+        let subs: Vec<_> = (0..MAX_SUBSCRIBERS)
+            .map(|_| hub.subscribe().unwrap())
+            .collect();
         assert_eq!(hub.subscriber_count(), MAX_SUBSCRIBERS);
         assert!(hub.subscribe().is_none(), "超过上限必须拒绝，不能无限收");
         drop(subs);
@@ -399,7 +432,11 @@ mod tests {
         let hub = FrameHub::new();
         frame(&hub, 1, 1);
         let sub = hub.subscribe().unwrap();
-        assert_eq!(sub.poll(Duration::from_millis(0)), SubscriberPoll::Timeout, "不得补发历史帧");
+        assert_eq!(
+            sub.poll(Duration::from_millis(0)),
+            SubscriberPoll::Timeout,
+            "不得补发历史帧"
+        );
         frame(&hub, 2, 2);
         match sub.poll(Duration::from_millis(0)) {
             SubscriberPoll::Frame(f) => assert_eq!(f.header.seq, 2),

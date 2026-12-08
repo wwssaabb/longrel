@@ -9,7 +9,7 @@
 //!
 //! 纪律：不假设 DPI 参与坐标换算（`rect` 已是屏幕物理像素，见 C14 审计）。
 
-use kvm_mapping::{Rect, WindowId, WindowInfo, window_to_host};
+use kvm_mapping::{window_to_host, Rect, WindowId, WindowInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -33,7 +33,10 @@ pub struct TreePolicy {
 
 impl Default for TreePolicy {
     fn default() -> Self {
-        Self { include_unowned: true, include_cross_process: false }
+        Self {
+            include_unowned: true,
+            include_cross_process: false,
+        }
     }
 }
 
@@ -110,7 +113,11 @@ pub fn compose_tree(
         Some(Err(e)) => return Err(e),
         Some(Ok(r)) => r,
     };
-    Ok(ComposedTree { root: root_id, members, canvas: LogicalCanvas { bounds } })
+    Ok(ComposedTree {
+        root: root_id,
+        members,
+        canvas: LogicalCanvas { bounds },
+    })
 }
 
 /// owner 链能否追溯到 root。链上遇环 / 悬空 owner 返回 false。
@@ -152,7 +159,12 @@ pub fn union_bounds(windows: &[TreeWindow]) -> Option<Result<Rect, TreeError>> {
     if width <= 0 || height <= 0 || width > u32::MAX as i64 || height > u32::MAX as i64 {
         return Some(Err(TreeError::CanvasOverflow));
     }
-    Some(Ok(Rect { x: min_x as i32, y: min_y as i32, w: width as u32, h: height as u32 }))
+    Some(Ok(Rect {
+        x: min_x as i32,
+        y: min_y as i32,
+        w: width as u32,
+        h: height as u32,
+    }))
 }
 
 /// 屏幕物理坐标命中测试：按 z 升序返回最上层包含该点的窗口。
@@ -160,8 +172,10 @@ pub fn hit_test<'a>(tree: &'a ComposedTree, x: i32, y: i32) -> Option<&'a TreeWi
     tree.members.iter().find(|w| {
         let r = &w.info.rect;
         // 用 i64 比较避免 w as i32 在极大尺寸时溢出。
-        x >= r.x && (x as i64) < r.x as i64 + r.w as i64
-            && y >= r.y && (y as i64) < r.y as i64 + r.h as i64
+        x >= r.x
+            && (x as i64) < r.x as i64 + r.w as i64
+            && y >= r.y
+            && (y as i64) < r.y as i64 + r.h as i64
     })
 }
 
@@ -172,7 +186,11 @@ pub fn canvas_to_client(
     nx: f64,
     ny: f64,
 ) -> Option<(WindowId, f64, f64, i32, i32)> {
-    if !nx.is_finite() || !ny.is_finite() || !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+    if !nx.is_finite()
+        || !ny.is_finite()
+        || !(0.0..=1.0).contains(&nx)
+        || !(0.0..=1.0).contains(&ny)
+    {
         return None;
     }
     let b = &tree.canvas.bounds;
@@ -188,22 +206,54 @@ pub fn canvas_to_client(
 
 /// 新旧树差异：id 集合与 rect 变化。顺序稳定（按新树 members 顺序）。
 pub fn diff_tree(old: &ComposedTree, new: &ComposedTree) -> TreeDiff {
-    let old_by_id: HashMap<WindowId, &TreeWindow> = old.members.iter().map(|w| (w.info.id, w)).collect();
-    let new_by_id: HashMap<WindowId, &TreeWindow> = new.members.iter().map(|w| (w.info.id, w)).collect();
-    let added = new.members.iter().filter(|w| !old_by_id.contains_key(&w.info.id)).map(|w| w.info.id).collect();
-    let removed = old.members.iter().filter(|w| !new_by_id.contains_key(&w.info.id)).map(|w| w.info.id).collect();
-    let moved = new.members.iter()
-        .filter(|w| old_by_id.get(&w.info.id).map(|o| o.info.rect != w.info.rect).unwrap_or(false))
+    let old_by_id: HashMap<WindowId, &TreeWindow> =
+        old.members.iter().map(|w| (w.info.id, w)).collect();
+    let new_by_id: HashMap<WindowId, &TreeWindow> =
+        new.members.iter().map(|w| (w.info.id, w)).collect();
+    let added = new
+        .members
+        .iter()
+        .filter(|w| !old_by_id.contains_key(&w.info.id))
         .map(|w| w.info.id)
         .collect();
-    TreeDiff { added, removed, moved }
+    let removed = old
+        .members
+        .iter()
+        .filter(|w| !new_by_id.contains_key(&w.info.id))
+        .map(|w| w.info.id)
+        .collect();
+    let moved = new
+        .members
+        .iter()
+        .filter(|w| {
+            old_by_id
+                .get(&w.info.id)
+                .map(|o| o.info.rect != w.info.rect)
+                .unwrap_or(false)
+        })
+        .map(|w| w.info.id)
+        .collect();
+    TreeDiff {
+        added,
+        removed,
+        moved,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn win(id: u64, pid: u32, x: i32, y: i32, w: u32, h: u32, owner: Option<u64>, z: u32) -> TreeWindow {
+    fn win(
+        id: u64,
+        pid: u32,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        owner: Option<u64>,
+        z: u32,
+    ) -> TreeWindow {
         TreeWindow {
             info: WindowInfo {
                 id: WindowId(id),
@@ -231,7 +281,15 @@ mod tests {
         let tree = compose_tree(&windows, WindowId(1), TreePolicy::default()).unwrap();
         let ids: Vec<u64> = tree.members.iter().map(|w| w.info.id.0).collect();
         assert_eq!(ids, vec![1, 2, 3], "跨进程弹窗必须排除");
-        assert_eq!(tree.canvas.bounds, Rect { x: 100, y: 100, w: 800, h: 600 });
+        assert_eq!(
+            tree.canvas.bounds,
+            Rect {
+                x: 100,
+                y: 100,
+                w: 800,
+                h: 600
+            }
+        );
     }
 
     #[test]
@@ -251,10 +309,21 @@ mod tests {
     #[test]
     fn compose_fails_closed_on_missing_or_invisible_root() {
         let windows = vec![win(1, 100, 0, 0, 800, 600, None, 0)];
-        assert_eq!(compose_tree(&windows, WindowId(9), TreePolicy::default()).err(), Some(TreeError::RootNotFound));
+        assert_eq!(
+            compose_tree(&windows, WindowId(9), TreePolicy::default()).err(),
+            Some(TreeError::RootNotFound)
+        );
         let mut invisible = windows.clone();
-        invisible[0].info.rect = Rect { x: 0, y: 0, w: 0, h: 0 };
-        assert_eq!(compose_tree(&invisible, WindowId(1), TreePolicy::default()).err(), Some(TreeError::RootInvisible));
+        invisible[0].info.rect = Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        assert_eq!(
+            compose_tree(&invisible, WindowId(1), TreePolicy::default()).err(),
+            Some(TreeError::RootInvisible)
+        );
     }
 
     #[test]
@@ -264,8 +333,20 @@ mod tests {
             win(2, 100, 900, 0, 300, 200, None, 1), // 同进程独立主窗口
         ];
         let default = compose_tree(&windows, WindowId(1), TreePolicy::default()).unwrap();
-        assert_eq!(default.members.len(), 2, "设计稿默认纳入同进程无 owner 窗口");
-        let strict = compose_tree(&windows, WindowId(1), TreePolicy { include_unowned: false, include_cross_process: false }).unwrap();
+        assert_eq!(
+            default.members.len(),
+            2,
+            "设计稿默认纳入同进程无 owner 窗口"
+        );
+        let strict = compose_tree(
+            &windows,
+            WindowId(1),
+            TreePolicy {
+                include_unowned: false,
+                include_cross_process: false,
+            },
+        )
+        .unwrap();
         assert_eq!(strict.members.len(), 1, "严格模式只保留 root 子树");
     }
 
@@ -276,7 +357,15 @@ mod tests {
             win(2, 100, -200, 50, 300, 200, Some(1), 1), // 副屏在左
         ];
         let rect = union_bounds(&windows).unwrap().unwrap();
-        assert_eq!(rect, Rect { x: -200, y: 50, w: 1100, h: 650 });
+        assert_eq!(
+            rect,
+            Rect {
+                x: -200,
+                y: 50,
+                w: 1100,
+                h: 650
+            }
+        );
     }
 
     #[test]
@@ -285,7 +374,10 @@ mod tests {
             win(1, 100, i32::MIN, 0, 10, 10, None, 0),
             win(2, 100, i32::MAX, 0, 10, 10, Some(1), 1),
         ];
-        assert_eq!(union_bounds(&windows).unwrap().err(), Some(TreeError::CanvasOverflow));
+        assert_eq!(
+            union_bounds(&windows).unwrap().err(),
+            Some(TreeError::CanvasOverflow)
+        );
     }
 
     #[test]
@@ -316,7 +408,10 @@ mod tests {
         assert_eq!(id, WindowId(2));
         assert!((wx - 0.5).abs() < 1e-9 && (wy - 0.5).abs() < 1e-9);
         assert_eq!((hx, hy), (400, 200));
-        assert!(canvas_to_client(&tree, 1.5, 0.5).is_none(), "画布外必须返回 None");
+        assert!(
+            canvas_to_client(&tree, 1.5, 0.5).is_none(),
+            "画布外必须返回 None"
+        );
     }
 
     #[test]
@@ -352,8 +447,13 @@ mod tests {
     #[test]
     fn canvas_click_feeds_f8_input_chain() {
         // F10 画布点击 → 命中对话框 → 客户区归一化 → F8 input_to_sendinput
-        use kvm_mapping::{AppInput, to_sendinput};
-        let desktop = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        use kvm_mapping::{to_sendinput, AppInput};
+        let desktop = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         let windows = vec![
             win(1, 100, 100, 100, 800, 600, None, 5),
             win(2, 100, 200, 200, 400, 300, Some(1), 1),
@@ -365,10 +465,21 @@ mod tests {
         let (id, wx, wy, hx, hy) = canvas_to_client(&tree, nx, ny).unwrap();
         assert_eq!(id, WindowId(2));
         assert_eq!((hx, hy), (400, 350));
-        let input = AppInput { window_id: id, nx: wx, ny: wy, buttons: 1, keys: vec![], seq: 7 };
+        let input = AppInput {
+            window_id: id,
+            nx: wx,
+            ny: wy,
+            buttons: 1,
+            keys: vec![],
+            seq: 7,
+        };
         let dlg = windows.iter().find(|w| w.info.id == id).unwrap();
         let normalized = crate::input_to_sendinput(&dlg.info, desktop, &input).unwrap();
-        assert_eq!(normalized, to_sendinput(desktop, 400, 350), "F10 输出必须能直接喂给 F8");
+        assert_eq!(
+            normalized,
+            to_sendinput(desktop, 400, 350),
+            "F10 输出必须能直接喂给 F8"
+        );
     }
 
     #[test]
@@ -380,7 +491,8 @@ mod tests {
             win(4, 100, 0, 0, 10, 10, Some(5), 3),
             win(5, 100, 0, 0, 10, 10, Some(4), 4),
         ];
-        let by_id: HashMap<WindowId, &TreeWindow> = windows.iter().map(|w| (w.info.id, w)).collect();
+        let by_id: HashMap<WindowId, &TreeWindow> =
+            windows.iter().map(|w| (w.info.id, w)).collect();
         assert!(owner_reaches_root(&windows[1], &by_id, WindowId(1)));
         assert!(!owner_reaches_root(&windows[2], &by_id, WindowId(1)));
         assert!(!owner_reaches_root(&windows[3], &by_id, WindowId(1)));

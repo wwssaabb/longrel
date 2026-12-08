@@ -1,18 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use kvm_launcher::component_updater::{
-    backup_binary_path, backup_config, build_update_plan,
-    current_versions, detect_unmanaged_rustdesk, list_backups, migrate_config,
-    missing_notices, missing_source_info, parse_manifest, replace_binary, restore_binary,
-    restore_config, ComponentManifest, RustdeskConflict, UpdatePlan, COMPONENT_BRIDGE,
-    COMPONENT_DESKFLOW, COMPONENT_LAUNCHER, COMPONENT_RUSTDESK,
-};
-use kvm_launcher::app_panel::{
-    local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL,
-};
+use kvm_appstream::{FrameView, RenderConfig, WindowId};
+use kvm_launcher::app_panel::{local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL};
 use kvm_launcher::app_transport::{
     attach_message, bridge_addr, detach_message, focus_message, input_message, render_addr,
     request_windows, rustdesk_direct_addr, send_and_confirm, send_input_fast, tcp_reachable,
+};
+use kvm_launcher::component_updater::{
+    backup_binary_path, backup_config, build_update_plan, current_versions,
+    detect_unmanaged_rustdesk, list_backups, migrate_config, missing_notices, missing_source_info,
+    parse_manifest, replace_binary, restore_binary, restore_config, ComponentManifest,
+    RustdeskConflict, UpdatePlan, COMPONENT_BRIDGE, COMPONENT_DESKFLOW, COMPONENT_LAUNCHER,
+    COMPONENT_RUSTDESK,
 };
 use kvm_launcher::config::{
     get_password, load_config, save_config, seats_file_path, set_password, write_seats_file,
@@ -22,8 +21,9 @@ use kvm_launcher::deskflow_config::{
     deskflow_config_path, deskflow_server_config_path, render_hotkey_config, render_settings_ini,
     write_config,
 };
-use kvm_launcher::diagnostics::{
-    build_report, export_report, DiagnosticReport, FileLogger, Level,
+use kvm_launcher::diagnostics::{build_report, export_report, DiagnosticReport, FileLogger, Level};
+use kvm_launcher::manifest_fetch::{
+    manifest_url, save_manifest_atomic, should_replace, validate_manifest_signed,
 };
 use kvm_launcher::orchestrator::{
     build_launch_plan_with_runtime_paths, collect_rustdesk_locations, resolve_rustdesk_path,
@@ -34,19 +34,13 @@ use kvm_launcher::runtime_health::{
 };
 use kvm_launcher::rustdesk_config;
 use kvm_launcher::supervisor::{RuntimeStatus, Supervisor, SystemSpawner};
-use kvm_launcher::manifest_fetch::{
-    manifest_url, save_manifest_atomic, should_replace, validate_manifest_bytes,
-};
 use kvm_launcher::updater::verify_signature;
-use kvm_launcher::watchdog::{Watchdog, WatchdogStatus};
-use kvm_launcher::{
-    app_meta as core_app_meta, config_dir, config_path, notices_dir, AppMeta,
-};
+use kvm_launcher::watchdog::{UpdateGuard, Watchdog, WatchdogStatus};
+use kvm_launcher::{app_meta as core_app_meta, config_dir, config_path, notices_dir, AppMeta};
 use serde::Serialize;
-use tauri_plugin_updater::UpdaterExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use kvm_appstream::{FrameView, RenderConfig, WindowId};
+use tauri_plugin_updater::UpdaterExt;
 
 /// 被后台看门狗线程与 Tauri 命令共享的运行时。
 /// 单一 Mutex 包 supervisor/watchdog/plan/logger，避免多锁嵌套死锁。
@@ -120,7 +114,13 @@ fn spawn_watchdog_thread(state: LauncherState) {
                     continue;
                 }
                 // 显式解构，避免方法调用时对 rt 整体的重复可变借用
-                let Runtime { supervisor, watchdog, logger, health_summary, .. } = &mut *rt;
+                let Runtime {
+                    supervisor,
+                    watchdog,
+                    logger,
+                    health_summary,
+                    ..
+                } = &mut *rt;
                 let outcome = watchdog.tick(supervisor, &plan);
                 if outcome != kvm_launcher::watchdog::TickOutcome::Noop {
                     let _ = logger.log(Level::Info, "watchdog", &format!("{:?}", outcome));
@@ -251,8 +251,7 @@ fn start_kvm_core(
     // 注意不能改磁盘上的 mapping_only（用户设置原样保留），只裁剪本次内存计划。
     if standby && effective.role == "controller" && !force_full {
         let before = plan.processes.len();
-        plan.processes
-            .retain(|p| p.component == Component::Bridge);
+        plan.processes.retain(|p| p.component == Component::Bridge);
         if plan.processes.len() < before {
             plan.warnings.push(
                 "控制端已就绪：应用映射可用；点「打开远程桌面」才启动整屏组件，连哪台电脑由你在 RustDesk 界面决定。"
@@ -379,7 +378,9 @@ fn kvm_stop(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatus, Str
     rt.supervisor.stop()?;
     rt.watchdog.reset();
     rt.plan = None;
-    let _ = rt.logger.log(Level::Info, "kvm", "停止 KVM：进程已反序退出");
+    let _ = rt
+        .logger
+        .log(Level::Info, "kvm", "停止 KVM：进程已反序退出");
     Ok(rt.supervisor.status())
 }
 
@@ -412,7 +413,13 @@ fn kvm_health(state: tauri::State<'_, LauncherState>) -> RuntimeHealthView {
                 .as_ref()
                 .map(|p| missing_components(p, &running))
                 .unwrap_or_default();
-            (plan, running, skipped, missing, rt.preflight_warning.clone())
+            (
+                plan,
+                running,
+                skipped,
+                missing,
+                rt.preflight_warning.clone(),
+            )
         }
         Err(_) => (None, vec![], vec![], vec![], "状态锁不可用".into()),
     };
@@ -433,7 +440,10 @@ fn kvm_health(state: tauri::State<'_, LauncherState>) -> RuntimeHealthView {
     let probe = TcpPortProbe::default();
     let report = check_ports(&plan, &probe);
     let features = feature_status(&plan, &running, Some(&report), &skipped);
-    let ready = features.iter().filter(|f| f.level == kvm_launcher::runtime_health::FeatureLevel::Ready).count();
+    let ready = features
+        .iter()
+        .filter(|f| f.level == kvm_launcher::runtime_health::FeatureLevel::Ready)
+        .count();
     let degraded: Vec<&str> = features
         .iter()
         .filter(|f| f.level != kvm_launcher::runtime_health::FeatureLevel::Ready)
@@ -484,7 +494,9 @@ fn build_diagnostic_report(state: &LauncherState) -> Result<DiagnosticReport, St
 
 /// G6：生成脱敏诊断报告（不写文件，前端可先看）。
 #[tauri::command]
-fn kvm_diagnostic_report(state: tauri::State<'_, LauncherState>) -> Result<DiagnosticReport, String> {
+fn kvm_diagnostic_report(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<DiagnosticReport, String> {
     build_diagnostic_report(&state)
 }
 
@@ -555,7 +567,10 @@ fn prepare_runtime_files(config: &AppConfig) -> Result<Vec<String>, String> {
             }
         }
         Err(e) => {
-            warnings.push(format!("RustDesk 直连配置写入失败，整屏远程可能连不上：{}", e));
+            warnings.push(format!(
+                "RustDesk 直连配置写入失败，整屏远程可能连不上：{}",
+                e
+            ));
         }
     }
     Ok(warnings)
@@ -736,7 +751,7 @@ struct ManifestFetchResult {
 
 /// G8 扩展：从 GitHub Releases 拉取 component-manifest.json，校验+防降级后原子落盘。
 /// 返回 Err 时不修改本地清单（fail-closed）。
-async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String> {
+async fn fetch_manifest_core(force: bool, pubkey: &str) -> Result<ManifestFetchResult, String> {
     let client = reqwest::Client::builder()
         .user_agent("longrel-updater")
         .timeout(Duration::from_secs(60))
@@ -744,9 +759,12 @@ async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String>
         .map_err(|e| format!("创建 HTTP 客户端失败：{}", e))?;
 
     let url = manifest_url();
+    let sig_url = format!("{}.sig", url);
     // 国内网络访问 GitHub 偶发 SSL 握手失败，重试 4 次（与组件下载/发布脚本一致）。
+    // 清单与签名必须成对拉取：缺签名一律 fail-closed，绝不退化成无验签解析。
     let mut last_err = String::new();
     let mut text = None;
+    let mut signature = None;
     for attempt in 0..4 {
         if attempt > 0 {
             let delay = [0u64, 2, 5, 10][attempt];
@@ -755,8 +773,27 @@ async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String>
         match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(body) => {
-                    text = Some(body);
-                    break;
+                    // 签名文件与清单成对拉取；失败也重试，不带着半套数据继续。
+                    match client.get(&sig_url).send().await {
+                        Ok(sig_resp) if sig_resp.status().is_success() => {
+                            match sig_resp.text().await {
+                                Ok(sig_body) => {
+                                    text = Some(body);
+                                    signature = Some(sig_body);
+                                    break;
+                                }
+                                Err(e) => last_err = format!("读取清单签名失败：{}", e),
+                            }
+                        }
+                        Ok(sig_resp) => {
+                            last_err = format!(
+                                "拉取清单签名 {} 返回 HTTP {}，拒绝无验签更新",
+                                sig_url,
+                                sig_resp.status().as_u16()
+                            );
+                        }
+                        Err(e) => last_err = format!("拉取清单签名失败：{}", e),
+                    }
                 }
                 Err(e) => last_err = format!("读取清单响应体失败：{}", e),
             },
@@ -770,11 +807,12 @@ async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String>
             Err(e) => last_err = e.to_string(),
         }
     }
-    let text = text.ok_or_else(|| {
-        format!("拉取清单 {} 失败（已重试 3 次）：{}", url, last_err)
-    })?;
+    let signature = signature
+        .ok_or_else(|| format!("拉取清单签名 {} 失败（已重试 3 次）：{}", sig_url, last_err))?;
+    let text = text.ok_or_else(|| format!("拉取清单 {} 失败（已重试 3 次）：{}", url, last_err))?;
 
-    let remote = validate_manifest_bytes(&text)?;
+    // P0-1：先验签再解析，签名覆盖清单原始字节，失败一律不落盘。
+    let remote = validate_manifest_signed(&text, &signature, pubkey)?;
     let local = load_component_manifest();
     let must_replace = should_replace(local.as_ref(), &remote, force)?;
     let local_release = local.as_ref().map(|m| m.release.clone());
@@ -797,15 +835,19 @@ async fn fetch_manifest_core(force: bool) -> Result<ManifestFetchResult, String>
 
 /// G8 扩展：前端「刷新清单」按钮触发。force=true 允许同版本强制刷新。
 #[tauri::command(async)]
-async fn kvm_component_fetch_manifest(force: Option<bool>) -> Result<ManifestFetchResult, String> {
-    fetch_manifest_core(force.unwrap_or(false)).await
+async fn kvm_component_fetch_manifest(
+    app: tauri::AppHandle,
+    force: Option<bool>,
+) -> Result<ManifestFetchResult, String> {
+    let pubkey = updater_pubkey(&app)?;
+    fetch_manifest_core(force.unwrap_or(false), &pubkey).await
 }
 
 /// G8 扩展：启动时后台自动拉一次清单。失败只记日志，不阻塞启动。
 /// 必须在 Tauri runtime 初始化后调用（.setup 内），用 tauri::async_runtime::spawn。
-fn spawn_manifest_fetch(state: LauncherState) {
+fn spawn_manifest_fetch(state: LauncherState, pubkey: String) {
     tauri::async_runtime::spawn(async move {
-        let result = fetch_manifest_core(false).await;
+        let result = fetch_manifest_core(false, &pubkey).await;
         if let Ok(guard) = state.runtime.lock() {
             match result {
                 Ok(r) => {
@@ -865,13 +907,15 @@ fn release_asset_base_url(release: &str) -> Result<String, String> {
 async fn kvm_component_download(
     base_url: Option<String>,
 ) -> Result<ComponentDownloadResult, String> {
-    use kvm_launcher::component_download::{build_download_plan, save_downloaded_asset, sha256_bytes};
+    use kvm_launcher::component_download::{
+        build_download_plan, save_downloaded_asset, sha256_bytes,
+    };
 
     let manifest = load_component_manifest().ok_or_else(|| {
         "未找到组件版本清单 component-manifest.json，拒绝下载（fail-closed）".to_string()
     })?;
-    let base = base_url
-        .unwrap_or_else(|| release_asset_base_url(&manifest.release).unwrap_or_default());
+    let base =
+        base_url.unwrap_or_else(|| release_asset_base_url(&manifest.release).unwrap_or_default());
     let staging = kvm_launcher::component_staging_dir();
     let tasks = build_download_plan(&manifest, &base, &staging)?;
 
@@ -916,9 +960,8 @@ async fn kvm_component_download(
                 Err(e) => last_err = e.to_string(),
             }
         }
-        let data = data.ok_or_else(|| {
-            format!("下载 {} 失败（已重试 3 次）：{}", task.url, last_err)
-        })?;
+        let data =
+            data.ok_or_else(|| format!("下载 {} 失败（已重试 3 次）：{}", task.url, last_err))?;
         save_downloaded_asset(task, &data)?;
         downloaded.push(DownloadedAsset {
             component: task.component.clone(),
@@ -957,15 +1000,20 @@ fn kvm_component_apply(
     let conflicts = detect_unmanaged_rustdesk(&candidates, &managed);
     let plan = build_update_plan(&current, &manifest, c15_verified);
     if !conflicts.is_empty()
-        && plan.actions.iter().any(|a| a.component == COMPONENT_RUSTDESK)
+        && plan
+            .actions
+            .iter()
+            .any(|a| a.component == COMPONENT_RUSTDESK)
     {
-        return Err("检测到非 Longrel 管理的 RustDesk，拒绝覆盖官方版；请先卸载官方版并重装 Longrel".into());
+        return Err(
+            "检测到非 Longrel 管理的 RustDesk，拒绝覆盖官方版；请先卸载官方版并重装 Longrel".into(),
+        );
     }
 
     // GPL 合规：声明文件与源码信息不全则拒绝分发更新（硬要求）。
     // 目录不存在也算失败（fail-closed），不能因为自检读不到就放行更新。
-    let missing = missing_notices(&notices_dir())
-        .map_err(|e| format!("GPL 合规自检无法执行：{}", e))?;
+    let missing =
+        missing_notices(&notices_dir()).map_err(|e| format!("GPL 合规自检无法执行：{}", e))?;
     if !missing.is_empty() {
         return Err(format!(
             "GPL 合规自检未通过，缺少声明文件：{}",
@@ -974,7 +1022,10 @@ fn kvm_component_apply(
     }
     let source_problems = missing_source_info(&manifest);
     if !source_problems.is_empty() {
-        return Err(format!("GPL 合规自检未通过：{}", source_problems.join("；")));
+        return Err(format!(
+            "GPL 合规自检未通过：{}",
+            source_problems.join("；")
+        ));
     }
 
     if !plan.ready {
@@ -982,16 +1033,21 @@ fn kvm_component_apply(
     }
 
     let staging = kvm_launcher::component_staging_dir();
-    let mut prepared: Vec<(String, std::path::PathBuf, std::path::PathBuf, Option<String>)> =
-        Vec::new();
+    let mut prepared: Vec<(
+        String,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Option<String>,
+    )> = Vec::new();
     // preflight：所有资产必须存在，且 hash 与清单一致，否则一个都不替换。
     for action in &plan.actions {
         if action.component == COMPONENT_LAUNCHER {
             continue; // 启动器自身归 G7 plugin-updater，不能热替换正在运行的 exe
         }
-        let asset = action.asset.as_ref().ok_or_else(|| {
-            format!("组件 {} 未指定资产文件名", action.component)
-        })?;
+        let asset = action
+            .asset
+            .as_ref()
+            .ok_or_else(|| format!("组件 {} 未指定资产文件名", action.component))?;
         let source = staging.join(asset);
         if !source.is_file() {
             return Err(format!(
@@ -1003,16 +1059,26 @@ fn kvm_component_apply(
         if let Some(expected) = &action.sha256 {
             kvm_launcher::component_updater::check_file_hash(&source, expected)?;
         }
-        let dest = component_exe_path(&action.component).ok_or_else(|| {
-            format!("未知组件 {}，拒绝替换", action.component)
-        })?;
-        prepared.push((action.component.clone(), source, dest, action.sha256.clone()));
+        let dest = component_exe_path(&action.component)
+            .ok_or_else(|| format!("未知组件 {}，拒绝替换", action.component))?;
+        prepared.push((
+            action.component.clone(),
+            source,
+            dest,
+            action.sha256.clone(),
+        ));
     }
 
     // 抢占更新标志：watchdog 从此刻起不再重启进程。
+    // P0-4：用 RAII guard，任何早退/panic 都自动复位，避免标志永久卡住 watchdog。
+    let update_runtime = state.runtime.clone();
+    let _update_guard = UpdateGuard::new(move |v: bool| {
+        if let Ok(mut rt) = update_runtime.lock() {
+            rt.updating = v;
+        }
+    });
     {
         let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
-        rt.updating = true;
         rt.supervisor.stop()?;
         rt.plan = None;
     }
@@ -1033,7 +1099,9 @@ fn kvm_component_apply(
         // 配置迁移：只更新版本清单与 schema，用户 IP/密码/热键/座位表保留。
         let mut incoming = config.clone();
         for action in &plan.actions {
-            incoming.components.insert(action.component.clone(), action.to.clone());
+            incoming
+                .components
+                .insert(action.component.clone(), action.to.clone());
         }
         incoming.schema_version = manifest.schema_version;
         let migrated = migrate_config(&config, &incoming);
@@ -1055,8 +1123,11 @@ fn kvm_component_apply(
         if let Ok(backup) = &backup {
             let _ = restore_config(backup, &config_path());
         }
-        let mut rt = state.runtime.lock().map_err(|m| format!("{}（回滚后锁异常：{}）", e, m))?;
-        rt.updating = false;
+        // 锁异常仍按原逻辑报错；updating 复位交给 _update_guard 的 Drop。
+        let _rt = state
+            .runtime
+            .lock()
+            .map_err(|m| format!("{}（回滚后锁异常：{}）", e, m))?;
         return Err(format!("协同更新失败，已回滚：{}", e));
     }
 
@@ -1076,14 +1147,20 @@ fn kvm_component_apply(
                 let _ = rt.logger.log(
                     Level::Info,
                     "component-updater",
-                    &format!("协同更新完成，{} 个组件已替换并按 G3 顺序重启", applied.len()),
+                    &format!(
+                        "协同更新完成，{} 个组件已替换并按 G3 顺序重启",
+                        applied.len()
+                    ),
                 );
             }
             Err(e) => {
-                let _ = rt.logger.log(Level::Error, "component-updater", &format!("更新后重启失败：{}", e));
+                let _ = rt.logger.log(
+                    Level::Error,
+                    "component-updater",
+                    &format!("更新后重启失败：{}", e),
+                );
             }
         }
-        rt.updating = false;
     }
 
     Ok(ComponentApplyResult {
@@ -1096,13 +1173,20 @@ fn kvm_component_apply(
 /// G8：从最近一次配置备份回滚（二进制由 replace_binary 保留的 .old 还原）。
 #[tauri::command]
 fn kvm_component_rollback(state: tauri::State<'_, LauncherState>) -> Result<String, String> {
-    let backups = list_backups(&kvm_launcher::config_backup_dir())
-        .map_err(|e| e.to_string())?;
-    let latest = backups.first().ok_or_else(|| "没有任何配置备份可回滚".to_string())?;
+    let backups = list_backups(&kvm_launcher::config_backup_dir()).map_err(|e| e.to_string())?;
+    let latest = backups
+        .first()
+        .ok_or_else(|| "没有任何配置备份可回滚".to_string())?;
 
+    // P0-4：RAII guard 保证 prepare_runtime_files 早退/panic 时 updating 也能复位。
+    let update_runtime = state.runtime.clone();
+    let _update_guard = UpdateGuard::new(move |v: bool| {
+        if let Ok(mut rt) = update_runtime.lock() {
+            rt.updating = v;
+        }
+    });
     {
         let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
-        rt.updating = true;
         rt.supervisor.stop()?;
         rt.plan = None;
     }
@@ -1121,12 +1205,13 @@ fn kvm_component_rollback(state: tauri::State<'_, LauncherState>) -> Result<Stri
     let mut plan = kvm_plan_from(&config);
     let warnings = prepare_runtime_files(&config)?;
     plan.warnings.extend(warnings);
-    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
-    let restart_result = rt.supervisor.start(&plan);
-    rt.updating = false;
-    restart_result?;
-    rt.plan = Some(plan);
-    rt.watchdog.reset();
+    {
+        let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+        let restart_result = rt.supervisor.start(&plan);
+        restart_result?;
+        rt.plan = Some(plan);
+        rt.watchdog.reset();
+    } // rt 必须先释放，函数返回时 _update_guard 才能 lock 复位 updating
     Ok(latest.to_string_lossy().into_owned())
 }
 
@@ -1154,7 +1239,7 @@ async fn app_panel_open(
     app: tauri::AppHandle,
     state: tauri::State<'_, LauncherState>,
 ) -> Result<(), String> {
-    use tauri::{Manager, WebviewWindowBuilder, WebviewUrl};
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
     if let Some(window) = app.get_webview_window(PANEL_WINDOW_LABEL) {
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
@@ -1180,10 +1265,13 @@ async fn app_panel_open(
         .inner_size()
         .map(|s| format!("{}×{}", s.width, s.height))
         .unwrap_or_else(|_| "尺寸不可读".to_string());
-    let _ = state
-        .runtime
-        .lock()
-        .map(|rt| rt.logger.log(Level::Info, "app", &format!("面板窗口已创建 url={} {}", url, size)));
+    let _ = state.runtime.lock().map(|rt| {
+        rt.logger.log(
+            Level::Info,
+            "app",
+            &format!("面板窗口已创建 url={} {}", url, size),
+        )
+    });
     Ok(())
 }
 
@@ -1258,11 +1346,7 @@ fn app_panel_mount(
     // 但错误必须打日志，不能静默。
     let accent = kvm_launcher::config::normalize_accent(&config.mapped_accent);
     if !accent.is_empty() {
-        let accent_seq = state
-            .panel
-            .lock()
-            .map_err(|e| e.to_string())?
-            .next_seq();
+        let accent_seq = state.panel.lock().map_err(|e| e.to_string())?.next_seq();
         if let Err(e) = kvm_launcher::app_transport::send_accent(&addr, &accent, accent_seq) {
             eprintln!("app_panel_mount: 框色同步失败（画面仍可显示）：{}", e);
         }
@@ -1445,10 +1529,18 @@ fn app_frame_brief(state: tauri::State<'_, LauncherState>) -> Result<FrameBrief,
         slot.as_ref().cloned()
     };
     let Some(view) = view else {
-        return Ok(FrameBrief { width: 0, height: 0, received: 0 });
+        return Ok(FrameBrief {
+            width: 0,
+            height: 0,
+            received: 0,
+        });
     };
     let (width, height) = view.latest_size().unwrap_or((0, 0));
-    Ok(FrameBrief { width, height, received: view.stats().received })
+    Ok(FrameBrief {
+        width,
+        height,
+        received: view.stats().received,
+    })
 }
 
 // ───────────────────────── 独立应用窗口 + 输入回传 ─────────────────────────
@@ -1467,7 +1559,7 @@ async fn app_mapped_window_open(
     app: tauri::AppHandle,
     state: tauri::State<'_, LauncherState>,
 ) -> Result<(), String> {
-    use tauri::{Manager, WebviewWindowBuilder, WebviewUrl};
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     // 必须有真实挂载，才允许弹独立窗口。
     {
@@ -1502,7 +1594,8 @@ async fn app_mapped_window_open(
     // 背景透明，没有给顶层窗口加分层样式，导致后续 SetLayeredWindowAttributes 失败。
     enable_layered(&window);
     let _ = state.runtime.lock().map(|rt| {
-        rt.logger.log(Level::Info, "app", "独立应用窗口已创建（无边框 + 分层）")
+        rt.logger
+            .log(Level::Info, "app", "独立应用窗口已创建（无边框 + 分层）")
     });
     // 显式 show：透明窗口在某些平台 build 后默认隐藏。
     window.show().map_err(|e| e.to_string())?;
@@ -1512,11 +1605,7 @@ async fn app_mapped_window_open(
 /// 第一帧到达后按画面真实尺寸调整独立窗口，画面铺满、无黑边。
 /// 前端传的是逻辑像素（已按 devicePixelRatio 换算），这里直接用。
 #[tauri::command]
-fn app_mapped_window_fit(
-    width: f64,
-    height: f64,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
+fn app_mapped_window_fit(width: f64, height: f64, app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
         return Err("画面尺寸非法".to_string());
@@ -1542,11 +1631,7 @@ fn app_mapped_window_fit(
 /// 「还原窗口」：回到映射时记录的原窗口分辨率。
 /// 先解除最大化，再按首帧尺寸设置——只 unmaximize 会停在用户拉伸后的大小。
 #[tauri::command]
-fn app_mapped_window_restore(
-    width: f64,
-    height: f64,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
+fn app_mapped_window_restore(width: f64, height: f64, app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
         return Err("原始画面尺寸非法".to_string());
@@ -1680,9 +1765,8 @@ fn set_window_opacity(window: &tauri::WebviewWindow, value: f64) -> Result<(), S
     let hwnd = window.hwnd().map_err(|e| e.to_string())?;
     let raw = hwnd.0 as isize;
     enable_layered(window);
-    let ok = unsafe {
-        SetLayeredWindowAttributes(raw as _, 0, (v * 255.0).round() as u8, LWA_ALPHA)
-    };
+    let ok =
+        unsafe { SetLayeredWindowAttributes(raw as _, 0, (v * 255.0).round() as u8, LWA_ALPHA) };
     if ok == 0 {
         Err("系统拒绝了透明度设置".to_string())
     } else {
@@ -1765,7 +1849,9 @@ fn app_input_send(
     if let Err(e) = send_input_fast(&addr, &msg) {
         // 高频路径：只记日志，不返回错误（返回错误会让前端每帧都弹"接收中断"）。
         if let Ok(rt) = state.runtime.lock() {
-            let _ = rt.logger.log(Level::Warn, "app", &format!("输入发送失败：{}", e));
+            let _ = rt
+                .logger
+                .log(Level::Warn, "app", &format!("输入发送失败：{}", e));
         }
     }
     Ok(())
@@ -1846,9 +1932,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
-        .setup(move |_app| {
+        .setup(move |app| {
             // G8：启动后后台自动拉一次组件清单，失败不阻塞启动。
-            spawn_manifest_fetch(state.clone());
+            // P0-1：清单验签公钥来自 updater 配置；配置缺失时拒绝自动拉取（fail-closed）。
+            let pubkey = updater_pubkey(app.handle())?;
+            spawn_manifest_fetch(state.clone(), pubkey);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

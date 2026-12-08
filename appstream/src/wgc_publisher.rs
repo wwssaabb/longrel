@@ -152,7 +152,10 @@ impl ResizeCtl {
             &self.device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             self.capacity,
-            SizeInt32 { Width: w, Height: h },
+            SizeInt32 {
+                Width: w,
+                Height: h,
+            },
         );
         match result {
             Ok(()) => {
@@ -246,8 +249,15 @@ fn dump_frames(frame: &FramePixels) {
     if n >= count {
         return;
     }
-    let target = if n == 0 { path.clone() } else { format!("{}.{}", path, n) };
-    let _ = std::fs::write(format!("{}.txt", path), format!("{}x{}\n", frame.width, frame.height));
+    let target = if n == 0 {
+        path.clone()
+    } else {
+        format!("{}.{}", path, n)
+    };
+    let _ = std::fs::write(
+        format!("{}.txt", path),
+        format!("{}x{}\n", frame.width, frame.height),
+    );
     let _ = std::fs::write(&target, &frame.bgra);
 }
 
@@ -340,8 +350,8 @@ pub fn start(
     endpoint: FrameEndpoint,
     encode: EncodeConfig,
 ) -> Result<CapturePublisher, String> {
-    let (rect, dpi) = window_framing(window_id)
-        .ok_or_else(|| format!("窗口 {} 不存在或尺寸为 0", window_id))?;
+    let (rect, dpi) =
+        window_framing(window_id).ok_or_else(|| format!("窗口 {} 不存在或尺寸为 0", window_id))?;
 
     // WGC 的 WinRT 激活要求当前线程已初始化 COM；漏了会得到 0x800401F0。
     let com = ComMtaGuard::new().map_err(|e| format!("COM(MTA) 初始化失败: {}", e))?;
@@ -357,10 +367,10 @@ pub fn start(
     }
 
     let device = create_capture_device().map_err(|e| format!("D3D11 device 创建失败: {}", e))?;
-    let winrt_device = to_winrt_device(&device)
-        .map_err(|e| format!("WinRT device 转换失败: {}", e))?;
-    let item = capture_item_for_window(window_id)
-        .map_err(|e| format!("创建 capture item 失败: {}", e))?;
+    let winrt_device =
+        to_winrt_device(&device).map_err(|e| format!("WinRT device 转换失败: {}", e))?;
+    let item =
+        capture_item_for_window(window_id).map_err(|e| format!("创建 capture item 失败: {}", e))?;
 
     let (pool, session) = build_frame_pool_and_session(&item, &winrt_device, &config)
         .map_err(|e| format!("帧池/会话创建失败: {}", e))?;
@@ -404,13 +414,11 @@ pub fn start(
     let sink_outcome = Arc::clone(&outcome);
     let worker = thread::spawn(move || {
         let codec = match encode.border {
-            Some(border) => {
-                JpegCodec::with_border(encode.max_width, encode.quality, border)
-            }
+            Some(border) => JpegCodec::with_border(encode.max_width, encode.quality, border),
             None => JpegCodec::new(encode.max_width, encode.quality),
         };
-        let result = publish_frames(publish_cfg, rx, codec)
-            .map_err(|e| format!("帧通道发布失败: {}", e));
+        let result =
+            publish_frames(publish_cfg, rx, codec).map_err(|e| format!("帧通道发布失败: {}", e));
         if let Ok(mut slot) = sink_outcome.lock() {
             *slot = Some(result);
         }

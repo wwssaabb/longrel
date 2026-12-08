@@ -20,20 +20,17 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BLENDFUNCTION, HDC, HGDIOBJ, HBITMAP, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB,
-    DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowRect, PeekMessageW, PostQuitMessage,
-    RegisterClassW, SetWindowPos, UpdateLayeredWindow,
-    CW_USEDEFAULT, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, ULW_ALPHA, WNDCLASSW, WM_QUIT, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, GetWindowRect, PeekMessageW, PostQuitMessage, RegisterClassW,
+    SetWindowPos, UpdateLayeredWindow, CW_USEDEFAULT, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -43,17 +40,14 @@ const TICK: Duration = Duration::from_millis(80);
 
 /// 让窗口类名进程内唯一，避免多实例 RegisterClassW 冲突。
 fn class_name() -> Vec<u16> {
-    format!("LongrelHighlight{}\0", std::process::id()).encode_utf16().collect()
+    format!("LongrelHighlight{}\0", std::process::id())
+        .encode_utf16()
+        .collect()
 }
 
 /// windows 0.101 的 DefWindowProcW 是 Rust `unsafe fn` 而非 `extern "system"`，
 /// WNDCLASSW 要的是后者，包一层。
-unsafe extern "system" fn default_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn default_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
@@ -90,17 +84,17 @@ impl FrameBitmap {
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(
-                Some(dc),
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                None,
-                0,
-            )
-            .ok()?;
+            let bitmap =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             let old = SelectObject(dc, bitmap.into());
-            Some(Self { _dc: dc, bitmap, old, bits: bits as *mut u8, width, height })
+            Some(Self {
+                _dc: dc,
+                bitmap,
+                old,
+                bits: bits as *mut u8,
+                width,
+                height,
+            })
         }
     }
 
@@ -141,7 +135,10 @@ impl WindowHighlight {
             .name("longrel-highlight".into())
             .spawn(move || run(target, color, rx))
             .ok()?;
-        Some(Self { stop, worker: Some(worker) })
+        Some(Self {
+            stop,
+            worker: Some(worker),
+        })
     }
 
     /// 框线程是否还活着。用于重复挂载时判断是否需要重建：
@@ -256,7 +253,15 @@ fn run(target: u64, color: std::sync::Arc<AtomicU32>, stop: Receiver<()>) {
                     // 目标窗口没了（关闭/最小化）：把框藏起来，等它回来。
                     // 关键：必须清空 last_rect。否则窗口恢复后若矩形和隐藏前一模一样，
                     // 下面 changed=false 会跳过重绘，框卡在隐藏态再也不出现。
-                    let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                     last_rect = None;
                     std::thread::sleep(TICK);
                     continue;
@@ -275,7 +280,10 @@ fn run(target: u64, color: std::sync::Arc<AtomicU32>, stop: Receiver<()>) {
                     if let Some(b) = bmp.as_mut() {
                         b.paint(c);
                         let size = SIZE { cx: w, cy: h };
-                        let dst = POINT { x: rect.left, y: rect.top };
+                        let dst = POINT {
+                            x: rect.left,
+                            y: rect.top,
+                        };
                         let _ = SetWindowPos(
                             hwnd,
                             Some(HWND(-1_isize as *mut core::ffi::c_void)), // HWND_TOPMOST

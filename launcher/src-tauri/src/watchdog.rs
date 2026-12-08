@@ -1,7 +1,8 @@
 //! G6 崩溃自动重启定时器：纯逻辑层，时钟注入便于测试，不依赖 Tauri。
 //!
 //! 设计要点：
-//! - 只有 `RunState::Running` 才检查健康；用户主动 stop 或启动失败不会被"复活"。
+//! - 只在监管链仍有效时检查健康：Running，或组件崩溃等待自动恢复的 Failed。
+//!   用户主动 stop、启动/前置阶段失败不会被"复活"，但会回显 Degraded 与崩溃区分。
 //! - 第一次崩溃立即重启；之后按指数退避（base → 2× → 4× … 封顶），避免抖动风暴。
 //! - 稳定运行超过 `stable_window` 后计数清零，长期运行不会因偶发崩溃误判为"反复崩溃"。
 //! - 达到 `max_attempts` 后进入 `disabled`，只能由 `reset()`（用户重新点启动）解除。
@@ -49,12 +50,18 @@ pub fn backoff_for(attempt: u32, config: &WatchdogConfig) -> Duration {
 /// 一次 tick 的结果，供日志与 UI 状态展示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TickOutcome {
-    /// 一切正常或不应干预的状态（Idle / Failed / 放弃后）。
+    /// 一切正常或不应干预的状态（用户主动停止 / 放弃后）。
     Noop,
+    /// supervisor 自身异常（启动/前置阶段失败等非崩溃 Failed），看门狗不干预。
+    /// 与组件崩溃（Crashed，监管链仍有效、可自动重启）严格区分。
+    Degraded { reason: String },
     /// 已自动重启。
     Restarted { component: Component, attempt: u32 },
     /// 处于退避窗口，等待下一次 tick；未重启。
-    Waiting { component: Component, remaining: Duration },
+    Waiting {
+        component: Component,
+        remaining: Duration,
+    },
     /// 连续重启次数达上限，停止自动干预，等用户处理。
     GaveUp { component: Component },
     /// 重启命令本身失败。
@@ -129,9 +136,19 @@ impl Watchdog {
         plan: &LaunchPlan,
         now: std::time::Instant,
     ) -> TickOutcome {
-        // 用户主动停止、启动失败、已放弃：定时器一律不干预。
-        if *sup.state() != RunState::Running {
+        // 用户主动停止：定时器一律不干预。
+        if *sup.state() == RunState::Idle {
             return TickOutcome::Noop;
+        }
+        // 关键区分：check_health 会把"组件崩溃"记成 Failed，但监管链还在，
+        // 退避等待期间也必须继续 tick；只有启动/前置阶段失败才是 Degraded 终态。
+        // 若把二者都当成 Noop，Waiting 一次后看门狗将永久停摆。
+        if !sup.is_supervising() {
+            let reason = match sup.state() {
+                RunState::Failed(reason) => reason.clone(),
+                other => format!("{:?}", other),
+            };
+            return TickOutcome::Degraded { reason };
         }
 
         // 先补拉缺文件的组件：文件就位后无需用户重启 launcher。
@@ -140,8 +157,15 @@ impl Watchdog {
         let recovered = sup.recover_deferred(plan);
 
         let crashed = sup.check_health();
+        if crashed.is_empty() {
+            // 外部已把崩溃组件拉起 / 崩溃态自然消失：恢复 Running，
+            // 避免 UI 永远停在"崩溃"而 watchdog 又不再重启。
+            sup.clear_crash_failure();
+        }
         if !recovered.is_empty() && crashed.is_empty() {
-            return TickOutcome::Recovered { components: recovered };
+            return TickOutcome::Recovered {
+                components: recovered,
+            };
         }
         if crashed.is_empty() {
             // 稳定运行够久，说明上次的崩溃是偶发，清零连续计数。
@@ -185,6 +209,42 @@ impl Watchdog {
             }
             Err(reason) => TickOutcome::Failed { reason },
         }
+    }
+}
+
+/// 协同更新标志 RAII：构造时置 true，离开作用域（包括 panic 展开）时置 false。
+///
+/// 回调只负责一次 bool 写入，不持有长生命周期的锁。main.rs 推荐在持锁块之前
+/// 创建，回调内部再短暂锁 runtime，避免与更新流程里的 runtime 锁重入：
+///
+/// ```ignore
+/// let _guard = UpdateGuard::new({
+///     let runtime = state.runtime.clone();
+///     move |v| { if let Ok(mut rt) = runtime.lock() { rt.updating = v; } }
+/// });
+/// ```
+#[derive(Debug)]
+pub struct UpdateGuard<F: FnMut(bool)> {
+    set: F,
+}
+
+impl<F: FnMut(bool)> UpdateGuard<F> {
+    /// 抢占标志并挂接自动复位。
+    pub fn new(mut set: F) -> Self {
+        set(true);
+        Self { set }
+    }
+
+    /// 调用方已在锁内置位，只挂接 Drop 复位（注意置位与构造之间不能 panic）。
+    pub fn armed(set: F) -> Self {
+        Self { set }
+    }
+}
+
+impl<F: FnMut(bool)> Drop for UpdateGuard<F> {
+    fn drop(&mut self) {
+        // 复位失败不得掩盖原始错误；unwind 中二次 panic 会直接 abort 进程。
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.set)(false)));
     }
 }
 

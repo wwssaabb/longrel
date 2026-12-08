@@ -196,7 +196,10 @@ impl HealthReport {
                 .filter(|p| !p.observed)
                 .map(|p| format!("{}:{}", p.component.exe_name(), p.port))
                 .collect();
-            format!("服务自检异常：{} 未监听，对应功能可能不可用。", parts.join("、"))
+            format!(
+                "服务自检异常：{} 未监听，对应功能可能不可用。",
+                parts.join("、")
+            )
         }
     }
 }
@@ -218,7 +221,10 @@ pub fn check_ports(plan: &LaunchPlan, probe: &dyn PortProbe) -> HealthReport {
         .map(|p| p.component)
         .collect();
     not_listening.dedup();
-    HealthReport { ports, not_listening }
+    HealthReport {
+        ports,
+        not_listening,
+    }
 }
 
 /// 计划里列出、但当前没有运行进程句柄的组件。
@@ -428,7 +434,11 @@ mod tests {
     fn controller_rustdesk_does_not_expect_local_port() {
         let ports = expected_ports(&controller_plan());
         let nums: Vec<u16> = ports.iter().map(|p| p.port).collect();
-        assert_eq!(nums, vec![38117, 38118, 38119], "控制端 rustdesk 主动外连，不监听");
+        assert_eq!(
+            nums,
+            vec![38117, 38118, 38119],
+            "控制端 rustdesk 主动外连，不监听"
+        );
     }
 
     #[test]
@@ -443,7 +453,9 @@ mod tests {
 
     #[test]
     fn preflight_reports_foreign_port_conflict() {
-        let probe = FakeProbe { listening: vec![38117] };
+        let probe = FakeProbe {
+            listening: vec![38117],
+        };
         let report = preflight(&controlled_plan(), &probe, &[]);
         assert!(!report.is_clean());
         assert_eq!(report.conflicts.len(), 1);
@@ -454,7 +466,9 @@ mod tests {
     #[test]
     fn preflight_ignores_ports_of_own_running_components() {
         // 「重试启动」时 bridge 三个端口仍被自己的旧进程占着——start 会先清理再拉起。
-        let probe = FakeProbe { listening: vec![38117, 38118, 38119] };
+        let probe = FakeProbe {
+            listening: vec![38117, 38118, 38119],
+        };
         let report = preflight(&controlled_plan(), &probe, &[Component::Bridge]);
         assert!(report.is_clean(), "自己的端口不得误报为外来占用");
         assert_eq!(report.warning_text(), "");
@@ -469,7 +483,9 @@ mod tests {
 
     #[test]
     fn check_ports_flags_missing_listener() {
-        let probe = FakeProbe { listening: vec![38117, 38118, 38119] };
+        let probe = FakeProbe {
+            listening: vec![38117, 38118, 38119],
+        };
         let report = check_ports(&controlled_plan(), &probe);
         assert!(!report.all_listening());
         assert_eq!(report.not_listening, vec![Component::Rustdesk]);
@@ -478,7 +494,9 @@ mod tests {
 
     #[test]
     fn check_ports_all_ok_when_everything_listening() {
-        let probe = FakeProbe { listening: vec![38117, 38118, 38119, 21118] };
+        let probe = FakeProbe {
+            listening: vec![38117, 38118, 38119, 21118],
+        };
         let report = check_ports(&controlled_plan(), &probe);
         assert!(report.all_listening());
         assert!(report.summary_text().contains("自检通过"));
@@ -495,7 +513,12 @@ mod tests {
     fn feature_status_all_ready_when_healthy() {
         let plan = controlled_plan();
         let all = [Component::Bridge, Component::Deskflow, Component::Rustdesk];
-        let health = check_ports(&plan, &FakeProbe { listening: vec![38117, 38118, 38119, 21118] });
+        let health = check_ports(
+            &plan,
+            &FakeProbe {
+                listening: vec![38117, 38118, 38119, 21118],
+            },
+        );
         let features = feature_status(&plan, &all, Some(&health), &[]);
         assert_eq!(features.len(), 3);
         assert!(features.iter().all(|f| f.level == FeatureLevel::Ready));
@@ -506,19 +529,34 @@ mod tests {
         let plan = controlled_plan();
         let all = [Component::Bridge, Component::Deskflow, Component::Rustdesk];
         // bridge 的控制口 38117 未监听，但 RustDesk 21118 正常 —— 只有应用映射该降级。
-        let health = check_ports(&plan, &FakeProbe { listening: vec![38118, 38119, 21118] });
+        let health = check_ports(
+            &plan,
+            &FakeProbe {
+                listening: vec![38118, 38119, 21118],
+            },
+        );
         let features = feature_status(&plan, &all, Some(&health), &[]);
         assert_eq!(features[0].name, "应用映射");
         assert_eq!(features[0].level, FeatureLevel::Degraded);
-        assert_eq!(features[1].level, FeatureLevel::Ready, "整屏键鼠不受 bridge 端口影响");
-        assert_eq!(features[2].level, FeatureLevel::Ready, "RustDesk 端口正常则整屏远程可用");
+        assert_eq!(
+            features[1].level,
+            FeatureLevel::Ready,
+            "整屏键鼠不受 bridge 端口影响"
+        );
+        assert_eq!(
+            features[2].level,
+            FeatureLevel::Ready,
+            "RustDesk 端口正常则整屏远程可用"
+        );
     }
 
     #[test]
     fn feature_status_unavailable_when_bridge_not_running() {
         let plan = controlled_plan();
         let features = feature_status(&plan, &[], None, &[]);
-        assert!(features.iter().all(|f| f.level == FeatureLevel::Unavailable));
+        assert!(features
+            .iter()
+            .all(|f| f.level == FeatureLevel::Unavailable));
         assert!(features[0].reason.contains("kvm-bridge"));
     }
 

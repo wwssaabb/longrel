@@ -29,8 +29,12 @@ fn connect(addr: &str) -> Result<TcpStream, String> {
         .ok_or_else(|| format!("地址 {} 没有可用 socket", addr))?;
     let stream = TcpStream::connect_timeout(&sockaddr, CONNECT_TIMEOUT)
         .map_err(|e| format!("连不上 {}：{}", addr, e))?;
-    stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| e.to_string())?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
     Ok(stream)
 }
@@ -68,7 +72,11 @@ fn read_until(stream: &mut TcpStream, seq: u64, skip_ack: bool) -> Result<AppRep
             other => return Ok(other),
         }
     }
-    Err(format!("对端 {} 内未回应 seq={} 的结果", IO_TIMEOUT.as_secs(), seq))
+    Err(format!(
+        "对端 {} 内未回应 seq={} 的结果",
+        IO_TIMEOUT.as_secs(),
+        seq
+    ))
 }
 
 /// 请求窗口清单。成功返回真实清单；失败一律 Err（fail-closed）。
@@ -109,7 +117,10 @@ pub fn detach_message(window_id: WindowId, seq: u64) -> AppMessage {
 
 /// 构造高亮框改色消息（无障碍：色弱用户自选醒目色）。
 pub fn accent_message(hex: &str, seq: u64) -> AppMessage {
-    AppMessage::AppAccent { hex: hex.to_string(), seq }
+    AppMessage::AppAccent {
+        hex: hex.to_string(),
+        seq,
+    }
 }
 
 /// 把高亮框颜色送到采集端。失败如实返回，由命令层决定是否影响本地设置。
@@ -120,7 +131,11 @@ pub fn send_accent(addr: &str, hex: &str, seq: u64) -> Result<(), String> {
 /// 构造焦点消息。独立应用窗口获得/失去焦点时发，驱动被控端 arbiter 进/出 RemoteApp。
 /// `focused=true` 是输入能被转发的前置条件（arbiter.should_forward 要求 RemoteApp 态）。
 pub fn focus_message(window_id: WindowId, focused: bool, seq: u64) -> AppMessage {
-    AppMessage::AppFocus { window_id, focused, seq }
+    AppMessage::AppFocus {
+        window_id,
+        focused,
+        seq,
+    }
 }
 
 /// 构造输入消息。nx/ny 为窗口客户区归一化坐标 [0,1]，
@@ -217,7 +232,9 @@ mod tests {
     }
 
     /// 一次回多行（bridge 对 app_list 的真实应答是 app_ack + app_windows 两行）。
-    fn spawn_fake_bridge_lines(replies: Vec<serde_json::Value>) -> (String, thread::JoinHandle<()>) {
+    fn spawn_fake_bridge_lines(
+        replies: Vec<serde_json::Value>,
+    ) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let handle = thread::spawn(move || {

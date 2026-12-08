@@ -18,15 +18,27 @@ fn sample_config() -> AppConfig {
 fn launch_plan_starts_three_processes_in_dependency_order() {
     let plan = build_launch_plan(&sample_config(), PathBuf::from("C:\\Longrel"));
     let names: Vec<_> = plan.processes.iter().map(|p| p.component).collect();
-    assert_eq!(names, vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]);
+    assert_eq!(
+        names,
+        vec![Component::Bridge, Component::Deskflow, Component::Rustdesk]
+    );
 }
 
 #[test]
 fn launch_plan_paths_come_from_install_dir() {
     let plan = build_launch_plan(&sample_config(), PathBuf::from("D:\\Apps\\Longrel"));
-    assert_eq!(plan.processes[0].program, PathBuf::from("D:\\Apps\\Longrel\\kvm-bridge.exe"));
-    assert_eq!(plan.processes[1].program, PathBuf::from("D:\\Apps\\Longrel\\deskflow-core.exe"));
-    assert_eq!(plan.processes[2].program, PathBuf::from("D:\\Apps\\Longrel\\rustdesk.exe"));
+    assert_eq!(
+        plan.processes[0].program,
+        PathBuf::from("D:\\Apps\\Longrel\\kvm-bridge.exe")
+    );
+    assert_eq!(
+        plan.processes[1].program,
+        PathBuf::from("D:\\Apps\\Longrel\\deskflow-core.exe")
+    );
+    assert_eq!(
+        plan.processes[2].program,
+        PathBuf::from("D:\\Apps\\Longrel\\rustdesk.exe")
+    );
 }
 
 #[test]
@@ -34,10 +46,22 @@ fn controlled_role_starts_deskflow_server_without_peer() {
     let mut c = sample_config();
     c.role = "controlled".into();
     let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
-    let deskflow = plan.processes.iter().find(|p| p.component == Component::Deskflow).unwrap();
+    let deskflow = plan
+        .processes
+        .iter()
+        .find(|p| p.component == Component::Deskflow)
+        .unwrap();
     assert_eq!(deskflow.args, vec!["server"]);
-    let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
-    assert_eq!(rustdesk.args, vec!["--server"], "被控端无窗口监听，不主动 connect");
+    let rustdesk = plan
+        .processes
+        .iter()
+        .find(|p| p.component == Component::Rustdesk)
+        .unwrap();
+    assert_eq!(
+        rustdesk.args,
+        vec!["--server"],
+        "被控端无窗口监听，不主动 connect"
+    );
 }
 
 #[test]
@@ -46,10 +70,18 @@ fn controller_role_opens_rustdesk_gui_without_auto_connect() {
     c.role = "controller".into();
     c.peer_address = "192.168.0.48".into();
     let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
-    let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
+    let rustdesk = plan
+        .processes
+        .iter()
+        .find(|p| p.component == Component::Rustdesk)
+        .unwrap();
     // 控制端只开 GUI 待命，由用户在 RustDesk 界面输地址；换目标不必先关当前连接。
     assert!(rustdesk.args.is_empty());
-    let deskflow = plan.processes.iter().find(|p| p.component == Component::Deskflow).unwrap();
+    let deskflow = plan
+        .processes
+        .iter()
+        .find(|p| p.component == Component::Deskflow)
+        .unwrap();
     assert_eq!(deskflow.args, vec!["client", "192.168.0.48"]);
 }
 
@@ -70,8 +102,16 @@ fn controlled_role_ignores_peer_field() {
     c.peer_address = "10.0.0.1".into();
     let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
     assert!(plan.ready);
-    let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
-    assert_eq!(rustdesk.args, vec!["--server"], "被控端忽略 peer，只做无窗口监听");
+    let rustdesk = plan
+        .processes
+        .iter()
+        .find(|p| p.component == Component::Rustdesk)
+        .unwrap();
+    assert_eq!(
+        rustdesk.args,
+        vec!["--server"],
+        "被控端忽略 peer，只做无窗口监听"
+    );
 }
 
 #[test]
@@ -102,11 +142,16 @@ fn direct_toml_disabled_is_empty() {
 fn direct_access_is_now_automatic_no_manual_gui_hint() {
     let plan = build_launch_plan(&sample_config(), PathBuf::from("C:\\Longrel"));
     assert!(
-        plan.warnings.iter().any(|w| w.contains("自动开启 RustDesk 直连")),
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("自动开启 RustDesk 直连")),
         "直连已自动化，警告须说明自动开启而非让用户手动点 GUI"
     );
     assert!(
-        !plan.warnings.iter().any(|w| w.contains("C17") || w.contains("必须在 RustDesk GUI")),
+        !plan
+            .warnings
+            .iter()
+            .any(|w| w.contains("C17") || w.contains("必须在 RustDesk GUI")),
         "过时的「写 toml 不可靠、必须手动开 GUI」提示不能再出现"
     );
 }

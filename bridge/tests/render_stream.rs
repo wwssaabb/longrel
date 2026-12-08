@@ -12,9 +12,9 @@
 #![cfg(not(feature = "local-capture"))]
 
 use kvm_appstream::{
-    send_frame, FrameEndpoint, FrameHeader, FrameReader, FrameRead, PayloadCodec, WindowId,
+    send_frame, FrameEndpoint, FrameHeader, FrameRead, FrameReader, PayloadCodec, WindowId,
 };
-use kvm_bridge::{NoopInjector, ServeOptions, serve_configured};
+use kvm_bridge::{serve_configured, NoopInjector, ServeOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc;
@@ -40,21 +40,37 @@ fn start_bridge() -> Bridge {
             None,
             ServeOptions {
                 // 端口 0：系统分配，避免并行测试抢固定端口。
-                frame_endpoint: Some(FrameEndpoint { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 0 }),
+                frame_endpoint: Some(FrameEndpoint {
+                    ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    port: 0,
+                }),
                 frame_port_tx: Some(frame_tx),
-                render_endpoint: Some(FrameEndpoint { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 0 }),
+                render_endpoint: Some(FrameEndpoint {
+                    ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    port: 0,
+                }),
                 render_port_tx: Some(render_tx),
             },
         );
     });
-    let frame_port = frame_rx.recv_timeout(Duration::from_secs(5)).expect("上行端口应回传");
-    let render_port = render_rx.recv_timeout(Duration::from_secs(5)).expect("下行端口应回传");
-    Bridge { ctl, frame_port, render_port }
+    let frame_port = frame_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("上行端口应回传");
+    let render_port = render_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("下行端口应回传");
+    Bridge {
+        ctl,
+        frame_port,
+        render_port,
+    }
 }
 
 fn stats(ctl: SocketAddr) -> serde_json::Value {
     let stream = TcpStream::connect(ctl).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
     {
         let mut w = &stream;
         writeln!(w, r#"{{"type":"app_stats","seq":1}}"#).unwrap();
@@ -80,10 +96,17 @@ fn stats(ctl: SocketAddr) -> serde_json::Value {
 
 fn attach(ctl: SocketAddr, window: u64, seq: u64) -> Vec<serde_json::Value> {
     let stream = TcpStream::connect(ctl).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
     {
         let mut w = &stream;
-        writeln!(w, r#"{{"type":"app_attach","window_id":{},"seq":{}}}"#, window, seq).unwrap();
+        writeln!(
+            w,
+            r#"{{"type":"app_attach","window_id":{},"seq":{}}}"#,
+            window, seq
+        )
+        .unwrap();
         w.flush().unwrap();
     }
     let mut out = Vec::new();
@@ -126,7 +149,11 @@ fn wait_subscribers(ctl: SocketAddr, n: u64) {
         if s["render"]["subscribers"].as_u64() == Some(n) {
             return;
         }
-        assert!(Instant::now() < deadline, "等待渲染端订阅超时，最后状态: {}", s);
+        assert!(
+            Instant::now() < deadline,
+            "等待渲染端订阅超时，最后状态: {}",
+            s
+        );
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -143,7 +170,9 @@ fn attached_window_frames_reach_render_client_but_other_windows_do_not() {
 
     // 1) 渲染端连上并登记为订阅者。
     let render_stream = TcpStream::connect(("127.0.0.1", b.render_port)).unwrap();
-    render_stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    render_stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
     wait_subscribers(b.ctl, 1);
 
     // 2) 挂载目标窗口。
@@ -180,13 +209,19 @@ fn attached_window_frames_reach_render_client_but_other_windows_do_not() {
         }
     };
     assert_eq!(s["frame"]["mounted"].as_u64(), Some(42));
-    assert_eq!(s["render"]["published"].as_u64(), Some(1), "只有准入帧才进下行广播");
+    assert_eq!(
+        s["render"]["published"].as_u64(),
+        Some(1),
+        "只有准入帧才进下行广播"
+    );
     assert_eq!(s["render"]["delivered"].as_u64(), Some(1));
 
     // 读超时即证明下行没有多推（写端没发，读端拿不到帧）。
     match reader.read_frame() {
         Err(_) | Ok(FrameRead::Eof) => {}
-        Ok(FrameRead::Frame(h, _)) => panic!("非挂载窗口的帧不得出现在下行通道，收到 seq={}", h.seq),
+        Ok(FrameRead::Frame(h, _)) => {
+            panic!("非挂载窗口的帧不得出现在下行通道，收到 seq={}", h.seq)
+        }
     }
 }
 
@@ -203,7 +238,10 @@ fn render_channel_disabled_does_not_block_mounting() {
             NoopInjector,
             None,
             ServeOptions {
-                frame_endpoint: Some(FrameEndpoint { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 0 }),
+                frame_endpoint: Some(FrameEndpoint {
+                    ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    port: 0,
+                }),
                 frame_port_tx: Some(frame_tx),
                 render_endpoint: None,
                 render_port_tx: None,

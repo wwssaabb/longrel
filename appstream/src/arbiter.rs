@@ -6,7 +6,7 @@
 //! 仲裁（设计 §4.6）：KVM 热键优先级最高；RemoteFull 下 appstream 输入一律丢弃；
 //! RemoteApp 是 Local 的子态，焦点离开映射窗口即退回 Local。
 
-use kvm_mapping::{AppInput, Normalized, Rect, WindowId, WindowInfo, to_sendinput, window_to_host};
+use kvm_mapping::{to_sendinput, window_to_host, AppInput, Normalized, Rect, WindowId, WindowInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::SessionMode;
@@ -14,11 +14,7 @@ use crate::SessionMode;
 /// 把 B 端输入事件转成 A 机 SendInput 坐标。
 /// `bounds` 为 A 机虚拟桌面物理像素边界（来自显示拓扑）。
 /// 窗口被 detach / 坐标非法时返回 None（调用方丢弃该事件）。
-pub fn input_to_sendinput(
-    info: &WindowInfo,
-    bounds: Rect,
-    input: &AppInput,
-) -> Option<Normalized> {
+pub fn input_to_sendinput(info: &WindowInfo, bounds: Rect, input: &AppInput) -> Option<Normalized> {
     if input.window_id != info.id {
         return None;
     }
@@ -141,7 +137,12 @@ mod tests {
             id: WindowId(7),
             title: "notepad".into(),
             pid: 1,
-            rect: Rect { x: 100, y: 200, w: 800, h: 600 },
+            rect: Rect {
+                x: 100,
+                y: 200,
+                w: 800,
+                h: 600,
+            },
             dpi: 96,
         }
     }
@@ -159,7 +160,12 @@ mod tests {
 
     #[test]
     fn input_maps_to_virtual_desktop_sendinput() {
-        let bounds = Rect { x: 0, y: 0, w: 2000, h: 1000 };
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 2000,
+            h: 1000,
+        };
         let n = input_to_sendinput(&info(), bounds, &input(1)).unwrap();
         // 窗口中心 (500,500) → 2000x1000 虚拟桌面归一化约为 (16383, 32767)
         assert_eq!(n.x, ((500 * 65535 + 999) / 1999) as u16);
@@ -168,7 +174,12 @@ mod tests {
 
     #[test]
     fn input_rejects_wrong_window() {
-        let bounds = Rect { x: 0, y: 0, w: 2000, h: 1000 };
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 2000,
+            h: 1000,
+        };
         let mut bad = input(1);
         bad.window_id = WindowId(99);
         assert_eq!(input_to_sendinput(&info(), bounds, &bad), None);

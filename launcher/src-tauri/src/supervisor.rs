@@ -56,6 +56,10 @@ pub struct Supervisor<S: ProcessSpawner> {
     /// 因缺文件被跳过的组件本体。看门狗每 tick 复查：文件一旦就位就补拉，
     /// 补上"启动时缺失 → 用户补装后必须重启 launcher 才能用"的盲区。
     deferred: Vec<Component>,
+    /// 当前 Failed 是否由 check_health 检测到的组件崩溃造成。
+    /// 崩溃是看门狗的正常工作态（组件死了但监管链还在），必须允许后续 tick
+    /// 继续退避/重启；启动失败、前置阶段失败等退化态必须等用户处理。
+    crash_failure: bool,
 }
 
 impl<S: ProcessSpawner> Supervisor<S> {
@@ -66,6 +70,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
             state: RunState::Idle,
             skipped: Vec::new(),
             deferred: Vec::new(),
+            crash_failure: false,
         }
     }
 
@@ -81,6 +86,34 @@ impl<S: ProcessSpawner> Supervisor<S> {
 
     pub fn state(&self) -> &RunState {
         &self.state
+    }
+
+    /// 当前 Failed 是否来自组件崩溃（而非启动/前置阶段失败）。
+    pub fn is_crash_failure(&self) -> bool {
+        self.crash_failure
+    }
+
+    /// 监管链是否仍在：Running，或崩溃后等待看门狗退避重启。
+    ///
+    /// 用户主动 stop（Idle）与启动失败（非崩溃 Failed）都不在此列，
+    /// 看门狗不能用同一个 Noop 把二者混为一谈。
+    pub fn is_supervising(&self) -> bool {
+        match &self.state {
+            RunState::Running => true,
+            RunState::Failed(_) => self.crash_failure,
+            RunState::Idle => false,
+        }
+    }
+
+    /// 崩溃已消失（例如被外部拉起）：把崩溃标记连同 Failed 一起恢复为 Running。
+    /// 非崩溃的 Failed 不动，仍留给 UI 的「重试」入口处理。
+    pub fn clear_crash_failure(&mut self) {
+        if self.crash_failure {
+            self.crash_failure = false;
+            if matches!(self.state, RunState::Failed(_)) {
+                self.state = RunState::Running;
+            }
+        }
     }
 
     pub fn running_components(&self) -> Vec<Component> {
@@ -107,6 +140,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
     /// `deskflow-core.exe` / `rustdesk.exe` 只服务整屏 KVM，缺文件时跳过继续并在
     /// `skipped` 里如实记下原因，避免「只想用应用映射」的用户被整条链路拦住。
     pub fn start(&mut self, plan: &LaunchPlan) -> Result<(), String> {
+        self.crash_failure = false;
         if !plan.ready {
             return Err(plan.blockers.join("；"));
         }
@@ -137,7 +171,10 @@ impl<S: ProcessSpawner> Supervisor<S> {
                 continue;
             }
             match self.spawner.spawn(spec) {
-                Ok(handle) => self.managed.push(Managed { component: spec.component, handle }),
+                Ok(handle) => self.managed.push(Managed {
+                    component: spec.component,
+                    handle,
+                }),
                 Err(e) => {
                     let reason = format!("{} 启动失败：{}", spec.program.display(), e);
                     // 反序回滚，不让半启动状态残留
@@ -155,6 +192,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
     /// 就失败、还没走到 supervisor.start 的情况——UI 需要据此显示「重试」而不是
     /// 误判成 Idle/已启动。
     pub fn mark_failed(&mut self, reason: impl Into<String>) {
+        self.crash_failure = false;
         self.state = RunState::Failed(reason.into());
     }
 
@@ -163,6 +201,7 @@ impl<S: ProcessSpawner> Supervisor<S> {
         self.cleanup_all()?;
         self.skipped.clear();
         self.deferred.clear();
+        self.crash_failure = false;
         self.state = RunState::Idle;
         Ok(())
     }
@@ -198,11 +237,8 @@ impl<S: ProcessSpawner> Supervisor<S> {
         }
         self.deferred = still_pending;
         // 补拉成功后，清掉对应的"已跳过"文案，避免 UI 一直显示旧降级信息。
-        self.skipped.retain(|s| {
-            !recovered
-                .iter()
-                .any(|c| s.contains(c.exe_name()))
-        });
+        self.skipped
+            .retain(|s| !recovered.iter().any(|c| s.contains(c.exe_name())));
         recovered
     }
 
@@ -210,7 +246,9 @@ impl<S: ProcessSpawner> Supervisor<S> {
     pub fn check_health(&mut self) -> Vec<Component> {
         let mut crashed = Vec::new();
         // 只标记存活标志，真正清理在 restart 里，避免借用冲突
-        let dead: Vec<Component> = self.managed.iter()
+        let dead: Vec<Component> = self
+            .managed
+            .iter()
             .filter(|m| !self.spawner.is_alive(&m.handle))
             .map(|m| m.component)
             .collect();
@@ -218,6 +256,9 @@ impl<S: ProcessSpawner> Supervisor<S> {
             crashed.push(*component);
         }
         if let Some(first) = crashed.first() {
+            // UI 如实显示组件崩溃；同时记录"这是可自动恢复的崩溃"，
+            // 让看门狗在退避等待后仍能继续 tick（不能与启动失败同视为终态）。
+            self.crash_failure = true;
             self.state = RunState::Failed(format!("{} 崩溃", first.exe_name()));
         }
         crashed
@@ -230,12 +271,18 @@ impl<S: ProcessSpawner> Supervisor<S> {
                 let mut old = self.managed.remove(pos);
                 let _ = self.spawner.terminate(&mut old.handle);
             }
-            let spec = plan.processes.iter()
+            let spec = plan
+                .processes
+                .iter()
                 .find(|p| p.component == *c)
                 .ok_or_else(|| format!("计划中缺少组件 {:?}", c))?;
             let handle = self.spawner.spawn(spec)?;
-            self.managed.push(Managed { component: *c, handle });
+            self.managed.push(Managed {
+                component: *c,
+                handle,
+            });
         }
+        self.crash_failure = false;
         self.state = RunState::Running;
         Ok(())
     }
@@ -271,7 +318,9 @@ impl ProcessSpawner for SystemSpawner {
     }
 
     fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String> {
-        let mut child = handle.lock().map_err(|e| format!("进程句柄锁失败：{}", e))?;
+        let mut child = handle
+            .lock()
+            .map_err(|e| format!("进程句柄锁失败：{}", e))?;
         child.kill().map_err(|e| format!("终止进程失败：{}", e))
     }
 

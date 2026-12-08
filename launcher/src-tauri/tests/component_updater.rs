@@ -22,7 +22,8 @@ fn manifest_text() -> &'static str {
         "schema_version": 1,
         "release": "0.2.0",
         "components": {
-            "launcher": { "version": "0.2.0", "asset": "Longrel_0.2.0_x64.msi.zip" },
+            "launcher": { "version": "0.2.0", "asset": "Longrel_0.2.0_x64.msi.zip",
+                          "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
             "rustdesk": { "version": "1.5.3", "auto_update": false,
                           "source": { "repo": "https://github.com/rustdesk/rustdesk", "commit": "cafebabe",
                                       "license": "AGPL-3.0-only" } },
@@ -30,15 +31,18 @@ fn manifest_text() -> &'static str {
                           "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                           "source": { "repo": "https://github.com/deskflow/deskflow", "commit": "deadbeef",
                                       "patch": "vendor/deskflow/patches/handoff_hook.patch", "license": "GPL-2.0-only" } },
-            "bridge": { "version": "0.2.0" },
-            "handoff": { "version": "0.2.0" }
+            "bridge": { "version": "0.2.0", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+            "handoff": { "version": "0.2.0", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
         },
         "notices": ["README.md", "CHECKLIST.md"]
     }"#
 }
 
 fn versions(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 #[test]
@@ -69,7 +73,10 @@ fn plan_upgrades_components_and_skips_unchanged() {
     assert!(plan.ready, "{:?}", plan.blockers);
     let mut names: Vec<&str> = plan.actions.iter().map(|a| a.component.as_str()).collect();
     names.sort(); // BTreeMap 遍历为字典序，排序后与期望顺序无关
-    assert_eq!(names, vec![COMPONENT_BRIDGE, COMPONENT_DESKFLOW, COMPONENT_LAUNCHER]);
+    assert_eq!(
+        names,
+        vec![COMPONENT_BRIDGE, COMPONENT_DESKFLOW, COMPONENT_LAUNCHER]
+    );
     assert!(plan.skipped.is_empty());
 }
 
@@ -78,7 +85,10 @@ fn rustdesk_locked_version_is_not_auto_upgraded() {
     let m = parse_manifest(manifest_text()).unwrap();
     let current = versions(&[(COMPONENT_RUSTDESK, "1.5.2")]);
     let plan = build_update_plan(&current, &m, true);
-    assert!(plan.actions.iter().all(|a| a.component != COMPONENT_RUSTDESK));
+    assert!(plan
+        .actions
+        .iter()
+        .all(|a| a.component != COMPONENT_RUSTDESK));
     assert_eq!(plan.skipped.len(), 1);
     assert_eq!(plan.skipped[0].component, COMPONENT_RUSTDESK);
     assert!(plan.skipped[0].reason.contains("锁定"));
@@ -88,7 +98,10 @@ fn rustdesk_locked_version_is_not_auto_upgraded() {
 fn rustdesk_version_mismatch_or_missing_c15_verification_blocks() {
     let mut m = parse_manifest(manifest_text()).unwrap();
     m.components.get_mut(COMPONENT_RUSTDESK).unwrap().version = "1.5.4".into();
-    m.components.get_mut(COMPONENT_RUSTDESK).unwrap().auto_update = true;
+    m.components
+        .get_mut(COMPONENT_RUSTDESK)
+        .unwrap()
+        .auto_update = true;
     let current = versions(&[(COMPONENT_RUSTDESK, "1.5.2")]);
     let plan = build_update_plan(&current, &m, true);
     assert!(!plan.ready);
@@ -96,7 +109,10 @@ fn rustdesk_version_mismatch_or_missing_c15_verification_blocks() {
 
     // 版本合法且开启 auto_update，但缺 C15 验证 → 仍 blocker
     let mut m2 = parse_manifest(manifest_text()).unwrap();
-    m2.components.get_mut(COMPONENT_RUSTDESK).unwrap().auto_update = true;
+    m2.components
+        .get_mut(COMPONENT_RUSTDESK)
+        .unwrap()
+        .auto_update = true;
     let plan2 = build_update_plan(&current, &m2, false);
     assert!(!plan2.ready);
     assert!(plan2.blockers.iter().any(|b| b.contains("C15")));
@@ -104,7 +120,10 @@ fn rustdesk_version_mismatch_or_missing_c15_verification_blocks() {
     // C15 通过 → 允许升级
     let plan3 = build_update_plan(&current, &m2, true);
     assert!(plan3.ready, "{:?}", plan3.blockers);
-    assert!(plan3.actions.iter().any(|a| a.component == COMPONENT_RUSTDESK));
+    assert!(plan3
+        .actions
+        .iter()
+        .any(|a| a.component == COMPONENT_RUSTDESK));
 }
 
 #[test]
@@ -113,7 +132,10 @@ fn plan_rejects_downgrade_and_unverified_deskflow() {
     let current = versions(&[(COMPONENT_BRIDGE, "0.3.0")]);
     let plan = build_update_plan(&current, &m, false);
     assert!(plan.actions.iter().all(|a| a.component != COMPONENT_BRIDGE));
-    assert!(plan.skipped.iter().any(|s| s.component == COMPONENT_BRIDGE && s.reason.contains("降级")));
+    assert!(plan
+        .skipped
+        .iter()
+        .any(|s| s.component == COMPONENT_BRIDGE && s.reason.contains("降级")));
 
     let mut m2 = parse_manifest(manifest_text()).unwrap();
     m2.components.get_mut(COMPONENT_DESKFLOW).unwrap().sha256 = None;
@@ -228,10 +250,14 @@ fn migrate_config_keeps_every_user_field() {
         name: "PC-1".into(),
         connected: true,
     });
-    current.components.insert(COMPONENT_BRIDGE.into(), "0.1.0".into());
+    current
+        .components
+        .insert(COMPONENT_BRIDGE.into(), "0.1.0".into());
 
     let mut incoming = AppConfig::default(); // 新版本默认值，字段全为默认
-    incoming.components.insert(COMPONENT_BRIDGE.into(), "0.2.0".into());
+    incoming
+        .components
+        .insert(COMPONENT_BRIDGE.into(), "0.2.0".into());
     incoming.schema_version = 2;
 
     let migrated = migrate_config(&current, &incoming);
@@ -278,33 +304,79 @@ fn notices_self_check_reports_missing_files_and_source_info() {
     let missing = missing_notices(&dir).unwrap();
     assert_eq!(missing.len(), REQUIRED_NOTICES.len());
     std::fs::write(dir.join("README.md"), b"x").unwrap();
-    assert!(!missing_notices(&dir).unwrap().contains(&"README.md".to_string()));
+    assert!(!missing_notices(&dir)
+        .unwrap()
+        .contains(&"README.md".to_string()));
     assert!(missing_notices(&dir.join("nope")).is_err());
 
     let m = parse_manifest(manifest_text()).unwrap();
     assert!(missing_source_info(&m).is_empty());
     let mut m2 = m.clone();
     m2.components.get_mut(COMPONENT_DESKFLOW).unwrap().source = None;
-    assert!(missing_source_info(&m2).iter().any(|s| s.contains(COMPONENT_DESKFLOW)));
+    assert!(missing_source_info(&m2)
+        .iter()
+        .any(|s| s.contains(COMPONENT_DESKFLOW)));
     let mut m3 = m.clone();
-    m3.components.get_mut(COMPONENT_RUSTDESK).unwrap().source.as_mut().unwrap().commit.clear();
-    assert!(missing_source_info(&m3).iter().any(|s| s.contains("commit")));
+    m3.components
+        .get_mut(COMPONENT_RUSTDESK)
+        .unwrap()
+        .source
+        .as_mut()
+        .unwrap()
+        .commit
+        .clear();
+    assert!(missing_source_info(&m3)
+        .iter()
+        .any(|s| s.contains("commit")));
     // 占位符 commit / sha256 视同缺失，防止带模板清单发版
     let mut m4 = m.clone();
-    m4.components.get_mut(COMPONENT_RUSTDESK).unwrap().source.as_mut().unwrap().commit =
-        "PLACEHOLDER_FILL_ACTUAL_COMMIT".into();
-    assert!(missing_source_info(&m4).iter().any(|s| s.contains("commit")));
+    m4.components
+        .get_mut(COMPONENT_RUSTDESK)
+        .unwrap()
+        .source
+        .as_mut()
+        .unwrap()
+        .commit = "PLACEHOLDER_FILL_ACTUAL_COMMIT".into();
+    assert!(missing_source_info(&m4)
+        .iter()
+        .any(|s| s.contains("commit")));
     let mut m5 = m.clone();
     m5.components.get_mut(COMPONENT_DESKFLOW).unwrap().sha256 =
         Some("PLACEHOLDER_FILL_ACTUAL_SHA256".into());
-    assert!(missing_source_info(&m5).iter().any(|s| s.contains("sha256")));
+    assert!(missing_source_info(&m5)
+        .iter()
+        .any(|s| s.contains("sha256")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_blocks_component_missing_sha256_without_reinstall_action() {
+    let mut m = parse_manifest(manifest_text()).unwrap();
+    // 构造缺 sha256 的 bridge 组件（当前版本更低，本应产生 Upgrade 动作）
+    m.components.get_mut(COMPONENT_BRIDGE).unwrap().sha256 = None;
+    let current = versions(&[(COMPONENT_BRIDGE, "0.1.0")]);
+    let plan = build_update_plan(&current, &m, false);
+
+    assert!(!plan.ready, "缺 sha256 必须为 blocker");
+    assert!(
+        plan.blockers
+            .iter()
+            .any(|b| b.contains(COMPONENT_BRIDGE) && b.contains("SHA-256")),
+        "blocker 应指明组件与原因：{:?}",
+        plan.blockers
+    );
+    assert!(
+        plan.actions.iter().all(|a| a.component != COMPONENT_BRIDGE),
+        "缺 sha256 的组件不得产生任何替换动作"
+    );
+    assert!(plan.warnings.is_empty(), "缺 sha256 不再只是 warning");
 }
 
 #[test]
 fn current_versions_reads_manifest_map_from_config() {
     let mut cfg = AppConfig::default();
-    cfg.components.insert(COMPONENT_RUSTDESK.into(), "1.5.3".into());
+    cfg.components
+        .insert(COMPONENT_RUSTDESK.into(), "1.5.3".into());
     let v = current_versions(&cfg);
     assert_eq!(v.get(COMPONENT_RUSTDESK).unwrap(), "1.5.3");
     assert!(v.get(COMPONENT_BRIDGE).is_none());

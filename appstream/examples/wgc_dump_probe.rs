@@ -30,8 +30,8 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use kvm_appstream::capture::CaptureConfig;
-    use kvm_appstream::frame_view::{downscale_bgra, encode_jpeg};
     use kvm_appstream::frame_publisher::EncodeConfig;
+    use kvm_appstream::frame_view::{downscale_bgra, encode_jpeg};
     use kvm_appstream::{wgc_publisher, FrameEndpoint};
 
     pub fn run() {
@@ -43,7 +43,10 @@ mod imp {
                 std::process::exit(2);
             }
         };
-        let prefix = args.get(1).cloned().unwrap_or_else(|| "out/wgc-dump".to_string());
+        let prefix = args
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "out/wgc-dump".to_string());
         // 0 视为「不指定」，方便 `hwnd prefix 0 12` 这种写法走离线分支。
         let target: Option<u16> = args
             .get(2)
@@ -115,8 +118,15 @@ mod imp {
         while Instant::now() < deadline {
             let got = (0..count)
                 .filter(|n| {
-                    let p = if *n == 0 { dump_path.clone() } else { format!("{}.{}", dump_path, n) };
-                    std::path::Path::new(&p).metadata().map(|m| m.len() > 0).unwrap_or(false)
+                    let p = if *n == 0 {
+                        dump_path.clone()
+                    } else {
+                        format!("{}.{}", dump_path, n)
+                    };
+                    std::path::Path::new(&p)
+                        .metadata()
+                        .map(|m| m.len() > 0)
+                        .unwrap_or(false)
                 })
                 .count();
             if got >= count {
@@ -135,8 +145,19 @@ mod imp {
         }
 
         let files: Vec<String> = (0..count)
-            .map(|n| if n == 0 { dump_path.clone() } else { format!("{}.{}", dump_path, n) })
-            .filter(|p| std::path::Path::new(p).metadata().map(|m| m.len() > 0).unwrap_or(false))
+            .map(|n| {
+                if n == 0 {
+                    dump_path.clone()
+                } else {
+                    format!("{}.{}", dump_path, n)
+                }
+            })
+            .filter(|p| {
+                std::path::Path::new(p)
+                    .metadata()
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
+            })
             .collect();
         if files.is_empty() {
             eprintln!("15 秒内没有采到帧（窗口可能已最小化或停止重绘），未产出文件");
@@ -165,7 +186,11 @@ mod imp {
                 fh,
                 expected,
                 bgra.len(),
-                if bgra.len() == expected { "（自洽）" } else { "（长度不自洽，本身就坏了）" }
+                if bgra.len() == expected {
+                    "（自洽）"
+                } else {
+                    "（长度不自洽，本身就坏了）"
+                }
             );
             if bgra.len() != expected || expected == 0 {
                 continue;
@@ -181,7 +206,10 @@ mod imp {
                         let _ = std::fs::write(&jpg, &jpeg);
                         println!(
                             "  → {}×{} {} 字节 {}",
-                            scaled.width, scaled.height, jpeg.len(), jpg
+                            scaled.width,
+                            scaled.height,
+                            jpeg.len(),
+                            jpg
                         );
                     }
                     Err(e) => eprintln!("  JPEG 编码失败：{}", e),

@@ -84,7 +84,13 @@ fn watchdog_restarts_killed_real_process() {
     let mut wd = Watchdog::new(cfg);
     let outcome = wd.tick_at(&mut sup, &plan, Instant::now());
     assert!(
-        matches!(outcome, TickOutcome::Restarted { component: Component::Bridge, .. }),
+        matches!(
+            outcome,
+            TickOutcome::Restarted {
+                component: Component::Bridge,
+                ..
+            }
+        ),
         "强杀后看门狗必须自动重启：{:?}",
         outcome
     );
@@ -110,5 +116,8 @@ fn watchdog_restarts_killed_real_process() {
 fn live_plan_uses_only_one_component() {
     let plan = live_plan();
     assert_eq!(plan.processes.len(), 1);
-    assert!(plan.processes[0].program.to_string_lossy().contains("ping.exe"));
+    assert!(plan.processes[0]
+        .program
+        .to_string_lossy()
+        .contains("ping.exe"));
 }

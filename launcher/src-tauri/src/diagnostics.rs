@@ -83,7 +83,11 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let mp = (5 * doy + 2) / 153; // [0, 11]
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = mp + if mp < 10 { 3 } else { -9 };
-    (year + if month <= 2 { 1 } else { 0 }, month as u32, day as u32)
+    (
+        year + if month <= 2 { 1 } else { 0 },
+        month as u32,
+        day as u32,
+    )
 }
 
 fn now_secs() -> u64 {
@@ -108,7 +112,11 @@ impl FileLogger {
     }
 
     pub fn with_limits(dir: PathBuf, max_bytes: u64, keep: u32) -> Self {
-        Self { dir, max_bytes, keep }
+        Self {
+            dir,
+            max_bytes,
+            keep,
+        }
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -131,7 +139,10 @@ impl FileLogger {
                 self.rotate()?;
             }
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
         file.write_all(line.as_bytes())?;
         Ok(())
     }
@@ -306,7 +317,10 @@ mod tests {
             target: "watchdog".into(),
             message: "crash".into(),
         };
-        assert_eq!(entry.render(), "[2026-01-01T00:00:00Z][WARN][watchdog] crash\n");
+        assert_eq!(
+            entry.render(),
+            "[2026-01-01T00:00:00Z][WARN][watchdog] crash\n"
+        );
     }
 
     #[test]

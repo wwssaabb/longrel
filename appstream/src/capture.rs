@@ -73,7 +73,10 @@ pub struct CaptureSession {
 
 impl Default for CaptureSession {
     fn default() -> Self {
-        Self { state: CaptureState::Idle, config: None }
+        Self {
+            state: CaptureState::Idle,
+            config: None,
+        }
     }
 }
 
@@ -129,7 +132,13 @@ mod tests {
     use crate::capture_policy::MAX_FRAME_POOL_FRAMES;
 
     fn cfg() -> CaptureConfig {
-        CaptureConfig { width: 1920, height: 1080, monitor_hz: 60, config_fps_cap: 30, buffer_seconds: 2 }
+        CaptureConfig {
+            width: 1920,
+            height: 1080,
+            monitor_hz: 60,
+            config_fps_cap: 30,
+            buffer_seconds: 2,
+        }
     }
 
     #[test]
@@ -183,7 +192,10 @@ mod tests {
     fn exclusive_fullscreen_stops_and_clears_config() {
         let mut s = CaptureSession::new();
         s.start(cfg()).unwrap();
-        assert_eq!(s.on_exclusive_fullscreen(), CaptureError::ExclusiveFullscreen);
+        assert_eq!(
+            s.on_exclusive_fullscreen(),
+            CaptureError::ExclusiveFullscreen
+        );
         assert_eq!(s.state, CaptureState::Stopped);
         assert!(s.config.is_none());
         // 停止后最小化事件不再改状态

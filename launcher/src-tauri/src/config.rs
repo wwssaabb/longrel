@@ -230,7 +230,11 @@ pub fn get_password(config: &AppConfig) -> Result<Option<String>, String> {
             let bytes = crate::crypto::from_base64(b64)?;
             let blob = crate::crypto::ProtectedBlob {
                 blob: bytes,
-                scheme: if cfg!(windows) { "dpapi-user" } else { "reversible-test" },
+                scheme: if cfg!(windows) {
+                    "dpapi-user"
+                } else {
+                    "reversible-test"
+                },
             };
             Ok(Some(crate::crypto::unprotect(&blob)?))
         }

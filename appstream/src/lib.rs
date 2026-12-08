@@ -11,6 +11,8 @@ pub mod boundary;
 pub mod capture;
 pub mod capture_policy;
 pub mod enum_windows;
+#[cfg(all(windows, feature = "wgc-real"))]
+pub mod enum_windows_win;
 pub mod filter;
 pub mod frame;
 pub mod frame_channel;
@@ -26,64 +28,56 @@ pub mod protocol;
 pub mod publish;
 pub mod session;
 pub mod transport;
-pub mod window_tree;
-#[cfg(all(windows, feature = "wgc-real"))]
-pub mod enum_windows_win;
 #[cfg(all(windows, feature = "wgc-real"))]
 pub mod wgc_native;
 #[cfg(all(windows, feature = "wgc-real"))]
 pub mod wgc_publisher;
+pub mod window_tree;
 
-pub use arbiter::{SessionArbiter, SessionSnapshot, input_to_sendinput};
+pub use arbiter::{input_to_sendinput, SessionArbiter, SessionSnapshot};
 pub use boundary::{BoundaryEffect, BoundaryEvent, BoundaryMachine, BoundaryState};
-pub use permission::{
-    IntegrityLevel, PermissionDecision, UiHint, WindowPermission, evaluate_attach, is_blocked,
-};
-pub use capture::{
-    CaptureConfig, CaptureError, CaptureSession, CaptureState,
-};
+pub use capture::{CaptureConfig, CaptureError, CaptureSession, CaptureState};
 pub use capture_policy::{
-    DpiAwareness, FullscreenDecision, appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap,
-    fullscreen_decision, minimize_action,
+    appstream_dpi_awareness, frame_pool_capacity, frame_rate_cap, fullscreen_decision,
+    minimize_action, DpiAwareness, FullscreenDecision,
 };
 pub use enum_windows::{
-    RawWindow, build_window_list, dedupe_by_hwnd, drop_untitled, exe_basename, to_candidate,
-    window_id_from_hwnd,
+    build_window_list, dedupe_by_hwnd, drop_untitled, exe_basename, to_candidate,
+    window_id_from_hwnd, RawWindow,
 };
-pub use filter::{CandidateWindow, PublishedWhitelist, display_label, filter_windows};
-pub use frame::{
-    FrameDropPolicy, FramePixels, FrameQueue, FrameReadError, extract_bgra_rows,
-};
+pub use filter::{display_label, filter_windows, CandidateWindow, PublishedWhitelist};
+pub use frame::{extract_bgra_rows, FrameDropPolicy, FramePixels, FrameQueue, FrameReadError};
 pub use frame_channel::{
-    FrameRead, FrameReader, send_frame, serve_connection, serve_frames, serve_frames_gated,
-    serve_render_channel,
+    send_frame, serve_connection, serve_frames, serve_frames_gated, serve_render_channel,
+    FrameRead, FrameReader,
 };
-pub use frame_endpoint::{FRAME_PORT, RENDER_PORT, FrameBindMode, FrameEndpoint};
+pub use frame_endpoint::{FrameBindMode, FrameEndpoint, FRAME_PORT, RENDER_PORT};
 pub use frame_hub::{
-    Frame, FrameHub, FrameSubscriber, HubStats, MAX_SUBSCRIBERS, PublishReport, SubscriberPoll,
-    SubscriberStats,
+    Frame, FrameHub, FrameSubscriber, HubStats, PublishReport, SubscriberPoll, SubscriberStats,
+    MAX_SUBSCRIBERS,
 };
 pub use frame_view::{
-    FrameView, RenderConfig, RenderFrame, RenderStats, ScaledRgb, downscale_bgra, encode_jpeg,
-    to_render_frame,
+    downscale_bgra, encode_jpeg, to_render_frame, FrameView, RenderConfig, RenderFrame,
+    RenderStats, ScaledRgb,
 };
+pub use input_inject::{plan_input, InjectAction, InputDelta, WHEEL_DELTA, WHEEL_DOWN, WHEEL_UP};
+pub use kvm_mapping::{window_to_host, AppInput, FrameMeta, Rect, WindowId, WindowInfo};
 pub use launcher::{
-    KvmApp, LaunchFailure, LaunchOutcome, LaunchTracker, ManifestError, classify_create_error,
-    parse_kvmapp, pick_main_window,
+    classify_create_error, parse_kvmapp, pick_main_window, KvmApp, LaunchFailure, LaunchOutcome,
+    LaunchTracker, ManifestError,
 };
-pub use panel::{MountBinding, PanelState, PeerSummary, sort_peers};
+pub use panel::{sort_peers, MountBinding, PanelState, PeerSummary};
+pub use permission::{
+    evaluate_attach, is_blocked, IntegrityLevel, PermissionDecision, UiHint, WindowPermission,
+};
 pub use protocol::AppMessage;
-pub use session::{ProtocolEffect, ProtocolSession};
 pub use publish::{publish, replace, to_json, unpublish};
+pub use session::{ProtocolEffect, ProtocolSession};
 pub use transport::{decode_header, encode_header, FrameHeader, FrameStream, PayloadCodec};
 pub use window_tree::{
-    ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
     canvas_to_client, compose_tree, diff_tree, hit_test, owner_reaches_root, union_bounds,
+    ComposedTree, LogicalCanvas, TreeDiff, TreeError, TreePolicy, TreeWindow,
 };
-pub use input_inject::{
-    InjectAction, InputDelta, WHEEL_DELTA, WHEEL_DOWN, WHEEL_UP, plan_input,
-};
-pub use kvm_mapping::{AppInput, FrameMeta, Rect, WindowId, WindowInfo, window_to_host};
 
 /// 会话三态：Local（本机）/ RemoteFull（整屏 KVM）/ RemoteApp（单窗口映射）。
 /// RemoteApp 是 Local 的子态——B 桌面始终可见，只有一个窗口"通往 A"。
@@ -101,8 +95,16 @@ mod tests {
     #[test]
     fn reexports_mapping_types() {
         let info = WindowInfo {
-            id: WindowId(1), title: "t".into(), pid: 1,
-            rect: kvm_mapping::Rect { x: 0, y: 0, w: 100, h: 100 }, dpi: 96,
+            id: WindowId(1),
+            title: "t".into(),
+            pid: 1,
+            rect: kvm_mapping::Rect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 100,
+            },
+            dpi: 96,
         };
         assert_eq!(window_to_host(&info, 0.5, 0.5), (50, 50));
     }

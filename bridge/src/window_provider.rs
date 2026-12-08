@@ -70,7 +70,12 @@ mod tests {
             title: title.into(),
             pid: 100 + hwnd as u32,
             exe: exe.into(),
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
             dpi: 96,
             visible: true,
             minimized: false,
@@ -90,7 +95,7 @@ mod tests {
             vec![
                 raw(1, "记事本", r"C:\Windows\System32\notepad.exe"),
                 raw(2, "搜索", r"C:\Windows\System32\SearchHost.exe"), // 系统进程
-                raw(3, "   ", r"C:\App\x.exe"),                 // 无标题
+                raw(3, "   ", r"C:\App\x.exe"),                        // 无标题
             ]
         });
         let list = provider.list_windows();

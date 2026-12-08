@@ -23,9 +23,16 @@ impl FramePixels {
             return Err(FrameReadError::EmptyFrame);
         }
         if bgra.len() != expected {
-            return Err(FrameReadError::LengthMismatch { expected, actual: bgra.len() });
+            return Err(FrameReadError::LengthMismatch {
+                expected,
+                actual: bgra.len(),
+            });
         }
-        Ok(Self { width, height, bgra })
+        Ok(Self {
+            width,
+            height,
+            bgra,
+        })
     }
 
     pub fn byte_len(&self) -> usize {
@@ -60,7 +67,10 @@ pub fn extract_bgra_rows(
     let h = height as usize;
     let row_bytes = w.checked_mul(4).ok_or(FrameReadError::Overflow)?;
     if row_pitch < row_bytes {
-        return Err(FrameReadError::InvalidPitch { row_pitch, min_pitch: row_bytes });
+        return Err(FrameReadError::InvalidPitch {
+            row_pitch,
+            min_pitch: row_bytes,
+        });
     }
     // 最后一行不需要尾部 padding，最小需求 = pitch*(h-1) + row_bytes。
     let needed = row_pitch
@@ -68,7 +78,10 @@ pub fn extract_bgra_rows(
         .and_then(|v| v.checked_add(row_bytes))
         .ok_or(FrameReadError::Overflow)?;
     if src.len() < needed {
-        return Err(FrameReadError::Truncated { needed, actual: src.len() });
+        return Err(FrameReadError::Truncated {
+            needed,
+            actual: src.len(),
+        });
     }
     let mut out = Vec::with_capacity(row_bytes * h);
     for y in 0..h {
@@ -97,7 +110,11 @@ pub struct FrameQueue<T> {
 
 impl<T> FrameQueue<T> {
     pub fn new(capacity: usize, policy: FrameDropPolicy) -> Self {
-        Self { capacity: capacity.max(1), policy, frames: VecDeque::with_capacity(capacity.max(1)) }
+        Self {
+            capacity: capacity.max(1),
+            policy,
+            frames: VecDeque::with_capacity(capacity.max(1)),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -152,9 +169,14 @@ mod tests {
     #[test]
     fn extract_rows_strips_pitch_padding() {
         // width=2 (8 bytes)，pitch=12（4 字节 padding），height=2
-        let src = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        let src = vec![
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        ];
         let out = extract_bgra_rows(&src, 12, 2, 2).unwrap();
-        assert_eq!(out, vec![1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(
+            out,
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19, 20]
+        );
     }
 
     #[test]
@@ -169,7 +191,10 @@ mod tests {
         let src = vec![0u8; 100];
         assert_eq!(
             extract_bgra_rows(&src, 4, 2, 2),
-            Err(FrameReadError::InvalidPitch { row_pitch: 4, min_pitch: 8 })
+            Err(FrameReadError::InvalidPitch {
+                row_pitch: 4,
+                min_pitch: 8
+            })
         );
     }
 
@@ -178,14 +203,23 @@ mod tests {
         let src = vec![0u8; 11];
         assert_eq!(
             extract_bgra_rows(&src, 8, 1, 2),
-            Err(FrameReadError::Truncated { needed: 12, actual: 11 })
+            Err(FrameReadError::Truncated {
+                needed: 12,
+                actual: 11
+            })
         );
     }
 
     #[test]
     fn rejects_zero_dimension() {
-        assert_eq!(extract_bgra_rows(&[0u8; 16], 8, 0, 2), Err(FrameReadError::EmptyFrame));
-        assert_eq!(extract_bgra_rows(&[0u8; 16], 8, 2, 0), Err(FrameReadError::EmptyFrame));
+        assert_eq!(
+            extract_bgra_rows(&[0u8; 16], 8, 0, 2),
+            Err(FrameReadError::EmptyFrame)
+        );
+        assert_eq!(
+            extract_bgra_rows(&[0u8; 16], 8, 2, 0),
+            Err(FrameReadError::EmptyFrame)
+        );
     }
 
     #[test]
@@ -201,9 +235,15 @@ mod tests {
         assert!(FramePixels::new(2, 2, vec![0u8; 16]).is_ok());
         assert_eq!(
             FramePixels::new(2, 2, vec![0u8; 15]),
-            Err(FrameReadError::LengthMismatch { expected: 16, actual: 15 })
+            Err(FrameReadError::LengthMismatch {
+                expected: 16,
+                actual: 15
+            })
         );
-        assert_eq!(FramePixels::new(0, 2, vec![]), Err(FrameReadError::EmptyFrame));
+        assert_eq!(
+            FramePixels::new(0, 2, vec![]),
+            Err(FrameReadError::EmptyFrame)
+        );
     }
 
     #[test]

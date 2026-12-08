@@ -44,7 +44,9 @@ fn start_bridge() -> (std::net::SocketAddr, u16) {
 
 fn send_and_read(addr: std::net::SocketAddr, line: &str) -> Vec<serde_json::Value> {
     let stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
     let mut out = Vec::new();
     {
         let mut writer = &stream;
@@ -79,7 +81,8 @@ fn wait_for_counts(addr: std::net::SocketAddr, accepted: u64, dropped: u64) -> s
     loop {
         let s = stats(addr);
         let frame = &s["frame"];
-        if frame["accepted"].as_u64() == Some(accepted) && frame["dropped"].as_u64() == Some(dropped)
+        if frame["accepted"].as_u64() == Some(accepted)
+            && frame["dropped"].as_u64() == Some(dropped)
         {
             return s;
         }
@@ -173,7 +176,11 @@ fn attach_without_frame_channel_fails_closed() {
     );
     let s = stats(addr);
     assert_eq!(s["frame"]["status"], "disabled");
-    assert_eq!(s["frame"]["mounted"], serde_json::Value::Null, "拒绝后不得留下挂载状态");
+    assert_eq!(
+        s["frame"]["mounted"],
+        serde_json::Value::Null,
+        "拒绝后不得留下挂载状态"
+    );
 }
 
 #[cfg(not(feature = "local-capture"))]

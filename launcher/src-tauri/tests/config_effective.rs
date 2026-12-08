@@ -11,7 +11,9 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_config_path() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("longrel-g3-test-{}-{}", std::process::id(), n)).join("config.json")
+    std::env::temp_dir()
+        .join(format!("longrel-g3-test-{}-{}", std::process::id(), n))
+        .join("config.json")
 }
 
 #[derive(Default)]
@@ -29,8 +31,12 @@ impl ProcessSpawner for RecordingSpawner {
         self.spawned.push((spec.component, spec.args.clone()));
         Ok(())
     }
-    fn terminate(&mut self, _h: &mut ()) -> Result<(), String> { Ok(()) }
-    fn is_alive(&self, _h: &()) -> bool { true }
+    fn terminate(&mut self, _h: &mut ()) -> Result<(), String> {
+        Ok(())
+    }
+    fn is_alive(&self, _h: &()) -> bool {
+        true
+    }
 }
 
 /// 模拟 UI 保存配置 → 重启启动器加载 → 构建计划 → 启动进程。
@@ -59,11 +65,21 @@ fn saved_config_drives_real_process_arguments() {
 
     // 断言"配置生效"落在真实进程参数上
     let spawner = sup.spawner();
-    let deskflow_args = spawner.spawned.iter()
-        .find(|(c, _)| *c == Component::Deskflow).unwrap().1.clone();
+    let deskflow_args = spawner
+        .spawned
+        .iter()
+        .find(|(c, _)| *c == Component::Deskflow)
+        .unwrap()
+        .1
+        .clone();
     assert_eq!(deskflow_args, vec!["client", "192.168.1.77"]);
-    let rustdesk_args = spawner.spawned.iter()
-        .find(|(c, _)| *c == Component::Rustdesk).unwrap().1.clone();
+    let rustdesk_args = spawner
+        .spawned
+        .iter()
+        .find(|(c, _)| *c == Component::Rustdesk)
+        .unwrap()
+        .1
+        .clone();
     // 控制端只起 RustDesk GUI 待命，由用户在界面输入目标，不自动连接。
     assert!(rustdesk_args.is_empty());
 
@@ -85,11 +101,21 @@ fn role_switch_takes_effect_after_reload() {
     sup.start(&plan).unwrap();
 
     let spawner = sup.spawner();
-    let deskflow_args = spawner.spawned.iter()
-        .find(|(c, _)| *c == Component::Deskflow).unwrap().1.clone();
+    let deskflow_args = spawner
+        .spawned
+        .iter()
+        .find(|(c, _)| *c == Component::Deskflow)
+        .unwrap()
+        .1
+        .clone();
     assert_eq!(deskflow_args, vec!["server"]);
-    let rustdesk_args = spawner.spawned.iter()
-        .find(|(c, _)| *c == Component::Rustdesk).unwrap().1.clone();
+    let rustdesk_args = spawner
+        .spawned
+        .iter()
+        .find(|(c, _)| *c == Component::Rustdesk)
+        .unwrap()
+        .1
+        .clone();
     // 被控端改为 --server 无窗口监听；直连配置在启动前由 prepare_runtime_files 写入。
     assert_eq!(rustdesk_args, vec!["--server"]);
 

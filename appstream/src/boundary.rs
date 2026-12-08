@@ -5,7 +5,9 @@
 //! - 优先级：独占全屏 > 最小化，一旦 detach 不再处理恢复类事件；
 //! - 无副作用：只输出 [`BoundaryEffect`]，Win32 调用由运行时执行。
 
-use crate::capture_policy::{FullscreenDecision, MinimizeAction, fullscreen_decision, minimize_action};
+use crate::capture_policy::{
+    fullscreen_decision, minimize_action, FullscreenDecision, MinimizeAction,
+};
 
 /// 采集边界状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,9 @@ pub struct BoundaryMachine {
 
 impl Default for BoundaryMachine {
     fn default() -> Self {
-        Self { state: BoundaryState::Active }
+        Self {
+            state: BoundaryState::Active,
+        }
     }
 }
 
@@ -66,19 +70,19 @@ impl BoundaryMachine {
             return (self.state, BoundaryEffect::None);
         }
         let (next, effect) = match event {
-            BoundaryEvent::ExclusiveFullscreen(is_full) => {
-                match fullscreen_decision(is_full) {
-                    FullscreenDecision::DetachAndSuggestFull => {
-                        (BoundaryState::DetachedForFullscreen, BoundaryEffect::DetachAndSuggestFull)
-                    }
-                    FullscreenDecision::Continue => (self.state, BoundaryEffect::None),
-                }
-            }
+            BoundaryEvent::ExclusiveFullscreen(is_full) => match fullscreen_decision(is_full) {
+                FullscreenDecision::DetachAndSuggestFull => (
+                    BoundaryState::DetachedForFullscreen,
+                    BoundaryEffect::DetachAndSuggestFull,
+                ),
+                FullscreenDecision::Continue => (self.state, BoundaryEffect::None),
+            },
             BoundaryEvent::Minimized(is_min) => {
                 match minimize_action(is_min) {
-                    Some(action) if self.state != BoundaryState::MinimizedHeld => {
-                        (BoundaryState::MinimizedHeld, BoundaryEffect::HoldMinimized(action))
-                    }
+                    Some(action) if self.state != BoundaryState::MinimizedHeld => (
+                        BoundaryState::MinimizedHeld,
+                        BoundaryEffect::HoldMinimized(action),
+                    ),
                     Some(_) => (self.state, BoundaryEffect::None), // 重入幂等
                     None if self.state == BoundaryState::MinimizedHeld => {
                         (BoundaryState::Active, BoundaryEffect::RestoreFromMinimized)
@@ -103,9 +107,13 @@ mod tests {
         assert_eq!(m.state, BoundaryState::Active);
         let (s, e) = m.on_event(BoundaryEvent::Minimized(true));
         assert_eq!(s, BoundaryState::MinimizedHeld);
-        assert_eq!(e, BoundaryEffect::HoldMinimized(MinimizeAction {
-            show_no_activate: true, move_to_bottom: true,
-        }));
+        assert_eq!(
+            e,
+            BoundaryEffect::HoldMinimized(MinimizeAction {
+                show_no_activate: true,
+                move_to_bottom: true,
+            })
+        );
         let (s, e) = m.on_event(BoundaryEvent::Minimized(false));
         assert_eq!(s, BoundaryState::Active);
         assert_eq!(e, BoundaryEffect::RestoreFromMinimized);
@@ -127,8 +135,14 @@ mod tests {
         assert_eq!(s, BoundaryState::DetachedForFullscreen);
         assert_eq!(e, BoundaryEffect::DetachAndSuggestFull);
         // detach 后最小化/恢复一律忽略，防止重发导致反复操作
-        assert_eq!(m.on_event(BoundaryEvent::Minimized(true)).1, BoundaryEffect::None);
-        assert_eq!(m.on_event(BoundaryEvent::ExclusiveFullscreen(false)).1, BoundaryEffect::None);
+        assert_eq!(
+            m.on_event(BoundaryEvent::Minimized(true)).1,
+            BoundaryEffect::None
+        );
+        assert_eq!(
+            m.on_event(BoundaryEvent::ExclusiveFullscreen(false)).1,
+            BoundaryEffect::None
+        );
         assert_eq!(m.state, BoundaryState::DetachedForFullscreen);
     }
 
@@ -149,9 +163,13 @@ mod tests {
         assert_eq!(s, BoundaryState::Active);
         assert_eq!(e, BoundaryEffect::None);
         // 回到 Active 后事件正常处理
-        assert_eq!(m.on_event(BoundaryEvent::Minimized(true)).1, BoundaryEffect::HoldMinimized(MinimizeAction {
-            show_no_activate: true, move_to_bottom: true,
-        }));
+        assert_eq!(
+            m.on_event(BoundaryEvent::Minimized(true)).1,
+            BoundaryEffect::HoldMinimized(MinimizeAction {
+                show_no_activate: true,
+                move_to_bottom: true,
+            })
+        );
     }
 
     #[test]

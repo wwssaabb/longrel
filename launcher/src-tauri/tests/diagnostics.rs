@@ -58,7 +58,9 @@ fn redact_config_keeps_original_config_untouched() {
 fn logger_writes_structured_lines_and_tails() {
     let logger = test_logger("write");
     logger.log(Level::Info, "watchdog", "started").unwrap();
-    logger.log(Level::Warn, "supervisor", "deskflow crashed").unwrap();
+    logger
+        .log(Level::Warn, "supervisor", "deskflow crashed")
+        .unwrap();
 
     let lines = logger.tail(10);
     assert_eq!(lines.len(), 2);
@@ -77,7 +79,13 @@ fn logger_rotates_at_size_limit_and_keeps_bounded_files() {
     let logger = FileLogger::with_limits(dir.clone(), 160, 2);
 
     for i in 0..12 {
-        logger.log(Level::Info, "test", &format!("message-{:02}-xxxxxxxxxxxxxxxx", i)).unwrap();
+        logger
+            .log(
+                Level::Info,
+                "test",
+                &format!("message-{:02}-xxxxxxxxxxxxxxxx", i),
+            )
+            .unwrap();
     }
 
     let files: Vec<_> = std::fs::read_dir(&dir)
@@ -100,11 +108,17 @@ fn diagnostic_report_never_contains_password() {
     config.peer_address = "192.168.0.10".into();
 
     let logger = test_logger("report");
-    logger.log(Level::Error, "kvm", &format!("user typed {}", SECRET_PLAIN)).unwrap();
+    logger
+        .log(Level::Error, "kvm", &format!("user typed {}", SECRET_PLAIN))
+        .unwrap();
     // 诊断报告只收结构化运行数据；即使日志误写了敏感串，也不能把它带进报告。
     let report = build_report(
         &config,
-        RuntimeStatus { state: RunState::Running, running: vec![], skipped: vec![] },
+        RuntimeStatus {
+            state: RunState::Running,
+            running: vec![],
+            skipped: vec![],
+        },
         serde_json::json!({ "attempts": 0 }),
         vec!["[ERROR][kvm] connection refused".into()],
     );
@@ -121,17 +135,29 @@ fn export_report_writes_file_without_secret() {
     let mut config = AppConfig::default();
     config.password = Some(SECRET_BLOB.into());
 
-    let dir = test_logger("export").log_path().parent().unwrap().to_path_buf();
+    let dir = test_logger("export")
+        .log_path()
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let report = build_report(
         &config,
-        RuntimeStatus { state: RunState::Idle, running: vec![], skipped: vec![] },
+        RuntimeStatus {
+            state: RunState::Idle,
+            running: vec![],
+            skipped: vec![],
+        },
         serde_json::json!({}),
         vec![],
     );
     let path = export_report(&report, &dir).unwrap();
 
     assert!(path.exists(), "诊断包应落盘");
-    assert!(path.file_name().unwrap().to_string_lossy().ends_with(".json"));
+    assert!(path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .ends_with(".json"));
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(!content.contains(SECRET_BLOB));
     assert!(!content.contains(SECRET_PLAIN));

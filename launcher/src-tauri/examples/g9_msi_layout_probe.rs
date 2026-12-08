@@ -20,11 +20,17 @@ fn main() {
     let system_exe = system_dir.join("rustdesk.exe");
     std::fs::write(&system_exe, b"fake").unwrap();
 
-    println!("[1] MSI 安装根目录（无 rustdesk.exe）: {}", install_dir.display());
+    println!(
+        "[1] MSI 安装根目录（无 rustdesk.exe）: {}",
+        install_dir.display()
+    );
     let mut locations: Vec<PathBuf> = collect_rustdesk_locations();
     println!(
         "[2] 真实系统候选目录（环境变量 + 注册表查询；reg.exe 被沙箱拦截时优雅降级）: {:?}",
-        locations.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+        locations
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
     );
 
     let mut resolved = resolve_rustdesk_path(&install_dir, &locations);
@@ -37,7 +43,11 @@ fn main() {
     println!(
         "[3] 解析结果: {}（{}）",
         resolved.display(),
-        if found_real_install { "本机真实安装" } else { "模拟安装" }
+        if found_real_install {
+            "本机真实安装"
+        } else {
+            "模拟安装"
+        }
     );
 
     let mut config = AppConfig::default();

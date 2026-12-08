@@ -41,13 +41,22 @@ fn parse_reg_value_reads_reg_sz_with_spaces_in_path() {
 #[test]
 fn parse_reg_value_reads_expandable_string() {
     let output = "    InstallLocation    REG_EXPAND_SZ    D:\\Tools\\RustDesk\r\n";
-    assert_eq!(parse_reg_value(output).as_deref(), Some(r"D:\Tools\RustDesk"));
+    assert_eq!(
+        parse_reg_value(output).as_deref(),
+        Some(r"D:\Tools\RustDesk")
+    );
 }
 
 #[test]
 fn parse_reg_value_ignores_noise_and_missing_value() {
-    assert_eq!(parse_reg_value("ERROR: The system was unable to find the specified registry key."), None);
-    assert_eq!(parse_reg_value("    DisplayName    REG_SZ    RustDesk"), None);
+    assert_eq!(
+        parse_reg_value("ERROR: The system was unable to find the specified registry key."),
+        None
+    );
+    assert_eq!(
+        parse_reg_value("    DisplayName    REG_SZ    RustDesk"),
+        None
+    );
     assert_eq!(parse_reg_value(""), None);
 }
 

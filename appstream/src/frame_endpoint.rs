@@ -53,39 +53,60 @@ pub struct FrameEndpoint {
 impl FrameEndpoint {
     /// 默认端点：`127.0.0.1:38118`。
     pub fn loopback() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: FRAME_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: FRAME_PORT,
+        }
     }
 
     /// LAN 端点：`0.0.0.0:38118`。
     pub fn lan() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: FRAME_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: FRAME_PORT,
+        }
     }
 
     /// 回环端点但指定端口：本机采集端要连 bridge **自己**实际绑定的端口
     /// （端口可能是系统分配的，不能写死 38118）。
     pub fn loopback_port(port: u16) -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+        }
     }
 
     /// F7 渲染端默认端点：`127.0.0.1:38119`。
     pub fn render_loopback() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: RENDER_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: RENDER_PORT,
+        }
     }
 
     /// F7 渲染端 LAN 端点：`0.0.0.0:38119`（B 机要连必须绑 LAN）。
     pub fn render_lan() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: RENDER_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: RENDER_PORT,
+        }
     }
 
     /// 控制口回环端点：`127.0.0.1:38117`（默认）。
     pub fn control_loopback() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port: CONTROL_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: CONTROL_PORT,
+        }
     }
 
     /// 控制口 LAN 端点：`0.0.0.0:38117`（被控端要让控制端跨机连入必须绑 LAN）。
     /// 控制口无鉴权，绑 LAN 后必须配合 `allows_peer` 私网准入闸门使用。
     pub fn control_lan() -> Self {
-        Self { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: CONTROL_PORT }
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: CONTROL_PORT,
+        }
     }
 
     pub fn for_mode(mode: FrameBindMode) -> Self {
@@ -157,9 +178,16 @@ mod tests {
     #[test]
     fn loopback_port_overrides_only_the_port() {
         let ep = FrameEndpoint::loopback_port(45678);
-        assert_eq!(ep.socket_addr(), "127.0.0.1:45678".parse::<SocketAddr>().unwrap());
+        assert_eq!(
+            ep.socket_addr(),
+            "127.0.0.1:45678".parse::<SocketAddr>().unwrap()
+        );
         assert!(!ep.binds_lan(), "本机采集只能连回环，不得顺带绑 LAN");
-        assert_eq!(FrameEndpoint::loopback_port(0).port, 0, "系统分配端口必须可表达");
+        assert_eq!(
+            FrameEndpoint::loopback_port(0).port,
+            0,
+            "系统分配端口必须可表达"
+        );
     }
 
     #[test]
@@ -239,23 +267,44 @@ mod tests {
         let ep = FrameEndpoint::parse("192.168.1.5:39000").unwrap();
         assert_eq!(ep.ip, "192.168.1.5".parse::<IpAddr>().unwrap());
         assert_eq!(ep.port, 39000);
-        assert_eq!(FrameEndpoint::parse("0.0.0.0:38118").unwrap(), FrameEndpoint::lan());
-        assert_eq!(FrameEndpoint::parse("127.0.0.1:38118").unwrap(), FrameEndpoint::loopback());
+        assert_eq!(
+            FrameEndpoint::parse("0.0.0.0:38118").unwrap(),
+            FrameEndpoint::lan()
+        );
+        assert_eq!(
+            FrameEndpoint::parse("127.0.0.1:38118").unwrap(),
+            FrameEndpoint::loopback()
+        );
     }
 
     #[test]
     fn parse_fails_closed_on_bad_input() {
-        assert!(FrameEndpoint::parse("127.0.0.1:0").is_err(), "端口 0 必须拒绝");
+        assert!(
+            FrameEndpoint::parse("127.0.0.1:0").is_err(),
+            "端口 0 必须拒绝"
+        );
         assert!(FrameEndpoint::parse("127.0.0.1").is_err(), "缺端口必须拒绝");
-        assert!(FrameEndpoint::parse("example.com:38118").is_err(), "DNS 名必须拒绝");
-        assert!(FrameEndpoint::parse("127.0.0.1:99999").is_err(), "越界端口必须拒绝");
+        assert!(
+            FrameEndpoint::parse("example.com:38118").is_err(),
+            "DNS 名必须拒绝"
+        );
+        assert!(
+            FrameEndpoint::parse("127.0.0.1:99999").is_err(),
+            "越界端口必须拒绝"
+        );
         assert!(FrameEndpoint::parse("").is_err());
     }
 
     #[test]
     fn for_mode_maps_to_expected_endpoints() {
-        assert_eq!(FrameEndpoint::for_mode(FrameBindMode::Loopback), FrameEndpoint::loopback());
-        assert_eq!(FrameEndpoint::for_mode(FrameBindMode::Lan), FrameEndpoint::lan());
+        assert_eq!(
+            FrameEndpoint::for_mode(FrameBindMode::Loopback),
+            FrameEndpoint::loopback()
+        );
+        assert_eq!(
+            FrameEndpoint::for_mode(FrameBindMode::Lan),
+            FrameEndpoint::lan()
+        );
         assert_eq!(FrameBindMode::Loopback.label(), "loopback");
         assert_eq!(FrameBindMode::Lan.label(), "lan");
     }

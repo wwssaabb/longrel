@@ -81,7 +81,10 @@ impl FrameCodec for RawBgraCodec {
         }
         let limit = MAX_FRAME_BYTES as usize;
         if frame.bgra.len() > limit {
-            return Err(CodecError::TooLarge { encoded: frame.bgra.len(), limit });
+            return Err(CodecError::TooLarge {
+                encoded: frame.bgra.len(),
+                limit,
+            });
         }
         Ok(EncodedFrame {
             payload: frame.bgra.clone(),
@@ -182,18 +185,23 @@ impl FrameCodec for JpegCodec {
         // 4px 是 JPEG(q70) 压缩后仍醒目的宽度（1-2px 会被压成一条虚线）。
         if let Some(border) = &self.border {
             let color = border.load(std::sync::atomic::Ordering::Relaxed);
-            crate::frame_view::draw_border_rgb(&mut scaled.rgb, scaled.width, scaled.height, color, 4);
+            crate::frame_view::draw_border_rgb(
+                &mut scaled.rgb,
+                scaled.width,
+                scaled.height,
+                color,
+                4,
+            );
         }
-        let jpeg = crate::frame_view::encode_jpeg(
-            &scaled.rgb,
-            scaled.width,
-            scaled.height,
-            self.quality,
-        )
-        .map_err(|_| CodecError::InvalidFrame)?;
+        let jpeg =
+            crate::frame_view::encode_jpeg(&scaled.rgb, scaled.width, scaled.height, self.quality)
+                .map_err(|_| CodecError::InvalidFrame)?;
         let limit = MAX_FRAME_BYTES as usize;
         if jpeg.len() > limit {
-            return Err(CodecError::TooLarge { encoded: jpeg.len(), limit });
+            return Err(CodecError::TooLarge {
+                encoded: jpeg.len(),
+                limit,
+            });
         }
         Ok(EncodedFrame {
             payload: jpeg,
@@ -263,7 +271,11 @@ impl FramePublisher {
         let stream = TcpStream::connect_timeout(&target, connect_timeout)?;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(connect_timeout))?;
-        Ok(Self { stream, seq: 0, stats: PublisherStats::default() })
+        Ok(Self {
+            stream,
+            seq: 0,
+            stats: PublisherStats::default(),
+        })
     }
 
     /// 当前已用到的最新 seq（0 表示还没发过）。
@@ -408,7 +420,11 @@ pub fn publish_frames<C: FrameCodec>(
             Err(PublishError::Io(e)) => {
                 return Err(io::Error::new(
                     e.kind(),
-                    format!("帧通道发送失败（已发 {} 帧）：{}", publisher.stats().sent, e),
+                    format!(
+                        "帧通道发送失败（已发 {} 帧）：{}",
+                        publisher.stats().sent,
+                        e
+                    ),
                 ));
             }
         }
@@ -426,7 +442,11 @@ pub fn publish_frames<C: FrameCodec>(
                 s.dropped_rate,
                 s.dropped_stale,
                 s.dropped_codec,
-                if s.sent > 0 { s.bytes / s.sent / 1024 } else { 0 }
+                if s.sent > 0 {
+                    s.bytes / s.sent / 1024
+                } else {
+                    0
+                }
             );
             last_report = Instant::now();
         }
@@ -445,7 +465,10 @@ mod tests {
 
     /// 测试用：把 listener 的实际地址包成端点（端口由系统分配，不能用默认 38118）。
     fn endpoint_of(addr: std::net::SocketAddr) -> FrameEndpoint {
-        FrameEndpoint { ip: addr.ip(), port: addr.port() }
+        FrameEndpoint {
+            ip: addr.ip(),
+            port: addr.port(),
+        }
     }
 
     fn frame(w: u32, h: u32) -> FramePixels {
@@ -469,7 +492,11 @@ mod tests {
     fn raw_codec_rejects_length_mismatch() {
         let mut codec = RawBgraCodec;
         // 绕过 FramePixels::new 的自校验，构造长度不自洽的帧。
-        let bad = FramePixels { width: 4, height: 4, bgra: vec![0; 8] };
+        let bad = FramePixels {
+            width: 4,
+            height: 4,
+            bgra: vec![0; 8],
+        };
         assert_eq!(codec.encode(&bad), Err(CodecError::InvalidFrame));
     }
 
@@ -497,9 +524,11 @@ mod tests {
         let mut pubr = FramePublisher::connect(endpoint_of(addr), Duration::from_secs(2)).unwrap();
         assert_eq!(pubr.seq(), 0);
         let mut codec = RawBgraCodec;
-        pubr.publish(WindowId(42), 96, &frame(2, 2), &mut codec).unwrap();
+        pubr.publish(WindowId(42), 96, &frame(2, 2), &mut codec)
+            .unwrap();
         assert_eq!(pubr.seq(), 1);
-        pubr.publish(WindowId(42), 96, &frame(2, 2), &mut codec).unwrap();
+        pubr.publish(WindowId(42), 96, &frame(2, 2), &mut codec)
+            .unwrap();
         assert_eq!(pubr.seq(), 2);
         assert_eq!(pubr.stats().sent, 2);
         assert_eq!(pubr.stats().bytes, (2 * 2 * 4) * 2);
@@ -550,7 +579,11 @@ mod tests {
 
         let mut pubr = FramePublisher::connect(endpoint_of(addr), Duration::from_secs(2)).unwrap();
         let mut codec = RawBgraCodec;
-        let bad = FramePixels { width: 4, height: 4, bgra: vec![0; 8] };
+        let bad = FramePixels {
+            width: 4,
+            height: 4,
+            bgra: vec![0; 8],
+        };
         assert!(matches!(
             pubr.publish(WindowId(1), 96, &bad, &mut codec),
             Err(PublishError::Codec(CodecError::InvalidFrame))
@@ -558,7 +591,8 @@ mod tests {
         assert_eq!(pubr.seq(), 0, "编码失败不得占 seq");
         assert_eq!(pubr.stats().dropped_codec, 1);
         // 坏帧之后仍能正常发好帧。
-        pubr.publish(WindowId(1), 96, &frame(2, 2), &mut codec).unwrap();
+        pubr.publish(WindowId(1), 96, &frame(2, 2), &mut codec)
+            .unwrap();
         assert_eq!(pubr.seq(), 1);
         drop(pubr);
         assert_eq!(server.join().unwrap(), 1);
@@ -623,7 +657,8 @@ mod tests {
         let (tx, rx): (Sender<FramePixels>, Receiver<FramePixels>) = channel();
         // 先把帧灌进队列（接收端还没开始取）。
         for i in 0..10u8 {
-            tx.send(FramePixels::new(1, 1, vec![i; 4]).unwrap()).unwrap();
+            tx.send(FramePixels::new(1, 1, vec![i; 4]).unwrap())
+                .unwrap();
         }
         let cfg = PublishConfig {
             endpoint: endpoint_of(addr),
@@ -639,9 +674,21 @@ mod tests {
         server.join().unwrap();
 
         let got = received.lock().unwrap();
-        assert!(got.len() < 10, "积压时不得逐帧补发，实际发出 {} 帧", got.len());
-        assert_eq!(stats.dropped_stale, 10 - got.len() as u64, "被顶掉的帧要计入 dropped_stale");
-        assert_eq!(got.last().unwrap().as_slice(), &[9u8; 4], "最后发出的必须是队列里最新的一帧");
+        assert!(
+            got.len() < 10,
+            "积压时不得逐帧补发，实际发出 {} 帧",
+            got.len()
+        );
+        assert_eq!(
+            stats.dropped_stale,
+            10 - got.len() as u64,
+            "被顶掉的帧要计入 dropped_stale"
+        );
+        assert_eq!(
+            got.last().unwrap().as_slice(),
+            &[9u8; 4],
+            "最后发出的必须是队列里最新的一帧"
+        );
     }
 
     #[test]
@@ -691,8 +738,15 @@ mod tests {
             "必须如实标记，否则渲染端会按 cw*ch*4 校验一个几十 KB 的 payload"
         );
         assert_eq!((out.width, out.height), (64, 32), "降采样后的尺寸要进帧头");
-        assert_eq!(&out.payload[..2], &[0xFF, 0xD8], "payload 必须是 JPEG 字节流");
-        assert!(out.payload.len() < src.bgra.len(), "JPEG 必须显著小于原始像素");
+        assert_eq!(
+            &out.payload[..2],
+            &[0xFF, 0xD8],
+            "payload 必须是 JPEG 字节流"
+        );
+        assert!(
+            out.payload.len() < src.bgra.len(),
+            "JPEG 必须显著小于原始像素"
+        );
     }
 
     #[test]
@@ -719,7 +773,8 @@ mod tests {
 
         let mut pubr = FramePublisher::connect(endpoint_of(addr), Duration::from_secs(2)).unwrap();
         let mut codec = JpegCodec::new(64, 70);
-        pubr.publish(WindowId(3), 96, &frame(128, 64), &mut codec).unwrap();
+        pubr.publish(WindowId(3), 96, &frame(128, 64), &mut codec)
+            .unwrap();
         drop(pubr);
         server.join().unwrap();
 

@@ -22,18 +22,14 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let out = PathBuf::from(
-        arg_value(&args, "--out").ok_or("必须提供 --out <仓库外目录>")?,
-    );
+    let out = PathBuf::from(arg_value(&args, "--out").ok_or("必须提供 --out <仓库外目录>")?);
     let password = std::env::var("LONGREL_SIGNING_PASSWORD")
         .map_err(|_| "请设置环境变量 LONGREL_SIGNING_PASSWORD（不要写进命令行历史）")?;
     if password.len() < 16 {
         return Err("签名密码至少 16 个字符".into());
     }
 
-    let out = out
-        .canonicalize()
-        .unwrap_or_else(|_| out.clone());
+    let out = out.canonicalize().unwrap_or_else(|_| out.clone());
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)

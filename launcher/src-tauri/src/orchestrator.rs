@@ -353,8 +353,14 @@ pub fn build_rustdesk_direct_toml(access: DirectAccess) -> String {
 /// 生成防火墙幂等命令序列：先 show 再 add。
 pub fn build_firewall_plan(port: u16, rule: &str) -> Vec<FirewallCommand> {
     vec![
-        FirewallCommand::Query { port, rule: rule.to_string() },
-        FirewallCommand::Add { port, rule: rule.to_string() },
+        FirewallCommand::Query {
+            port,
+            rule: rule.to_string(),
+        },
+        FirewallCommand::Add {
+            port,
+            rule: rule.to_string(),
+        },
     ]
 }
 
@@ -364,7 +370,10 @@ mod tests {
 
     #[test]
     fn exe_names_match_managed_processes() {
-        assert_eq!(crate::managed_processes(), &["bridge", "deskflow", "rustdesk"]);
+        assert_eq!(
+            crate::managed_processes(),
+            &["bridge", "deskflow", "rustdesk"]
+        );
         assert_eq!(Component::Bridge.exe_name(), "kvm-bridge.exe");
         assert_eq!(Component::Deskflow.exe_name(), "deskflow-core.exe");
         assert_eq!(Component::Rustdesk.exe_name(), "rustdesk.exe");
@@ -440,7 +449,9 @@ mod tests {
             &c,
             PathBuf::from("C:\\Longrel"),
             PathBuf::from("C:\\Longrel\\rustdesk.exe"),
-            Some(PathBuf::from("C:\\AppData\\Longrel\\deskflow\\longrel.conf")),
+            Some(PathBuf::from(
+                "C:\\AppData\\Longrel\\deskflow\\longrel.conf",
+            )),
             None,
         );
         assert_eq!(

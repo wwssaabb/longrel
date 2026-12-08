@@ -19,8 +19,7 @@ fn main() {
     println!("枚举到 {} 个顶层可见窗口\n", raw.len());
 
     let kept = build_window_list(raw.clone(), &PublishedWhitelist::default());
-    let kept_ids: std::collections::HashSet<u64> =
-        kept.iter().map(|w| w.id.0).collect();
+    let kept_ids: std::collections::HashSet<u64> = kept.iter().map(|w| w.id.0).collect();
 
     println!(
         "{:<10} {:<6} {:>11} {:<5} {:<6} {:<5} {:<5} {:<6} {:<7} {}",
@@ -28,7 +27,11 @@ fn main() {
     );
     for w in &raw {
         let c = to_candidate(w);
-        let mark = if kept_ids.contains(&c.info.id.0) { "✔" } else { "·" };
+        let mark = if kept_ids.contains(&c.info.id.0) {
+            "✔"
+        } else {
+            "·"
+        };
         println!(
             "{} {:<9} {:<6} {:>11} {:<5} {:<6} {:<5} {:<5} {:<6} {:<7} {}",
             mark,

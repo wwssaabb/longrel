@@ -73,17 +73,13 @@ fn settings_ini_points_to_separate_server_config() {
     ));
     assert!(text.contains("[server]\n"));
     assert!(text.contains("externalConfig=true\n"));
-    assert!(text.contains(
-        "externalConfigFile=C:/Users/long/AppData/Roaming/Longrel/deskflow/server.conf"
-    ));
+    assert!(text
+        .contains("externalConfigFile=C:/Users/long/AppData/Roaming/Longrel/deskflow/server.conf"));
 }
 
 #[test]
 fn write_config_is_atomic_and_idempotent() {
-    let dir = std::env::temp_dir().join(format!(
-        "longrel-g7-conf-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("longrel-g7-conf-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("server.conf");
     let mut hk = BTreeMap::new();

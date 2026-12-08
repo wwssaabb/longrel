@@ -59,7 +59,9 @@ fn spawn_with_bootstrap(b: SeatBootstrap) -> u16 {
 
 fn talk(port: u16, messages: &[Value]) -> Vec<Value> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     for m in messages {
         writeln!(stream, "{}", m).unwrap();
     }
@@ -82,21 +84,17 @@ fn talk(port: u16, messages: &[Value]) -> Vec<Value> {
 #[test]
 fn unbound_seat_is_rejected_when_table_loaded() {
     let port = spawn_with_bootstrap(bootstrap());
-    let responses = talk(
-        port,
-        &[json!({"type": "switch_to", "seat": 1, "seq": 2})],
-    );
+    let responses = talk(port, &[json!({"type": "switch_to", "seat": 1, "seq": 2})]);
     assert!(!responses.iter().any(|v| v["type"] == "state"));
-    assert!(responses.iter().any(|v| v["type"] == "ack" && v["seq"] == 2));
+    assert!(responses
+        .iter()
+        .any(|v| v["type"] == "ack" && v["seq"] == 2));
 }
 
 #[test]
 fn bound_seat_switches_and_state_exposes_seat_table() {
     let port = spawn_with_bootstrap(bootstrap());
-    let responses = talk(
-        port,
-        &[json!({"type": "switch_to", "seat": 2, "seq": 3})],
-    );
+    let responses = talk(port, &[json!({"type": "switch_to", "seat": 2, "seq": 3})]);
     let state = responses
         .iter()
         .find(|v| v["type"] == "state")

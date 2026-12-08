@@ -20,7 +20,9 @@ fn start_server() -> std::net::SocketAddr {
 
 fn send_and_read(addr: std::net::SocketAddr, line: &str) -> Vec<serde_json::Value> {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(1500)))
+        .unwrap();
     writeln!(stream, "{}", line).unwrap();
     stream.flush().unwrap();
     let mut reader = BufReader::new(stream);
@@ -50,8 +52,16 @@ fn start_server_with_provider() -> std::net::SocketAddr {
     let addr = listener.local_addr().unwrap();
     let provider = FnWindowListProvider(|| {
         vec![WindowInfo {
-            id: WindowId(42), title: "记事本".into(), pid: 7,
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 }, dpi: 96,
+            id: WindowId(42),
+            title: "记事本".into(),
+            pid: 7,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            dpi: 96,
         }]
     });
     thread::spawn(move || {
@@ -69,8 +79,10 @@ fn app_list_with_provider_returns_real_windows_over_tcp() {
     let addr = start_server_with_provider();
     let out = send_and_read(addr, r#"{"type":"app_list","seq":9}"#);
     assert!(
-        out.iter().any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 42),
-        "带 provider 时 app_list 应回真实窗口清单，实际: {:?}", out
+        out.iter()
+            .any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 42),
+        "带 provider 时 app_list 应回真实窗口清单，实际: {:?}",
+        out
     );
 }
 
@@ -80,12 +92,15 @@ fn app_list_without_provider_fails_closed_without_kvm_side_effect() {
     let out = send_and_read(addr, r#"{"type":"app_list","seq":1}"#);
     // A 机未接采集端：明确报 no_window_provider，不返回空清单冒充"没有窗口"。
     assert!(
-        out.iter().any(|v| v["type"] == "app_error" && v["reason"] == "no_window_provider"),
-        "未接 provider 时 app_list 应 fail-closed，实际: {:?}", out
+        out.iter()
+            .any(|v| v["type"] == "app_error" && v["reason"] == "no_window_provider"),
+        "未接 provider 时 app_list 应 fail-closed，实际: {:?}",
+        out
     );
     assert!(
         out.iter().any(|v| v["type"] == "ack"),
-        "bridge 通用 ack 仍应回，实际: {:?}", out
+        "bridge 通用 ack 仍应回，实际: {:?}",
+        out
     );
 }
 
@@ -93,10 +108,14 @@ fn app_list_without_provider_fails_closed_without_kvm_side_effect() {
 fn app_input_requires_focus_returns_app_error() {
     let addr = start_server();
     // 新连接（新 session）：直接发 input，未挂载 → app_error
-    let out = send_and_read(addr, r#"{"type":"app_input","window_id":7,"nx":0.5,"ny":0.5,"buttons":1,"keys":[],"seq":1}"#);
+    let out = send_and_read(
+        addr,
+        r#"{"type":"app_input","window_id":7,"nx":0.5,"ny":0.5,"buttons":1,"keys":[],"seq":1}"#,
+    );
     assert!(
         out.iter().any(|v| v["type"] == "app_error"),
-        "未挂载时 app_input 应回 app_error，实际: {:?}", out
+        "未挂载时 app_input 应回 app_error，实际: {:?}",
+        out
     );
 }
 
@@ -109,11 +128,14 @@ fn app_message_does_not_advance_kvm_seq_watermark() {
     // 复用同一 server：用两个连接（D9 hook 每消息一条连接，跨连接共享 BridgeState）
     let out1 = send_and_read(addr, r#"{"type":"app_list","seq":100}"#);
     // 无 provider 时回 app_error，但协议 seq 水位仍被消费（app_list 本身合法）。
-    assert!(out1.iter().any(|v| v["type"] == "app_error" || v["type"] == "app_ack"));
+    assert!(out1
+        .iter()
+        .any(|v| v["type"] == "app_error" || v["type"] == "app_ack"));
     let out2 = send_and_read(addr, r#"{"type":"switch","seq":50}"#);
     assert!(
         out2.iter().any(|v| v["type"] == "state"),
-        "app 消息不得推进 KVM seq 水位，switch(50) 应正常产生 state，实际: {:?}", out2
+        "app 消息不得推进 KVM seq 水位，switch(50) 应正常产生 state，实际: {:?}",
+        out2
     );
 }
 
@@ -139,8 +161,16 @@ fn seats_and_app_provider_compose_without_kvm_regression() {
     };
     let provider = FnWindowListProvider(|| {
         vec![WindowInfo {
-            id: WindowId(77), title: "真实窗口".into(), pid: 9,
-            rect: Rect { x: 0, y: 0, w: 640, h: 480 }, dpi: 96,
+            id: WindowId(77),
+            title: "真实窗口".into(),
+            pid: 9,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 640,
+                h: 480,
+            },
+            dpi: 96,
         }]
     });
     thread::spawn(move || {
@@ -154,15 +184,18 @@ fn seats_and_app_provider_compose_without_kvm_regression() {
 
     let out = send_and_read(addr, r#"{"type":"app_list","seq":11}"#);
     assert!(
-        out.iter().any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 77),
-        "座位表 + provider 组合下 app_list 应回真实清单，实际: {:?}", out
+        out.iter()
+            .any(|v| v["type"] == "app_windows" && v["windows"][0]["id"] == 77),
+        "座位表 + provider 组合下 app_list 应回真实清单，实际: {:?}",
+        out
     );
 
     // KVM 零回归：switch_to 到已绑定座位应产生 state（座位表生效）。
     let out2 = send_and_read(addr, r#"{"type":"switch_to","seat":1,"seq":12}"#);
     assert!(
         out2.iter().any(|v| v["type"] == "state"),
-        "组合入口下 switch_to 应正常产生 state，实际: {:?}", out2
+        "组合入口下 switch_to 应正常产生 state，实际: {:?}",
+        out2
     );
 }
 
@@ -172,6 +205,7 @@ fn malformed_app_message_does_not_break_connection() {
     let out = send_and_read(addr, r#"{"type":"app_attach"}"#);
     assert!(
         out.iter().any(|v| v["type"] == "app_error"),
-        "非法 app 消息应回 error 而非断连，实际: {:?}", out
+        "非法 app 消息应回 error 而非断连，实际: {:?}",
+        out
     );
 }

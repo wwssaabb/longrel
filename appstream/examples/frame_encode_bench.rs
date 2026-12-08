@@ -44,7 +44,13 @@ fn main() {
         }
     };
     if src.len() != w as usize * h as usize * 4 {
-        eprintln!("像素长度不自洽：{}×{} 应为 {} 字节，实际 {}", w, h, w as usize * h as usize * 4, src.len());
+        eprintln!(
+            "像素长度不自洽：{}×{} 应为 {} 字节，实际 {}",
+            w,
+            h,
+            w as usize * h as usize * 4,
+            src.len()
+        );
         std::process::exit(1);
     }
 
@@ -79,9 +85,26 @@ fn main() {
     let (e_avg, e_min, e_p50, e_max) = stat(&mut encs);
     let total = d_avg + e_avg;
 
-    println!("源 {}×{}（{:.1} MB）→ 输出 {}×{} JPEG {} 字节",
-        w, h, src.len() as f64 / 1048576.0, scaled.width, scaled.height, bytes);
-    println!("降采样 平均 {:.2} ms（最小 {:.2} / 中位 {:.2} / 最大 {:.2}）", d_avg, d_min, d_p50, d_max);
-    println!("JPEG  平均 {:.2} ms（最小 {:.2} / 中位 {:.2} / 最大 {:.2}）", e_avg, e_min, e_p50, e_max);
-    println!("合计  平均 {:.2} ms → 单线程理论上限 {:.1} fps", total, 1000.0 / total);
+    println!(
+        "源 {}×{}（{:.1} MB）→ 输出 {}×{} JPEG {} 字节",
+        w,
+        h,
+        src.len() as f64 / 1048576.0,
+        scaled.width,
+        scaled.height,
+        bytes
+    );
+    println!(
+        "降采样 平均 {:.2} ms（最小 {:.2} / 中位 {:.2} / 最大 {:.2}）",
+        d_avg, d_min, d_p50, d_max
+    );
+    println!(
+        "JPEG  平均 {:.2} ms（最小 {:.2} / 中位 {:.2} / 最大 {:.2}）",
+        e_avg, e_min, e_p50, e_max
+    );
+    println!(
+        "合计  平均 {:.2} ms → 单线程理论上限 {:.1} fps",
+        total,
+        1000.0 / total
+    );
 }

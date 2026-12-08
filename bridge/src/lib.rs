@@ -1,16 +1,17 @@
 use kvm_appstream::{
-    FrameEndpoint, FrameHeader, FrameHub, ProtocolEffect, WindowId, serve_frames_gated,
-    serve_render_channel,
+    serve_frames_gated, serve_render_channel, FrameEndpoint, FrameHeader, FrameHub, ProtocolEffect,
+    WindowId,
 };
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use app_router::AppRouter;
 use frame_session::{FrameAdmission, FrameSession};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub mod app_router;
 pub mod frame_session;
@@ -18,10 +19,10 @@ pub mod highlight_pixels;
 pub mod injector;
 pub mod input_executor;
 pub mod local_capture_policy;
-pub mod seats;
-pub mod window_provider;
 #[cfg(all(windows, feature = "app-windows"))]
 pub mod native_provider;
+pub mod seats;
+pub mod window_provider;
 
 // F17：本机采集。关掉 feature 时用同 API 的占位实现，调用点只有一份写法。
 #[cfg(all(windows, feature = "local-capture"))]
@@ -33,9 +34,9 @@ pub mod local_capture;
 #[cfg(all(windows, feature = "local-capture"))]
 pub mod window_highlight;
 
-pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
 #[cfg(windows)]
 pub use injector::Win32Injector;
+pub use injector::{KeyInjector, NoopInjector, RecordingInjector};
 pub use kvm_handoff::Key;
 
 use seats::SeatBootstrap;
@@ -43,6 +44,10 @@ use seats::SeatBootstrap;
 /// 历史默认控制口地址，仅为兼容外部引用保留。
 /// `main` 不再直接用它，而是经 `FrameEndpoint::control_loopback()` 取默认端点。
 pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
+
+/// 控制口单条连接最长等待时间。半开连接超时后只结束该连接线程，
+/// accept 循环继续接收后续客户端（P0-6）。
+const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 帧通道状态：只有 `Ready` 才允许挂载（没有帧通道却回 ack 等于假装能用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +124,9 @@ struct BridgeState {
     /// None 保持 D11–D13 旧行为（仅按 seat_limit 校验），兼容未接配置的老客户端。
     seat_table: Option<SeatTable>,
     /// F3：应用映射路由。独立 seq 水位，不推进 KVM 的 last_seq（G1 零回归）。
-    app_router: AppRouter,
+    /// P0-7：AppRouter 独立 Arc，route 在 BridgeState 大锁之外执行；
+    /// 慢速 EnumWindows 不阻塞热键/座位表等共享状态访问。
+    app_router: Arc<AppRouter>,
     /// F6：帧会话注册表。帧通道线程与本状态共享同一个实例（独立锁，
     /// 避免 60fps 的帧准入和按键消息抢同一把锁）。
     frame: Arc<Mutex<FrameSession>>,
@@ -187,7 +194,13 @@ pub fn serve_with_seats_and_injector<I: KeyInjector + 'static>(
     bootstrap: &SeatBootstrap,
     injector: I,
 ) -> std::io::Result<()> {
-    serve_configured(listener, Some(bootstrap), injector, None, ServeOptions::default())
+    serve_configured(
+        listener,
+        Some(bootstrap),
+        injector,
+        None,
+        ServeOptions::default(),
+    )
 }
 
 /// 阶段 F 生产入口：座位表 + 窗口清单提供者同时注入。
@@ -295,10 +308,10 @@ fn serve_inner(
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
         seat_table,
-        app_router: match window_provider {
+        app_router: Arc::new(match window_provider {
             Some(p) => AppRouter::new().with_window_provider(p),
             None => AppRouter::new(),
-        },
+        }),
         frame,
         frame_status,
         hub,
@@ -328,9 +341,24 @@ fn serve_inner(
                     eprintln!("bridge: 拒绝未授权对端 {}", peer);
                     continue;
                 }
-                if let Err(e) = handle_client(stream, Arc::clone(&state), Arc::clone(&injector)) {
-                    eprintln!("bridge: 连接处理失败: {}", e);
+                // P0-6：控制口同样不能串行卡在半开连接上。每条连接独立线程 +
+                // 读超时；超时只结束该连接线程，accept 循环立刻回到 incoming。
+                if let Err(e) = stream.set_read_timeout(Some(CONTROL_READ_TIMEOUT)) {
+                    eprintln!("bridge: 控制口连接 {} 设置读超时失败: {}", peer, e);
+                    continue;
                 }
+                let state = Arc::clone(&state);
+                let injector = Arc::clone(&injector);
+                std::thread::spawn(move || {
+                    if let Err(e) = handle_client(stream, state, injector) {
+                        // 半开连接读超时是预期路径，不刷错误日志。
+                        if e.kind() != io::ErrorKind::WouldBlock
+                            && e.kind() != io::ErrorKind::TimedOut
+                        {
+                            eprintln!("bridge: 连接 {} 处理失败: {}", peer, e);
+                        }
+                    }
+                });
             }
             Err(e) => eprintln!("bridge: accept 失败: {}", e),
         }
@@ -366,7 +394,10 @@ fn start_frame_channel(
             return FrameChannelStatus::BindFailed(e.to_string());
         }
     };
-    let port = bound.local_addr().map(|a| a.port()).unwrap_or(endpoint.port);
+    let port = bound
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(endpoint.port);
     if endpoint.binds_lan() {
         eprintln!(
             "bridge: 警告：帧通道绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
@@ -379,7 +410,8 @@ fn start_frame_channel(
     let session = Arc::clone(frame);
     let hub = hub.clone();
     std::thread::spawn(move || {
-        let handler = |h: FrameHeader, payload: Vec<u8>| {
+        // P0-5：handler 要在每条连接线程间共享，必须取得 session/hub 的所有权。
+        let handler = move |h: FrameHeader, payload: Vec<u8>| {
             match session.lock().unwrap().admit(h.window_id) {
                 FrameAdmission::Accept => {
                     // F7：放行后交给 hub 广播给渲染端。没有渲染端时 hub 只记计数，
@@ -388,7 +420,11 @@ fn start_frame_channel(
                     if h.seq <= 1 || h.seq % 120 == 0 {
                         eprintln!(
                             "bridge: 帧 window={:?} seq={} {}B -> 渲染端 {}（丢旧 {}）",
-                            h.window_id, h.seq, h.payload_len, report.delivered, report.dropped_stale
+                            h.window_id,
+                            h.seq,
+                            h.payload_len,
+                            report.delivered,
+                            report.dropped_stale
                         );
                     }
                 }
@@ -421,11 +457,17 @@ fn start_render_channel(options: &ServeOptions, hub: &FrameHub) -> FrameChannelS
     let bound = match TcpListener::bind(endpoint.socket_addr()) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("bridge: 渲染下行绑定 {} 失败：{}（B 端将看不到画面）", endpoint, e);
+            eprintln!(
+                "bridge: 渲染下行绑定 {} 失败：{}（B 端将看不到画面）",
+                endpoint, e
+            );
             return FrameChannelStatus::BindFailed(e.to_string());
         }
     };
-    let port = bound.local_addr().map(|a| a.port()).unwrap_or(endpoint.port);
+    let port = bound
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(endpoint.port);
     if endpoint.binds_lan() {
         eprintln!(
             "bridge: 警告：渲染下行绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
@@ -525,10 +567,10 @@ fn handle_client(
                             continue;
                         }
                     }
-                    let app_out = {
-                        let mut st = state.lock().unwrap();
-                        st.app_router.route(&probe)
-                    };
+                    // 只在大锁内取 Arc，随后立即释放锁再 route：app_list 的
+                    // 慢枚举不能持 BridgeState 锁，否则热键切换/app_stats 被冻结。
+                    let app_router = Arc::clone(&state.lock().unwrap().app_router);
+                    let app_out = app_router.route(&probe);
                     let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
                     // 本机采集槽位也取一份 Arc（上面已取过帧会话，不重复取）。
                     let capture = Arc::clone(&state.lock().unwrap().local_capture);
@@ -541,16 +583,16 @@ fn handle_client(
                     let mut accent_error: Option<String> = None;
                     // ForwardInput effect 只带 window_id，输入数据从原始消息解析。
                     // 内部 tagged 枚举 AppInput(...) 序列化后是 {"type":"app_input", ...nx/ny/buttons/keys...}。
-                    let parsed_input: Option<kvm_appstream::AppInput> =
-                        if kind == "app_input" { serde_json::from_value(probe.clone()).ok() } else { None };
+                    let parsed_input: Option<kvm_appstream::AppInput> = if kind == "app_input" {
+                        serde_json::from_value(probe.clone()).ok()
+                    } else {
+                        None
+                    };
                     for effect in &app_out.effects {
                         match effect {
                             ProtocolEffect::Attach(window) => {
                                 if let Err(e) = frame.lock().unwrap().attach(*window) {
-                                    eprintln!(
-                                        "bridge: 登记挂载失败（{}）window={:?}",
-                                        e, window
-                                    );
+                                    eprintln!("bridge: 登记挂载失败（{}）window={:?}", e, window);
                                 }
                                 // 只有编译了本机采集才真起采集；默认构建跳过，
                                 // 保持 F7 之前"外部采集端推帧"的行为不变。
@@ -568,10 +610,7 @@ fn handle_client(
                             }
                             ProtocolEffect::Detach(window) => {
                                 if let Err(e) = frame.lock().unwrap().detach(*window) {
-                                    eprintln!(
-                                        "bridge: 注销挂载失败（{}）window={:?}",
-                                        e, window
-                                    );
+                                    eprintln!("bridge: 注销挂载失败（{}）window={:?}", e, window);
                                 }
                                 if capture.end(*window).is_some() {
                                     eprintln!("bridge: 已停止本机采集 window={:?}", window);
@@ -586,7 +625,8 @@ fn handle_client(
                                 // 也不回滚挂载。解析失败说明格式不对，fail-closed 跳过。
                                 match parsed_input.as_ref() {
                                     Some(input) => {
-                                        if let Err(e) = input_executor.lock().unwrap().inject(input) {
+                                        if let Err(e) = input_executor.lock().unwrap().inject(input)
+                                        {
                                             eprintln!("bridge: 输入注入失败：{}", e);
                                         }
                                     }
@@ -617,10 +657,7 @@ fn handle_client(
                             // 控制端却永远等不到画面。
                             let _ = frame.lock().unwrap().detach(window);
                             input_executor.lock().unwrap().release_focus();
-                            eprintln!(
-                                "bridge: 挂载失败并回滚 window={:?}：{}",
-                                window, reason
-                            );
+                            eprintln!("bridge: 挂载失败并回滚 window={:?}：{}", window, reason);
                             vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
                         }
                         (None, Some(reason)) => {
@@ -680,7 +717,11 @@ fn handle_client(
                             record_injection(&event, &mut injections);
                             responses.push(event_to_json(event, message.seq));
                         }
-                        responses.push(state_json(&st.handoff, message.seq, st.seat_table.as_ref()));
+                        responses.push(state_json(
+                            &st.handoff,
+                            message.seq,
+                            st.seat_table.as_ref(),
+                        ));
                     }
                 }
                 "switch_to" => {
@@ -693,7 +734,9 @@ fn handle_client(
                                 Some(table) => seat == 0 || table.device_at(seat).is_some(),
                             };
                             if bound {
-                                for event in st.handoff.on_switch_to_with_modifiers(message.seq, seat) {
+                                for event in
+                                    st.handoff.on_switch_to_with_modifiers(message.seq, seat)
+                                {
                                     record_injection(&event, &mut injections);
                                     responses.push(event_to_json(event, message.seq));
                                 }
@@ -730,7 +773,9 @@ fn handle_client(
         // BrokenPipe/WSAECONNABORTED。若在此用 `?` 提前返回，同一连接内核缓冲区里
         // 尚未 read_line 的 keyup/switch 就被丢弃，残留修饰键无法释放（真机 Ctrl 粘键）。
         // 写入失败只记录、不中断读取循环；物理注入不依赖 socket，必须照常执行。
-        let write_ok = responses.iter().all(|value| writeln!(writer, "{}", value).is_ok())
+        let write_ok = responses
+            .iter()
+            .all(|value| writeln!(writer, "{}", value).is_ok())
             && writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq})).is_ok()
             && writer.flush().is_ok();
         if !write_ok {
@@ -791,18 +836,16 @@ fn state_json(handoff: &Handoff, seq: u64, table: Option<&SeatTable>) -> serde_j
     });
     if let Some(table) = table {
         body["seat_limit"] = json!(table.limit());
-        body["seats"] = json!(
-            table
-                .export()
-                .iter()
-                .map(|s| json!({
-                    "seat": s.seat,
-                    "device_id": s.device_id,
-                    "name": s.name,
-                    "connected": s.connected,
-                }))
-                .collect::<Vec<_>>()
-        );
+        body["seats"] = json!(table
+            .export()
+            .iter()
+            .map(|s| json!({
+                "seat": s.seat,
+                "device_id": s.device_id,
+                "name": s.name,
+                "connected": s.connected,
+            }))
+            .collect::<Vec<_>>());
     }
     body
 }
@@ -838,7 +881,10 @@ mod tests {
     fn control_gate_reuses_shared_peer_policy() {
         let loopback = FrameEndpoint::control_loopback();
         assert!(control_peer_allowed(loopback, "127.0.0.1".parse().unwrap()));
-        assert!(!control_peer_allowed(loopback, "192.168.0.6".parse().unwrap()));
+        assert!(!control_peer_allowed(
+            loopback,
+            "192.168.0.6".parse().unwrap()
+        ));
 
         let lan = FrameEndpoint::control_lan();
         assert!(control_peer_allowed(lan, "127.0.0.1".parse().unwrap()));

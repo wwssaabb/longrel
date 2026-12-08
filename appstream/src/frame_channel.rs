@@ -12,7 +12,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,10 @@ pub struct FrameReader<R: Read> {
 
 impl<R: Read> FrameReader<R> {
     pub fn new(reader: R) -> Self {
-        Self { reader, stream: FrameStream::new() }
+        Self {
+            reader,
+            stream: FrameStream::new(),
+        }
     }
 
     /// 阻塞读直到组装出一帧或流结束。半包在内部累积，不向调用方暴露。
@@ -90,7 +93,11 @@ impl<R: Read> FrameReader<R> {
 ///
 /// 写失败即视为对端断开：退出本连接线程，`Subscriber` 的 `Drop` 自动退订。
 /// 没有订阅名额（超过 `MAX_SUBSCRIBERS`）直接关闭连接，不假装能推。
-pub fn serve_render_channel<A>(listener: TcpListener, mut admit: A, hub: FrameHub) -> std::io::Result<()>
+pub fn serve_render_channel<A>(
+    listener: TcpListener,
+    mut admit: A,
+    hub: FrameHub,
+) -> std::io::Result<()>
 where
     A: FnMut(std::net::IpAddr) -> bool,
 {
@@ -163,7 +170,8 @@ where
                 }
                 match subscriber.poll(Duration::from_millis(200)) {
                     SubscriberPoll::Frame(frame) => {
-                        if send_frame(&mut writer, &frame.header, frame.payload.as_slice()).is_err() {
+                        if send_frame(&mut writer, &frame.header, frame.payload.as_slice()).is_err()
+                        {
                             break;
                         }
                         written += 1;
@@ -207,21 +215,42 @@ where
 /// `handler` 的副作用由调用方决定（渲染/转发/统计），本模块不做协议判断。
 pub fn serve_frames<F>(listener: TcpListener, handler: F) -> io::Result<()>
 where
-    F: FnMut(FrameHeader, Vec<u8>),
+    F: FnMut(FrameHeader, Vec<u8>) + Send + 'static,
 {
     serve_frames_gated(listener, |_| true, handler)
 }
 
+/// 单条半开连接最长占用时间。超时后连接线程自行退出，不向 accept 循环传播错误。
+const CONNECTION_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// 带对端准入闸门的 accept 循环：`admit(peer_ip)` 返回 false 时直接关闭连接，
 /// 不读任何帧、不调用 `handler`。用于"帧通道无鉴权但只对受信网段开放"。
 ///
-/// 单条连接的读错误不再终止 accept 循环（与 `serve_frames` 的旧行为不同）：
-/// 一个坏连接不该让整条帧通道下线。
-pub fn serve_frames_gated<A, F>(listener: TcpListener, mut admit: A, mut handler: F) -> io::Result<()>
+/// 每条连接独立线程 + 读超时（P0-5/P0-6）：恶意连接连上不发数据不会卡死
+/// accept 循环，后续合法连接照常进；半开连接最多占用一个线程 3 秒。
+/// `handler` 用 `Arc<Mutex<_>>` 共享，但**只在投递单帧的瞬间持锁**，绝不跨
+/// 阻塞读持锁，否则一个半开连接仍会把所有连接的 handler 串行化。
+pub fn serve_frames_gated<A, F>(listener: TcpListener, admit: A, handler: F) -> io::Result<()>
 where
     A: FnMut(std::net::IpAddr) -> bool,
-    F: FnMut(FrameHeader, Vec<u8>),
+    F: FnMut(FrameHeader, Vec<u8>) + Send + 'static,
 {
+    serve_frames_gated_with_timeout(listener, admit, handler, CONNECTION_READ_TIMEOUT)
+}
+
+/// 同 `serve_frames_gated`，但显式指定单连接读超时。供测试与特殊部署调整；
+/// 生产入口走 `serve_frames_gated` 的 3 秒默认值。
+fn serve_frames_gated_with_timeout<A, F>(
+    listener: TcpListener,
+    mut admit: A,
+    handler: F,
+    read_timeout: Duration,
+) -> io::Result<()>
+where
+    A: FnMut(std::net::IpAddr) -> bool,
+    F: FnMut(FrameHeader, Vec<u8>) + Send + 'static,
+{
+    let handler = Arc::new(Mutex::new(handler));
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(s) => s,
@@ -242,9 +271,30 @@ where
             eprintln!("frame_channel: 拒绝对端 {}（不在准入范围）", peer);
             continue;
         }
-        if let Err(e) = serve_connection(stream, &mut handler) {
-            eprintln!("frame_channel: 连接 {} 读帧失败: {}", peer, e);
+        if let Err(e) = stream.set_read_timeout(Some(read_timeout)) {
+            eprintln!("frame_channel: 连接 {} 设置读超时失败: {}", peer, e);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            continue;
         }
+        let handler = Arc::clone(&handler);
+        thread::spawn(move || {
+            let _ = stream.set_nodelay(true);
+            let mut reader = FrameReader::new(stream);
+            loop {
+                match reader.read_frame() {
+                    Ok(FrameRead::Frame(header, payload)) => {
+                        let mut guard = handler.lock().unwrap_or_else(|e| e.into_inner());
+                        guard(header, payload);
+                        drop(guard); // 关键：不能把 handler 锁带进下一次阻塞 read
+                    }
+                    Ok(FrameRead::Eof) => break,
+                    Err(e) => {
+                        eprintln!("frame_channel: 连接 {} 读帧失败/超时: {}", peer, e);
+                        break;
+                    }
+                }
+            }
+        });
     }
     Ok(())
 }
@@ -321,7 +371,10 @@ mod tests {
                 Ok(n)
             }
         }
-        let mut reader = FrameReader::new(Chunked { data: bytes, pos: 0 });
+        let mut reader = FrameReader::new(Chunked {
+            data: bytes,
+            pos: 0,
+        });
         match reader.read_frame().unwrap() {
             FrameRead::Frame(h, p) => {
                 assert_eq!(h.seq, 1);
@@ -367,7 +420,10 @@ mod tests {
         let _ = send_frame(&mut stream, &header(1, 4), &[1, 2, 3, 4]);
         drop(stream);
         thread::sleep(Duration::from_millis(150));
-        assert!(hits.lock().unwrap().is_empty(), "被拒对端的帧不得进入 handler");
+        assert!(
+            hits.lock().unwrap().is_empty(),
+            "被拒对端的帧不得进入 handler"
+        );
     }
 
     #[test]
@@ -390,7 +446,9 @@ mod tests {
         });
 
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         for seq in 1..=3u64 {
             let h = header(seq, 4);
             send_frame(&mut stream, &h, &seq.to_be_bytes()[4..]).unwrap();
@@ -398,6 +456,41 @@ mod tests {
         drop(stream);
         server.join().unwrap();
         assert_eq!(*hits.lock().unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn half_open_peer_does_not_block_frames_from_next_connection() {
+        // P0-5/P0-6：第一条连接连上后一个字节都不发，accept 循环不能卡死在它身上；
+        // 后续合法连接必须照样被逐帧投递。旧实现串行 serve_connection 会挂住，
+        // 这里 1.5s  deadline 会直接失败。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&hits);
+        thread::spawn(move || {
+            let handler = move |h: FrameHeader, _p: Vec<u8>| sink.lock().unwrap().push(h.seq);
+            let _ = serve_frames_gated(listener, |_| true, handler);
+        });
+
+        // 半开连接：连上后既不发数据，也不关闭。
+        let _idle = TcpStream::connect(addr).unwrap();
+        let mut live = TcpStream::connect(addr).unwrap();
+        live.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for seq in 1..=3u64 {
+            let h = header(seq, 4);
+            send_frame(&mut live, &h, &seq.to_be_bytes()[4..]).unwrap();
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline && hits.lock().unwrap().len() < 3 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            *hits.lock().unwrap(),
+            vec![1, 2, 3],
+            "半开连接不得阻塞后续连接的帧投递"
+        );
     }
 
     #[test]
@@ -416,7 +509,9 @@ mod tests {
         });
 
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         for seq in 1..=1000u64 {
             let h = header(seq, 8);
             let payload = seq.to_be_bytes();
@@ -451,7 +546,9 @@ mod tests {
         let hub = FrameHub::new();
         let (addr, _server) = spawn_render_server(hub.clone());
         let client = TcpStream::connect(addr).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         // 等待订阅落地（订阅发生在 accept 之后，必须给它时间）。
         for _ in 0..100 {
             if hub.subscriber_count() == 1 {
@@ -517,7 +614,12 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            assert_eq!(hub.subscriber_count(), expected, "第 {} 个探测连接应登记", expected);
+            assert_eq!(
+                hub.subscriber_count(),
+                expected,
+                "第 {} 个探测连接应登记",
+                expected
+            );
             drop(client);
         }
         // 旧实现只在推帧写失败时退订：没有帧就永久占满 4 个槽位。
@@ -527,7 +629,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(hub.subscriber_count(), 0, "对端断开后必须退订，即使一帧都没推过");
+        assert_eq!(
+            hub.subscriber_count(),
+            0,
+            "对端断开后必须退订，即使一帧都没推过"
+        );
 
         // 名额释放后真实渲染端应能立刻订阅。
         let client = TcpStream::connect(addr).unwrap();
@@ -550,7 +656,9 @@ mod tests {
             let _ = serve_render_channel(listener, |_ip| false, hub);
         });
         let client = TcpStream::connect(addr).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         // 被拒后连接被 shutdown：读到 EOF 或连接重置，二者都算"没给帧"。
         let mut reader = FrameReader::new(client.try_clone().unwrap());
         match reader.read_frame() {

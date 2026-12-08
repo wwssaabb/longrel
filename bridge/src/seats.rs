@@ -113,9 +113,8 @@ pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
                 if parsed.render_endpoint.is_some() {
                     return Err("--render-bind 与 --render-lan 不能同时使用".to_string());
                 }
-                parsed.render_endpoint = Some(
-                    FrameEndpoint::parse(value).map_err(|e| format!("--render-bind {}", e))?,
-                );
+                parsed.render_endpoint =
+                    Some(FrameEndpoint::parse(value).map_err(|e| format!("--render-bind {}", e))?);
             }
             "--no-render" => parsed.render_disabled = true,
             "--control-lan" => {
@@ -167,7 +166,10 @@ mod tests {
         assert_eq!(parsed.seat_limit, Some(3));
         assert_eq!(parsed.frame_endpoint, None, "未指定时由 main 落到默认回环");
         assert!(!parsed.frame_disabled);
-        assert_eq!(parsed.control_endpoint, None, "控制口未指定时由 main 落到默认回环");
+        assert_eq!(
+            parsed.control_endpoint, None,
+            "控制口未指定时由 main 落到默认回环"
+        );
     }
 
     #[test]
@@ -190,7 +192,10 @@ mod tests {
         assert!(parse_argv(&["--frame-lan", "--frame-bind", "127.0.0.1:38118"]).is_err());
         assert!(parse_argv(&["--no-frame", "--frame-lan"]).is_err());
         assert!(parse_argv(&["--frame-bind"]).is_err());
-        assert!(parse_argv(&["--frame-bind", "127.0.0.1:0"]).is_err(), "端口 0 必须拒绝");
+        assert!(
+            parse_argv(&["--frame-bind", "127.0.0.1:0"]).is_err(),
+            "端口 0 必须拒绝"
+        );
         assert!(parse_argv(&["--frame-bind", "example.com:38118"]).is_err());
     }
 
@@ -241,7 +246,10 @@ mod tests {
         assert!(parse_argv(&["--control-bind", "127.0.0.1:38117", "--control-lan"]).is_err());
         assert!(parse_argv(&["--control-lan", "--control-lan"]).is_err());
         assert!(parse_argv(&["--control-bind"]).is_err());
-        assert!(parse_argv(&["--control-bind", "127.0.0.1:0"]).is_err(), "端口 0 必须拒绝");
+        assert!(
+            parse_argv(&["--control-bind", "127.0.0.1:0"]).is_err(),
+            "端口 0 必须拒绝"
+        );
         assert!(parse_argv(&["--control-bind", "example.com:38117"]).is_err());
     }
 

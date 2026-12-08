@@ -2,9 +2,7 @@
 //! RED → GREEN：验证编排把两份运行时文件路径写进真实进程参数。
 
 use kvm_launcher::config::{AppConfig, SeatEntry};
-use kvm_launcher::orchestrator::{
-    build_launch_plan_with_runtime_paths, Component,
-};
+use kvm_launcher::orchestrator::{build_launch_plan_with_runtime_paths, Component};
 use std::path::PathBuf;
 
 fn config() -> AppConfig {

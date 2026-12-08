@@ -193,7 +193,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_manifests() {
-        assert_eq!(parse_kvmapp("{bad").unwrap_err(), ManifestError::InvalidJson);
+        assert_eq!(
+            parse_kvmapp("{bad").unwrap_err(),
+            ManifestError::InvalidJson
+        );
         assert_eq!(
             parse_kvmapp(r#"{"name":"","exe":"C:\\a.exe"}"#).unwrap_err(),
             ManifestError::EmptyName

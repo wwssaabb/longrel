@@ -46,7 +46,8 @@ pub fn replace(list: &mut PublishedWhitelist, exes: &[String]) {
 pub fn to_json(list: &PublishedWhitelist) -> String {
     let mut exes = list.exes.clone();
     exes.sort();
-    serde_json::to_string_pretty(&PublishedWhitelist { exes }).unwrap_or_else(|_| "{\"exes\":[]}".into())
+    serde_json::to_string_pretty(&PublishedWhitelist { exes })
+        .unwrap_or_else(|_| "{\"exes\":[]}".into())
 }
 
 #[cfg(test)]
@@ -76,11 +77,7 @@ mod tests {
         let mut list = PublishedWhitelist::default();
         replace(
             &mut list,
-            &[
-                r"C:\A.exe".into(),
-                r"c:\a.EXE".into(),
-                "C:/b.exe".into(),
-            ],
+            &[r"C:\A.exe".into(), r"c:\a.EXE".into(), "C:/b.exe".into()],
         );
         assert_eq!(list.exes, vec![r"c:\a.exe", r"c:\b.exe"]);
     }

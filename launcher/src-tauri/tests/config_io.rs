@@ -1,13 +1,12 @@
-use kvm_launcher::config::{
-    get_password, load_config, save_config, set_password, AppConfig,
-};
+use kvm_launcher::config::{get_password, load_config, save_config, set_password, AppConfig};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_config_path() -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("longrel-config-test-{}-{}", std::process::id(), n))
+    std::env::temp_dir()
+        .join(format!("longrel-config-test-{}-{}", std::process::id(), n))
         .join("config.json")
 }
 
@@ -68,7 +67,10 @@ fn password_is_encrypted_on_disk() {
     assert!(!disk.contains("SuperSecret-Password-123"));
     assert!(disk.contains("passwordEncrypted"));
     let loaded = load_config(&path);
-    assert_eq!(get_password(&loaded).unwrap(), Some("SuperSecret-Password-123".into()));
+    assert_eq!(
+        get_password(&loaded).unwrap(),
+        Some("SuperSecret-Password-123".into())
+    );
     cleanup(&path);
 }
 
@@ -146,7 +148,10 @@ fn accent_defaults_to_empty_on_legacy_config() {
         "schema_version": 1
     }"#;
     let config = kvm_launcher::config::config_from_json(json).expect("老配置必须能解析");
-    assert_eq!(config.mapped_accent, "", "缺字段应等于跟随主题，不能凭空给个颜色");
+    assert_eq!(
+        config.mapped_accent, "",
+        "缺字段应等于跟随主题，不能凭空给个颜色"
+    );
 }
 
 #[test]
@@ -163,10 +168,12 @@ fn set_accent_writes_effective_value_and_returns_it() {
     use kvm_launcher::config::set_accent;
     let mut config = AppConfig::default();
     assert_eq!(set_accent(&mut config, "#FF5500"), "#ff5500");
-    assert_eq!(config.mapped_accent, "#ff5500", "必须写进配置，不能只返回不回写");
+    assert_eq!(
+        config.mapped_accent, "#ff5500",
+        "必须写进配置，不能只返回不回写"
+    );
 
     // 非法值当作「跟随主色」：清空而不是保留上一次的颜色
     assert_eq!(set_accent(&mut config, "not-a-color"), "");
     assert_eq!(config.mapped_accent, "");
 }
-
