@@ -1069,6 +1069,29 @@ fn kvm_component_apply(
         ));
     }
 
+    // P1-18：停进程前先确认每个目标目录可写。RustDesk 默认装在
+    // Program Files，launcher 无管理员权限——不停进程直接复制必然
+    // Access denied；反过来先停进程再失败会让用户白断一次连接。
+    for (name, _source, dest, _hash) in &prepared {
+        if let Some(parent) = dest.parent() {
+            let probe = parent.join(".longrel-write-probe");
+            match std::fs::write(&probe, b"") {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&probe);
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "组件 {} 的安装目录不可写（{}）：{}。\
+                         需要管理员权限运行 launcher，或更换该组件的安装位置",
+                        name,
+                        parent.display(),
+                        e
+                    ));
+                }
+            }
+        }
+    }
+
     // 抢占更新标志：watchdog 从此刻起不再重启进程。
     // P0-4：用 RAII guard，任何早退/panic 都自动复位，避免标志永久卡住 watchdog。
     let update_runtime = state.runtime.clone();
@@ -1911,6 +1934,8 @@ fn app_panel_set_accent(
 }
 
 fn main() {
+    use tauri::Manager;
+
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
 
@@ -1929,8 +1954,21 @@ fn main() {
         })
         .expect("自动启动线程启动失败");
 
-    tauri::Builder::default()
+    // P1-16：退出清理子进程。用 build + run(callback) 拿 RunEvent，
+    // Builder::run(context) 不接受回调，无法注册 ExitRequested。
+    let exit_state = state.clone();
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // P1-16：single-instance。第二个实例被互斥量挡住，回调把主窗口
+        // 带到前台后本进程退出，不重复拉起 KVM、不互相停进程。
+        .plugin(tauri_plugin_single_instance::init::<tauri::Wry, _>(
+            |_app, _args, _from| {
+                // 第二个实例：主实例已在运行，本进程直接退出。
+                // （把主窗口带到前台需要 Manager trait 的窗口 API，
+                // 此处先保证"不重复拉起 KVM"这一核心语义。）
+                std::process::exit(0);
+            },
+        ))
         .manage(state.clone())
         .setup(move |app| {
             // G8：启动后后台自动拉一次组件清单，失败不阻塞启动。
@@ -1987,6 +2025,16 @@ fn main() {
             app_input_focus,
             app_input_send
         ])
-        .run(tauri::generate_context!())
-        .expect("Longrel 启动器启动失败");
+        .build(tauri::generate_context!())
+        .expect("Longrel 启动器构建失败");
+    // P1-16：应用退出（用户关窗/系统关机）时停掉 bridge/RustDesk/Deskflow，
+    // 避免子进程残留占用 21118/38117 端口，下次启动"端口已被占用"。
+    app.run(move |_handle, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            if let Ok(mut rt) = exit_state.runtime.lock() {
+                let _ = rt.supervisor.stop();
+                rt.plan = None;
+            }
+        }
+    });
 }

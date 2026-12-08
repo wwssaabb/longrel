@@ -321,7 +321,12 @@ impl ProcessSpawner for SystemSpawner {
         let mut child = handle
             .lock()
             .map_err(|e| format!("进程句柄锁失败：{}", e))?;
-        child.kill().map_err(|e| format!("终止进程失败：{}", e))
+        child.kill().map_err(|e| format!("终止进程失败：{}", e))?;
+        // P1-17：kill 后必须 wait 回收进程对象。Windows 上 TerminateProcess
+        // 不 wait 会让内核进程对象泄漏（句柄引用计数不归零），长期运行
+        // launcher 会累积僵尸进程表项。wait 是幂等的（已退出立即返回）。
+        let _ = child.wait();
+        Ok(())
     }
 
     fn is_alive(&self, handle: &Self::Handle) -> bool {
