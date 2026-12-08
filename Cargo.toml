@@ -13,7 +13,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.4"
 edition = "2021"
 
 # 诊断构建（debug）也要能跑出可用帧率。
