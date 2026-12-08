@@ -264,13 +264,15 @@ pub fn build_launch_plan_with_rustdesk(
         program: rustdesk_path,
         // 被控端用 --server 无窗口模式监听（直连配置由 prepare_runtime_files
         // 在启动前写入 RustDesk2.toml）。
-        // 控制端**不带 --connect**：打开 RustDesk GUI 待命，由用户在界面里输入
-        // 「对端IP:21118」——换目标直接改地址即可，不用先关掉当前连接。
-        // 2026-12-08 实测：--server + 启动前写配置 = 21118 稳定监听且无 GUI 窗口。
+        // 控制端自动连接：launcher 已知对端 IP，直接 --connect <IP>:21118，
+        // 用户点「打开远程桌面」即连上，无需再在 RustDesk 界面手动输地址。
+        // 换目标只需改设置页地址后重启，launcher 自动用新地址连接。
         args: if controlled {
             vec!["--server".to_string()]
+        } else if !peer.is_empty() {
+            vec!["--connect".to_string(), format!("{}:21118", peer)]
         } else {
-            Vec::new()
+            vec![]
         },
     };
 
@@ -505,16 +507,30 @@ mod tests {
     }
 
     #[test]
-    fn controller_rustdesk_opens_gui_without_auto_connect() {
+    fn controller_rustdesk_auto_connects_to_peer() {
         let mut c = AppConfig::default();
         c.role = "controller".into();
         c.peer_address = "192.168.0.6".into();
         let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
-        // 控制端不自动连：打开 RustDesk GUI，由用户在界面输入对端地址。
-        // 这样换目标不必先关掉当前连接，也不会一开程序就弹连接。
+        // 控制端自动 --connect：launcher 已知对端地址，用户点按钮即连上，
+        // 不需要在 RustDesk 界面手动输入「IP:21118」。
+        let args = rustdesk_args(&plan);
+        assert_eq!(
+            args,
+            vec!["--connect".to_string(), "192.168.0.6:21118".to_string()]
+        );
+    }
+
+    #[test]
+    fn controller_without_peer_opens_plain_gui() {
+        let mut c = AppConfig::default();
+        c.role = "controller".into();
+        c.peer_address = String::new();
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        // 没填对端地址时不能瞎连：只打开 GUI 等用户补配置。
         assert!(
             rustdesk_args(&plan).is_empty(),
-            "控制端不应带 --connect 自动连接"
+            "空地址不应带 --connect"
         );
     }
 

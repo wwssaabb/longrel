@@ -209,7 +209,7 @@ fn kvm_plan() -> LaunchPlan {
 /// - `force_full`：用户点「打开远程桌面」，无视 mapping_only 强制拉起整屏组件；
 /// - `standby`：程序启动 / 手动重试 / 配置变更后的默认待命。控制端在待命模式
 ///   只拉 bridge（应用映射就绪），**不启动 RustDesk、不弹连接窗口、不自动连对端**——
-///   连哪台由用户点「打开远程桌面」后在 RustDesk 界面自己决定，换目标不必先关当前连接。
+///   控制端点「打开远程桌面」即按设置页地址自动 --connect 对端，换目标改地址重启即可。
 ///   被控端待命则照常拉全部（含 --server 监听 21118，等着被连）。
 ///
 /// 幂等由 supervisor.start 的 cleanup_all 保证，重复调用不会叠加进程。
@@ -245,6 +245,8 @@ fn start_kvm_core(
     };
     let mut plan = kvm_plan_from(&effective);
     plan.warnings.extend(warnings);
+    // 防火墙自动放行：用户不该手动开端口。失败只告警不阻塞。
+    plan.warnings.extend(ensure_firewall_rules());
 
     // 控制端待命：只拉 bridge，整屏组件等用户点「打开远程桌面」再起。
     // bridge 是应用映射与画面的唯一依赖，先就绪不影响用户随后启动整屏远程。
@@ -254,7 +256,7 @@ fn start_kvm_core(
         plan.processes.retain(|p| p.component == Component::Bridge);
         if plan.processes.len() < before {
             plan.warnings.push(
-                "控制端已就绪：应用映射可用；点「打开远程桌面」才启动整屏组件，连哪台电脑由你在 RustDesk 界面决定。"
+                "控制端已就绪：应用映射可用；点「打开远程桌面」即自动连接对端（设置页填的地址）。"
                     .to_string(),
             );
         }
@@ -290,6 +292,53 @@ fn start_kvm_core(
     };
     let _ = rt.logger.log(Level::Info, "kvm", &note);
     Ok(status)
+}
+
+/// 自动放行 KVM 需要的入站端口（幂等，先查后加）。
+///
+/// 用户不该为了"能连上"去手动开 Windows 防火墙——被控端启动时自动放行：
+/// - 21118 RustDesk 直连口
+/// - 38117 桥控制通道
+/// - 38118 帧通道
+///
+/// 无管理员权限时 netsh 会失败：不阻塞启动，只返回告警让用户知道
+/// 跨机连接可能被防火墙拦截。
+fn ensure_firewall_rules() -> Vec<String> {
+    let rules = [
+        (21118u16, "Longrel RustDesk 21118"),
+        (38117u16, "Longrel Bridge 38117"),
+        (38118u16, "Longrel Frame 38118"),
+    ];
+    let mut warnings = Vec::new();
+    for (port, name) in rules {
+        let exists = std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall", "show", "rule", &format!("name={}", name)])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if exists {
+            continue;
+        }
+        let added = std::process::Command::new("netsh")
+            .args([
+                "advfirewall", "firewall", "add", "rule",
+                &format!("name={}", name),
+                "dir=in", "action=allow", "protocol=TCP",
+                &format!("localport={}", port),
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if added {
+            warnings.push(format!("已自动放行防火墙端口 {}（{}）", port, name));
+        } else {
+            warnings.push(format!(
+                "防火墙端口 {} 放行失败（可能需管理员权限）：跨机连接若被拦截，请手动放行该端口",
+                port
+            ));
+        }
+    }
+    warnings
 }
 
 /// 启动前置阶段失败时，把 supervisor 状态置 Failed（前端据此显示重试），

@@ -331,7 +331,8 @@
     }
 
     // 整屏远程入口：启动 KVM 组件（RustDesk + Deskflow）。已在跑则幂等。
-    // 真正的"连接对端"在 RustDesk 自己的连接界面里完成，这里把它拉起来。
+    // 控制端 launcher 已自动 --connect 对端（config.peer_address:21118），
+    // 用户点按钮即连接，无需在 RustDesk 界面手动输地址。
     // 关键：预检只提示、不拦截。对端 21118 不通时也要把 RustDesk 打开，
     // 让用户能用对端 ID / 中继连接兜底——否则连手动入口都看不到。
     $('openRemote').addEventListener('click', async () => {
@@ -350,7 +351,7 @@
       try {
         const r = await invoke('kvm_start_full');
         renderKvm(r);
-        $('remoteNote').textContent = hint || 'RustDesk 窗口已打开（未自动连接）。在界面输入「对端IP:21118」连接；换目标直接改地址即可，不用先关当前连接。';
+        $('remoteNote').textContent = hint || '已自动连接对端（IP:21118）。换目标只需改设置页地址后重启。';
         refreshWatchdog();
       } catch (e) {
         $('remoteNote').textContent = '启动远程桌面失败：' + e;
