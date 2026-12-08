@@ -41,13 +41,14 @@ fn controlled_role_starts_deskflow_server_without_peer() {
 }
 
 #[test]
-fn controller_role_injects_peer_into_rustdesk_connect() {
+fn controller_role_opens_rustdesk_gui_without_auto_connect() {
     let mut c = sample_config();
     c.role = "controller".into();
     c.peer_address = "192.168.0.48".into();
     let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
     let rustdesk = plan.processes.iter().find(|p| p.component == Component::Rustdesk).unwrap();
-    assert_eq!(rustdesk.args, vec!["--connect", "192.168.0.48:21118"]);
+    // 控制端只开 GUI 待命，由用户在 RustDesk 界面输地址；换目标不必先关当前连接。
+    assert!(rustdesk.args.is_empty());
     let deskflow = plan.processes.iter().find(|p| p.component == Component::Deskflow).unwrap();
     assert_eq!(deskflow.args, vec!["client", "192.168.0.48"]);
 }

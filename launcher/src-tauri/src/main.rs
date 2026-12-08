@@ -19,7 +19,8 @@ use kvm_launcher::config::{
     AppConfig,
 };
 use kvm_launcher::deskflow_config::{
-    deskflow_config_path, render_hotkey_ini, write_hotkey_config,
+    deskflow_config_path, deskflow_server_config_path, render_hotkey_config, render_settings_ini,
+    write_config,
 };
 use kvm_launcher::diagnostics::{
     build_report, export_report, DiagnosticReport, FileLogger, Level,
@@ -512,7 +513,7 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
     // 先看环境变量与注册表卸载项指向的目录，再决定计划里的真实路径。
     let locations = collect_rustdesk_locations();
     let rustdesk_path = resolve_rustdesk_path(&install_dir, &locations);
-    // G7：dry-run 也展示两份运行时文件将在哪里生成；只有被控端会带 --config。
+    // G7：dry-run 也展示两份运行时文件将在哪里生成；只有被控端会带 --settings。
     build_launch_plan_with_runtime_paths(
         config,
         install_dir,
@@ -522,7 +523,7 @@ fn kvm_plan_from(config: &AppConfig) -> LaunchPlan {
     )
 }
 
-/// G7：启动前生成运行时文件。座位表损坏则拒绝启动；热键 INI 有跳过项则记入告警。
+/// G7：启动前生成运行时文件。座位表损坏则拒绝启动；热键配置有跳过项则记入告警。
 /// 返回追加到计划的告警（供热键解析跳过的键提示用户）。
 fn prepare_runtime_files(config: &AppConfig) -> Result<Vec<String>, String> {
     write_seats_file(&seats_file_path(), config).map_err(|e| format!("座位表写入失败：{}", e))?;
@@ -530,10 +531,16 @@ fn prepare_runtime_files(config: &AppConfig) -> Result<Vec<String>, String> {
     if config.role != "controlled" {
         return Ok(Vec::new());
     }
-    let rendered = render_hotkey_ini(&config.hotkeys)
+    let rendered = render_hotkey_config(&config.hotkeys)
         .map_err(|e| format!("deskflow 热键配置生成失败：{}", e))?;
-    write_hotkey_config(&deskflow_config_path(), &rendered.text)
-        .map_err(|e| format!("deskflow 热键配置写入失败：{}", e))?;
+    // deskflow 1.27 的 server 配置与 --settings 文件是两份不同格式的文件，
+    // 写在同一份里会被它的自定义解析器当成非法文本并 FATAL。
+    let server_conf = deskflow_server_config_path();
+    write_config(&server_conf, &rendered.text)
+        .map_err(|e| format!("deskflow server 配置写入失败：{}", e))?;
+    let settings_ini = render_settings_ini(&server_conf);
+    write_config(&deskflow_config_path(), &settings_ini)
+        .map_err(|e| format!("deskflow settings 配置写入失败：{}", e))?;
 
     // 2026-12-08 实测：RustDesk 直连开关读的是启动时的配置快照，必须在进程
     // 启动前写好。写失败不让整条启动链失败（整屏远程降级），但要如实告警。

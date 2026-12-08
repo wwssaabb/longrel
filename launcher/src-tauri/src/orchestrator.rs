@@ -327,7 +327,9 @@ pub fn build_launch_plan_with_runtime_paths(
                 .iter_mut()
                 .find(|p| p.component == Component::Deskflow)
             {
-                deskflow.args.push("--config".to_string());
+                // vendor/deskflow 的 CoreArgs::configOption 是 {"s", "settings"}，
+                // 不认 --config；传错会回退到 ProgramData 默认配置并直接 FATAL。
+                deskflow.args.push("--settings".to_string());
                 deskflow.args.push(path.to_string_lossy().into_owned());
             }
         }
@@ -419,6 +421,37 @@ mod tests {
             .find(|p| p.component == Component::Rustdesk)
             .unwrap()
             .args
+    }
+
+    fn deskflow_args(plan: &LaunchPlan) -> &[String] {
+        &plan
+            .processes
+            .iter()
+            .find(|p| p.component == Component::Deskflow)
+            .unwrap()
+            .args
+    }
+
+    #[test]
+    fn controlled_deskflow_uses_settings_flag() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        let plan = build_launch_plan_with_runtime_paths(
+            &c,
+            PathBuf::from("C:\\Longrel"),
+            PathBuf::from("C:\\Longrel\\rustdesk.exe"),
+            Some(PathBuf::from("C:\\AppData\\Longrel\\deskflow\\longrel.conf")),
+            None,
+        );
+        assert_eq!(
+            deskflow_args(&plan),
+            &[
+                "server",
+                "--settings",
+                "C:\\AppData\\Longrel\\deskflow\\longrel.conf"
+            ],
+            "deskflow-core 只认 --settings/-s，--config 会被判为 Unknown option"
+        );
     }
 
     #[test]

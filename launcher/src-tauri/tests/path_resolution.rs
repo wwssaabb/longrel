@@ -133,7 +133,7 @@ fn missing_rustdesk_warns_but_does_not_block_plan() {
 }
 
 #[test]
-fn controller_connect_args_survive_path_override() {
+fn controller_rustdesk_gui_args_survive_path_override() {
     let install_dir = sandbox("args-install");
     let system_dir = sandbox("args-system");
     let rustdesk_path = fake_rustdesk(&system_dir);
@@ -148,6 +148,7 @@ fn controller_connect_args_survive_path_override() {
         .find(|p| p.component == Component::Rustdesk)
         .unwrap();
 
-    assert_eq!(rustdesk.args, vec!["--connect", "192.168.0.48:21118"]);
+    // 控制端不再自动连接，路径覆盖不影响 GUI 待命参数（空）。
+    assert!(rustdesk.args.is_empty());
     assert_eq!(rustdesk.program, rustdesk_path);
 }

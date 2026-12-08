@@ -36,22 +36,24 @@
 
 ## 2. 热键写进 deskflow INI（launcher/src-tauri/src/deskflow_config.rs）
 
-查证依据（不是猜测，均来自 vendor 源码）：
-- `gui/config/ServerConfig.cpp:94`：热键数组在 `internalConfig/hotkeys`；
-- `common/Hotkey.cpp` + `KeySequence.cpp`：每条含 `keys` 数组（Qt 键码）与 `actions` 数组；
-- `common/Action.h`：`switchToNextComputer = 5`；
-- `apps/deskflow-core/CoreArgParser.cpp`：`--config <file>` → `Settings::setSettingsFile`；
+查证依据（不是猜测，均来自 vendor/deskflow 1.27.0 源码）：
+- `apps/deskflow-core/CoreArgs.h`：`--settings <file>`（或 `-s`）是唯一合法配置参数；
+  `--config` 会报 Unknown option 并回退到 ProgramData 默认配置，随后 FATAL。
+- `lib/common/Settings.cpp::serverConfigFile()`：server 读的是 `server/externalConfigFile`
+  指向的文件，默认 `C:/ProgramData/Deskflow/deskflow-server.conf`。
+- `lib/server/Config.cpp::readSectionOptions()`：热键行格式是
+  `keystroke(Control+Alt+ScrollLock) = switchToNextScreen`。
 - `lib/server/InputFilter.cpp`：`SwitchToNextComputerAction::perform` 调用 D9 hook
-  `kvmNotifySwitch()` —— 所以必须选 action type 5 才能触发控制权切换。
+  `kvmNotifySwitch()` —— 所以必须选 `switchToNextScreen`。
 
-实现：
-- `parse_hotkey` 把 `Ctrl+Alt+Scroll` 之类映射成 Qt 键码（modifier 用 `Qt::KeyboardModifier`
-  值 0x04000000/0x08000000/…，ScrollLock 用 0x01000026，数字/字母/F1–F35 均支持）；未知键报 Err。
-- `render_hotkey_ini` 生成 QSettings 数组 INI，`switch` 是必需项；其它键解析失败则跳过并给 warning，
-  不让一个坏键废掉全部热键。
-- `write_hotkey_config` 原子写 `%APPDATA%\Longrel\deskflow\longrel.conf`。
+实现（2026-12-08 修正，此前 QSettings INI + `--config` 的写法是错的）：
+- `parse_hotkey` 把 `Ctrl+Alt+Scroll` 之类映射成 Qt 键码做校验；未知键报 Err。
+- `render_hotkey_config` 生成 deskflow 原生 `section: options` 文本，`switch` 必需；
+  其它键解析失败则跳过并给 warning，不让一个坏键废掉全部热键。
+- `write_config` 原子写**两份**文件：`longrel.conf`（`--settings` 入口，含 `[server]`
+  段指向 server.conf）与 `server.conf`（真正的 `section: options` 热键配置）。
 - `build_launch_plan_with_runtime_paths` 只在**被控端 server 模式**给 deskflow 加
-  `--config <path>`；控制端 client 模式不加（server 热键在控制端无意义）。
+  `--settings <longrel.conf>`；控制端 client 模式不加。
 - `kvm_start` 启动前写文件；渲染失败则拒绝启动。
 
 ## 3. 座位表喂给 bridge（bridge/src/seats.rs + bridge/src/lib.rs）
@@ -78,9 +80,9 @@
 
 ## 5. 已知边界（如实标注）
 
-- **热键 INI 未做真机 deskflow-core 验证**：本机没有 deskflow 配置样本，
-  QSettings 数组格式来自源码核对与单测；需管理员/真机环境启动 `deskflow-core server --config`
-  后确认 D9 hook 被热键触发。
+- **热键 D9 hook 未做真人按键验证**：2026-12-08 已实测 `deskflow-core server --settings ...`
+  持续运行不 FATAL、`0.0.0.0:21118` 正常监听；但热键真正触发 `kvmNotifySwitch()` 仍需
+  真机按下 Ctrl+Alt+Scroll 验证。
 - **更新安装未真机执行**：v0.1.1 已实际上传（release + 6 资产，2026-12-07），
   仓库转公开后 `latest.json`、签名与 MSI 直链匿名可访问（HTTP 200）。
   但"旧版检出新版 → 下载 → 验签 → 安装"的端到端流程仍未在真机跑过，需实机验证。

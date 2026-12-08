@@ -63,7 +63,7 @@ fn deskflow_server_gets_config_argument() {
         .unwrap();
     assert_eq!(
         deskflow.args,
-        vec!["server", "--config", ini.to_str().unwrap()]
+        vec!["server", "--settings", ini.to_str().unwrap()]
     );
 }
 

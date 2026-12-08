@@ -99,11 +99,12 @@
 - launcher 测试：**49 条全过**（lib 3 + config 8 + config_io 6 + crypto 6 + orchestrator 15 + supervisor 11 + config_effective 3）。
 - 构建：`cargo build -p kvm-launcher` 成功，exe 13.1MB。
 - 启动冒烟：6 秒无崩溃，无残留进程（timeout 124 正常终止）。
-- 现场配置生效：`cargo run --example g3_config_effective` 通过，peer 地址进入 rustdesk `--connect` 参数，现场已还原。
+- 现场配置生效：`cargo run --example g3_config_effective` 通过，peer 地址进入 deskflow `client` 参数；
+  2026-12-08 起控制端 RustDesk 不再自动 `--connect`，只开 GUI 待命由用户输地址（现场已还原）。
 
 ## 8. 已知限制 / 后续
 
-- ~~**热键未接 deskflow settings**~~：**G7 已修**（2026-12-06）。`deskflow_config.rs` 把热键写成 QSettings INI，被控端 server 加 `--config`。真机 deskflow-core 触发 D9 hook 待验证，见 `docs/G7-SELF-UPDATE-IMPLEMENTATION.md` §5。
+- ~~**热键未接 deskflow settings**~~：**G7 已实现、2026-12-08 修正**。`deskflow_config.rs` 写两份配置（`longrel.conf` 作 `--settings` 入口、`server.conf` 为 `section: options` 热键文本），被控端 server 加 `--settings`；真机启动不 FATAL 已验证，D9 hook 实际触发待按键验证，见 `docs/G7-SELF-UPDATE-IMPLEMENTATION.md` §5。
 - **UDP 端口 21116 未放行**：RustDesk 打洞/发现仍用 21116，本版只处理直连 21118（路径 A 默认直连）。
 - **防火墙未自动执行**：见 §5，待 G4/G6 提权路径。
 - ~~**座位表尚未喂给 bridge**~~：**G7 已修**（2026-12-06）。bridge 支持 `--seats <json>` 恢复座位表，注入后 `switch_to` 只允许已绑定座位；launcher 启动前原子写 `seats.json`。

@@ -1,8 +1,9 @@
-//! G7：把 UI 热键翻译成 deskflow-core 能读的 QSettings INI。
-//! RED → GREEN：先断言真实格式（internalConfig/hotkeys 数组 + switchToNextComputer action）。
+//! G7：把 UI 热键翻译成 deskflow-core 1.27 真正能读的两份配置。
+//! 实测依据：vendor/deskflow/src/lib/server/Config.cpp 的 `section: options` 文本格式，
+//! 以及 lib/common/Settings.cpp::serverConfigFile() 的 externalConfigFile 跳转。
 
 use kvm_launcher::deskflow_config::{
-    parse_hotkey, render_hotkey_ini, write_hotkey_config, ACTION_SWITCH_TO_NEXT,
+    parse_hotkey, render_hotkey_config, render_settings_ini, write_config,
 };
 use std::collections::BTreeMap;
 
@@ -28,24 +29,20 @@ fn parse_hotkey_rejects_unknown_key() {
 }
 
 #[test]
-fn rendered_ini_uses_qsettings_array_shape() {
+fn rendered_config_uses_deskflow_native_section() {
     let mut hk = BTreeMap::new();
     hk.insert("switch".to_string(), "Ctrl+Alt+Scroll".to_string());
     hk.insert("seat_1".to_string(), "Ctrl+Alt+1".to_string());
 
-    let rendered = render_hotkey_ini(&hk).unwrap();
+    let rendered = render_hotkey_config(&hk).unwrap();
     let text = rendered.text;
 
-    assert!(text.contains("[internalConfig]"));
-    assert!(text.contains("hotkeys\\size=2"));
-    assert!(text.contains("hotkeys\\1\\keys\\size=3"));
-    assert!(text.contains("hotkeys\\1\\keys\\3\\key=16777254")); // ScrollLock
-    assert!(text.contains("hotkeys\\1\\actions\\size=1"));
-    assert!(text.contains(&format!(
-        "hotkeys\\1\\actions\\1\\type={ACTION_SWITCH_TO_NEXT}"
-    )));
-    // D9 hook 挂在 switchToNextComputerAction::perform，必须用该 action
-    assert!(text.contains("hotkeys\\2\\actions\\1\\type=5"));
+    assert!(text.starts_with("section: options\n"));
+    assert!(text.ends_with("end\n\n"));
+    assert!(text.contains("keystroke(Control+Alt+ScrollLock) = switchToNextScreen"));
+    assert!(text.contains("keystroke(Control+Alt+1) = switchToNextScreen"));
+    // D9 hook 挂在 SwitchToNextComputerAction::perform，必须用这个动作名
+    assert!(!text.contains("[internalConfig]"));
     assert!(rendered.warnings.is_empty());
     assert_eq!(rendered.count, 2);
 }
@@ -56,7 +53,7 @@ fn render_skips_unknown_with_warning_instead_of_failing_all() {
     hk.insert("switch".to_string(), "Ctrl+Alt+Scroll".to_string());
     hk.insert("seat_1".to_string(), "Ctrl+Alt+未知键".to_string());
 
-    let rendered = render_hotkey_ini(&hk).unwrap();
+    let rendered = render_hotkey_config(&hk).unwrap();
     assert_eq!(rendered.count, 1);
     assert_eq!(rendered.warnings.len(), 1);
     assert!(rendered.warnings[0].contains("seat_1"));
@@ -66,23 +63,35 @@ fn render_skips_unknown_with_warning_instead_of_failing_all() {
 fn render_fails_when_switch_hotkey_missing() {
     let mut hk = BTreeMap::new();
     hk.insert("seat_1".to_string(), "Ctrl+Alt+1".to_string());
-    assert!(render_hotkey_ini(&hk).is_err());
+    assert!(render_hotkey_config(&hk).is_err());
 }
 
 #[test]
-fn write_hotkey_config_is_atomic_and_idempotent() {
+fn settings_ini_points_to_separate_server_config() {
+    let text = render_settings_ini(std::path::Path::new(
+        "C:\\Users\\long\\AppData\\Roaming\\Longrel\\deskflow\\server.conf",
+    ));
+    assert!(text.contains("[server]\n"));
+    assert!(text.contains("externalConfig=true\n"));
+    assert!(text.contains(
+        "externalConfigFile=C:/Users/long/AppData/Roaming/Longrel/deskflow/server.conf"
+    ));
+}
+
+#[test]
+fn write_config_is_atomic_and_idempotent() {
     let dir = std::env::temp_dir().join(format!(
-        "longrel-g7-ini-{}",
+        "longrel-g7-conf-{}",
         std::process::id()
     ));
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("longrel.conf");
+    let path = dir.join("server.conf");
     let mut hk = BTreeMap::new();
     hk.insert("switch".to_string(), "Ctrl+Alt+Scroll".to_string());
 
-    let text = render_hotkey_ini(&hk).unwrap().text;
-    write_hotkey_config(&path, &text).unwrap();
-    write_hotkey_config(&path, &text).unwrap();
+    let text = render_hotkey_config(&hk).unwrap().text;
+    write_config(&path, &text).unwrap();
+    write_config(&path, &text).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
     let _ = std::fs::remove_dir_all(&dir);

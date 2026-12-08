@@ -64,7 +64,8 @@ fn saved_config_drives_real_process_arguments() {
     assert_eq!(deskflow_args, vec!["client", "192.168.1.77"]);
     let rustdesk_args = spawner.spawned.iter()
         .find(|(c, _)| *c == Component::Rustdesk).unwrap().1.clone();
-    assert_eq!(rustdesk_args, vec!["--connect", "192.168.1.77:21118"]);
+    // 控制端只起 RustDesk GUI 待命，由用户在界面输入目标，不自动连接。
+    assert!(rustdesk_args.is_empty());
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
