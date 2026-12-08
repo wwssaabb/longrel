@@ -1,4 +1,8 @@
 [versions]
-rust = "1.84.0"
+# 实测 2026-12-08：Cargo.lock 中的 cargo-platform 0.3.3 要求 edition2024，
+# 需 Cargo 1.85+；1.84 只能编译纯逻辑 crate，无法 cargo test --workspace。
+# 全量构建/测试/发版一律用 stable（当前 1.100.1）；1.84 仅作旧基线保留。
+rust = "stable"
+rust_legacy = "1.84.0"
 cmake = "3.30.0"
 msvc = "2022"
