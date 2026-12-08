@@ -31,8 +31,7 @@
       "version": "0.2.0",
       "asset": "kvm-bridge.exe",
       "sha256": "PLACEHOLDER_FILL_ACTUAL_SHA256"
-    },
-    "handoff": { "version": "0.2.0" }
+    }
   },
   "notices": [
     "README.md",
