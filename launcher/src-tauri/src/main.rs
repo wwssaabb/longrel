@@ -181,6 +181,17 @@ fn kvm_plan() -> LaunchPlan {
 /// 幂等由 supervisor.start 的 cleanup_all 保证，重复调用不会叠加进程。
 fn start_kvm_core(state: &LauncherState, force_full: bool) -> Result<RuntimeStatus, String> {
     let config = load_config(&config_path());
+    // 启动阶段日志直接写文件，不借 runtime 锁：即便看门狗线程异常导致锁中毒，
+    // 也能从日志里看到启动链路走到了哪一步。
+    let boot_logger = FileLogger::new(config_dir().join("logs"));
+    let _ = boot_logger.log(
+        Level::Info,
+        "boot",
+        &format!(
+            "start_kvm_core 进入：role={} mapping_only={} force_full={}",
+            config.role, config.mapping_only, force_full
+        ),
+    );
     let warnings = match prepare_runtime_files(&config) {
         Ok(w) => w,
         Err(e) => return Err(mark_start_failed(state, e)),
@@ -1758,25 +1769,27 @@ fn main() {
     let state = LauncherState::default();
     spawn_watchdog_thread(state.clone());
 
+    // 程序打开就自动拉起 KVM，不依赖 Tauri 的 setup 回调或前端页面 load。
+    // 2026-12-08 实测：setup 未执行时窗口照常显示，但 bridge/RustDesk 一个都没起，
+    // 被控端 21118 永远不会监听——远程自然连不上。启动线程必须在 builder 之前。
+    let boot_state = state.clone();
+    std::thread::Builder::new()
+        .name("longrel-autostart".into())
+        .spawn(move || {
+            let boot_logger = FileLogger::new(config_dir().join("logs"));
+            let _ = boot_logger.log(Level::Info, "boot", "独立自动启动线程进入");
+            if let Err(e) = start_kvm_core(&boot_state, false) {
+                let _ = boot_logger.log(Level::Error, "kvm", &format!("自动启动 KVM 失败：{}", e));
+            }
+        })
+        .expect("自动启动线程启动失败");
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
         .setup(move |_app| {
             // G8：启动后后台自动拉一次组件清单，失败不阻塞启动。
             spawn_manifest_fetch(state.clone());
-            // 程序打开就自动拉起 KVM —— 不依赖前端页面 load（收进托盘时页面不加载）。
-            // 放后台线程，避免进程 spawn 阻塞窗口创建；失败原因记日志，前端按状态显示重试。
-            std::thread::Builder::new()
-                .name("longrel-autostart".into())
-                .spawn(move || match start_kvm_core(&state, false) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        if let Ok(rt) = state.runtime.lock() {
-                            let _ = rt.logger.log(Level::Error, "kvm", &format!("自动启动 KVM 失败：{}", e));
-                        }
-                    }
-                })
-                .ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
