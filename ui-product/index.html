@@ -68,6 +68,7 @@
     <div class="row"><input type="checkbox" id="autostart" checked><label for="autostart">开机自动启动</label></div>
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
+    <div class="row"><input type="checkbox" id="lanControl"><label for="lanControl">允许局域网连入（被控端跨机应用映射需要）</label></div>
     <div class="field">
       <label for="rustdeskPath">RustDesk 安装路径（留空=自动查找）</label>
       <input type="text" id="rustdeskPath" placeholder="例如 D:\RustDesk" autocomplete="off">
@@ -150,6 +151,7 @@
       $('autostart').checked = c.autostart;
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
+      $('lanControl').checked = !!c.lan_control;
       // RustDesk 自定义安装路径（P1-18 配套）：空串=自动查找
       $('rustdeskPath').value = c.rustdesk_path || '';
       // 密码只显示「是否已设置」，绝不解密回显明文（get_password 会解出明文）。
@@ -234,6 +236,7 @@
         config.autostart = $('autostart').checked;
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
+        config.lan_control = $('lanControl').checked;
         config.rustdesk_path = $('rustdeskPath').value.trim();
         const pwd = $('pwd').value;
         if (pwd) {

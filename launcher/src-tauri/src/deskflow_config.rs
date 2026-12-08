@@ -104,9 +104,10 @@ fn deskflow_hotkey_text(text: &str) -> Result<String, String> {
 /// 生成 deskflow 原生 server 配置（`section: options` 文本）。
 /// `switch` 是必须项；其它键无法解析时跳过并给出警告。
 pub fn render_hotkey_config(hotkeys: &BTreeMap<String, String>) -> Result<RenderedHotkeys, String> {
-    let switch = hotkeys
-        .get("switch")
-        .ok_or_else(|| "缺少 switch 热键：无法生成 deskflow 配置".to_string())?;
+    // 空/缺失 switch 时回退默认热键：用户清空热键配置不该导致整条启动链
+    // 失败（RustDesk 和 bridge 都起不来）。宁可给默认值，也要能连上。
+    let default_switch = "Ctrl+Alt+Scroll".to_string();
+    let switch = hotkeys.get("switch").unwrap_or(&default_switch);
     let switch_text = deskflow_hotkey_text(switch)?;
 
     let mut out = String::from("section: options\n");
