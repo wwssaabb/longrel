@@ -298,6 +298,12 @@ impl InputExecutor {
             self.delta.reset();
             return Ok(());
         };
+        // 2026-12-09 实测：目标窗口未被激活时，Windows 会把第一次点击当成
+        // "点醒窗口"吞掉，控制端感知就是"第一次点击没反应"。控制端不一定会
+        // 先发 app_focus，所以这里对首个输入自动补一次聚焦。
+        if self.focused_window != Some(input.window_id.0) {
+            self.focus_window(input.window_id.0);
+        }
         let actions = plan_input(&mut self.delta, input, rect, bounds);
         if actions.is_empty() {
             return Ok(());
