@@ -348,19 +348,25 @@
 
     // 整屏远程入口：启动 KVM 组件（RustDesk + Deskflow）。已在跑则幂等。
     // 真正的"连接对端"在 RustDesk 自己的连接界面里完成，这里把它拉起来。
+    // 关键：预检只提示、不拦截。对端 21118 不通时也要把 RustDesk 打开，
+    // 让用户能用对端 ID / 中继连接兜底——否则连手动入口都看不到。
     $('openRemote').addEventListener('click', async () => {
       if (!invoke) { $('remoteNote').textContent = '预览模式：无法启动远程桌面'; return; }
       $('remoteNote').textContent = '正在检查对端直连端口 21118…';
+      let hint = '';
       try {
-        try {
-          $('remoteNote').textContent = await invoke('remote_preflight');
-        } catch (pre) {
-          $('remoteNote').textContent = '无法连接：' + pre;
-          return;
-        }
+        const pre = await invoke('remote_preflight');
+        hint = pre.message;
+        $('remoteNote').textContent = hint + ' 正在启动…';
+      } catch (pre) {
+        // 只有"地址没填"这类配置错误才会走到这里，如实提示但同样继续启动。
+        hint = '预检未完成：' + pre + '。';
+        $('remoteNote').textContent = hint + ' 正在启动…';
+      }
+      try {
         const r = await invoke('kvm_start_full');
         renderKvm(r);
-        $('remoteNote').textContent = '远程桌面已启动，在 RustDesk 连接界面输入「对端IP:21118」即可整屏控制。';
+        $('remoteNote').textContent = hint || '远程桌面已启动，在 RustDesk 连接界面输入「对端IP:21118」即可整屏控制。';
         refreshWatchdog();
       } catch (e) {
         $('remoteNote').textContent = '启动远程桌面失败：' + e;

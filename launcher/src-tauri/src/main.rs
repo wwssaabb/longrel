@@ -224,27 +224,46 @@ fn kvm_start_full(state: tauri::State<'_, LauncherState>) -> Result<RuntimeStatu
     start_kvm_core(&state, true)
 }
 
-/// 「打开远程桌面」前置检查：对端 RustDesk 直连口 21118 是否可达。
+/// 「打开远程桌面」前置检查结果。
 ///
-/// 真机故障截图里 RustDesk 报的是 `192.168.0.6:21116` —— 那是在连接框里
-/// 只输了 IP，RustDesk 走了默认服务端口，不是我们的直连口。这里提前把
-/// 正确端口和失败原因说清楚，避免用户盯着一个无关错误猜半天。
+/// 预检只提示、不拦截：RustDesk 自己支持用 ID / 中继连接，直连口 21118 不通
+/// 不代表不能远程。旧版探测失败就整个按钮 return，RustDesk 连启动都不启动，
+/// 用户连手动输入的入口都找不到——那才是真正的"连不上"。
+#[derive(Serialize)]
+struct PreflightView {
+    reachable: bool,
+    /// 建议的直连地址（IP:21118）。
+    address: String,
+    /// 可直接展示给用户的完整提示。
+    message: String,
+}
+
+/// 「打开远程桌面」前置检查：探测对端 RustDesk 直连口 21118 是否可达。
+/// 只有"地址没填"才算配置错误（Err）；对端不在线是正常状态，返回
+/// reachable=false 让前端继续启动 RustDesk，由用户在界面里选直连或 ID。
 #[tauri::command(async)]
-fn remote_preflight() -> Result<String, String> {
+fn remote_preflight() -> Result<PreflightView, String> {
     let config = load_config(&config_path());
     let addr = rustdesk_direct_addr(&config.peer_address)?;
-    tcp_reachable(&addr, Duration::from_millis(1500)).map_err(|e| {
-        format!(
-            "连不上对端 {}（{}）。请在被控端 RustDesk「设置 → 安全 → 启用直接 IP 访问」打开直连，端口 21118，并确认防火墙放行；连接框必须输入 IP:21118，只输 IP 会走 21116 并失败。",
-            config.peer_address.trim(),
-            e
-        )
-    })?;
-    Ok(format!(
-        "对端 {} 可达，正在启动整屏远程；在 RustDesk 连接界面输入 {}:21118。",
-        config.peer_address.trim(),
-        config.peer_address.trim()
-    ))
+    let host = config.peer_address.trim();
+    match tcp_reachable(&addr, Duration::from_millis(1500)) {
+        Ok(()) => Ok(PreflightView {
+            reachable: true,
+            address: addr.clone(),
+            message: format!(
+                "对端 {} 可达；在 RustDesk 连接界面输入 {} 即可直连。",
+                host, addr
+            ),
+        }),
+        Err(e) => Ok(PreflightView {
+            reachable: false,
+            address: addr,
+            message: format!(
+                "对端 {} 的直连口 21118 暂时不通（{}）。可能是对端关机/休眠，或没开启「直接 IP 访问」。仍会启动 RustDesk，你可以在连接界面改用对端 ID 连接，或开机后再输 IP:21118。",
+                host, e
+            ),
+        }),
+    }
 }
 
 /// 查询启动器自动拉起 KVM 的当前状态（只读，绝不在这里启动）。
