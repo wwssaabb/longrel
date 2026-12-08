@@ -171,6 +171,11 @@ fn reg_query_rustdesk(hive: &str, value: &str) -> Option<String> {
 /// 由计划加 warning 提示，而不是等 spawn 才报"系统找不到指定的文件"。
 pub fn resolve_rustdesk_path(install_dir: &Path, extra_dirs: &[PathBuf]) -> PathBuf {
     let exe_name = Component::Rustdesk.exe_name();
+    // 自包含优先：包内 rustdesk/ 子目录（免安装包布局，解压即用，不依赖系统安装）
+    let bundled = install_dir.join("rustdesk").join(exe_name);
+    if bundled.is_file() {
+        return bundled;
+    }
     let fallback = install_dir.join(exe_name);
     if fallback.is_file() {
         return fallback;

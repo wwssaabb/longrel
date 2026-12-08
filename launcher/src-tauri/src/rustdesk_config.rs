@@ -44,8 +44,8 @@ fn dirs_fallback() -> PathBuf {
 }
 
 /// 需要写入 `[options]` 段的目标键（有序）。
-const DIRECT_KEYS: [(&str, &str); 2] =
-    [("direct-server", "Y"), ("direct-access-port", DIRECT_PORT)];
+const DIRECT_KEYS: [(&str, &str); 3] =
+    [("direct-server", "Y"), ("direct-access-port", DIRECT_PORT), ("stop-service", "N")];
 
 /// 把 RustDesk2.toml 改写为"直连开启"状态（纯文本变换，便于单测）。
 ///
