@@ -42,6 +42,11 @@
       "icons/app.png",
       "icons/window.png"
     ],
-    "resources": []
+    "resources": [],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      }
+    }
   }
 }
