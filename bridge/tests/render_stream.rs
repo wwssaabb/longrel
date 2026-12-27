@@ -50,6 +50,7 @@ fn start_bridge() -> Bridge {
                     port: 0,
                 }),
                 render_port_tx: Some(render_tx),
+                ..ServeOptions::default()
             },
         );
     });
@@ -245,6 +246,7 @@ fn render_channel_disabled_does_not_block_mounting() {
                 frame_port_tx: Some(frame_tx),
                 render_endpoint: None,
                 render_port_tx: None,
+                ..ServeOptions::default()
             },
         );
     });

@@ -7,6 +7,8 @@
 >
 > **状态更新（2026-12-20）**：本文是 2026-12-09 的复测快照。§3.2 表中部分"未修"条目已在 2026-12-10 批量修复与 2026-12-20 审查修复中处理；当前状态、自检结论与实跑数据以 [`REVIEW-FIXES-2026-12-20.md`](REVIEW-FIXES-2026-12-20.md) 为准，P1-1~P1-9 / P1-13 的逐条更新见 §3.3。P1-9~15、P1-36~45 多数在 2026-12-10 批次处理，但未在本轮逐条复核，不在此处下结论。同日追加的优化批次（输入降频、健康检查查表、防火墙缓存、可观测性、编码缓冲复用、面板差量渲染，1→2→3→6→4→5）见该文 §4；最新实跑 500 passed / 49 failed / 3 ignored（失败仍全部为 127.0.0.1 回环环境限制）。
 
+> **状态更新（2026-12-28）**：P1-1 已实现（三端口跨机配对码：`appstream::auth` 常量时间校验；控制口 JSON `auth` 握手、帧口/渲染口 `LONGREL-AUTH` 行握手；**回环对端豁免**，单机采集/hook/健康自检/既有测试零回归；launcher 配置 `auth_token` 贯通控制口、渲染端与输入长连接，设置页可填并自动生成）。P1-2 已实现（`native_provider::production_attach_permissions` 取进程令牌完整性级别、桌面名、`#32770`+explorer 判定，经 `ServeOptions.attach_permissions` 注入）。P2-21（`design/tokens.css` 单一来源 + `tests/tokens-sync.cjs` + CI）、P2-28（`vendor/rustdesk-old` 清理为 `tests/fixtures/rustdesk-src/`）、P2-29（多余 lockfile 删除）、P2-30（失败 patch 删除）、P2-31（`.rustfmt.toml`/`clippy.toml`/`deny.toml`）已修。P1-23 按 2026-12-28 战略决策保留：`window_tree.rs`/`boundary.rs` 标注"未接线，保留"，`permission.rs` 已随 P1-2 接入生产路径。
+
 ---
 
 ## 0. 复测环境与基线（这次是真的实跑）

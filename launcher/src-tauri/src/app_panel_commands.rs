@@ -78,14 +78,16 @@ pub(crate) fn app_panel_select_peer(
 /// 返回 Err，不返回空清单冒充"没有窗口"。
 /// async：内部同步 TCP 最长阻塞 2s+3s，不能卡住 UI 主线程。
 #[tauri::command(async)]
-pub(crate) fn app_panel_refresh(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+pub(crate) fn app_panel_refresh(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<PanelView, String> {
     let config = config_snapshot(&state);
     let addr = bridge_addr(&config.peer_address)?;
     let (seq, seat) = {
         let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
         (panel.next_seq(), panel.selected_seat())
     };
-    let windows = request_windows(&addr, seq)?;
+    let windows = request_windows_with_token(&addr, seq, &config.auth_token)?;
     let device_id = config
         .seats
         .iter()
@@ -117,7 +119,7 @@ pub(crate) fn app_panel_mount(
         panel.next_seq()
     };
     let id = WindowId(window_id);
-    send_and_confirm(&addr, attach_message(id, seq))?;
+    send_and_confirm_with_token(&addr, attach_message(id, seq), &config.auth_token)?;
     let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
     if !panel.mount(id) {
         return Err("窗口不在当前清单里，挂载被拒绝".to_string());
@@ -141,14 +143,20 @@ pub(crate) fn unmount_current(state: &LauncherState) -> Result<PanelView, String
         let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
         panel.next_seq()
     };
-    send_and_confirm(&addr, detach_message(WindowId(mounted), seq))?;
+    send_and_confirm_with_token(
+        &addr,
+        detach_message(WindowId(mounted), seq),
+        &config.auth_token,
+    )?;
     let mut panel = state.panel.lock().map_err(|e| e.to_string())?;
     panel.unmount();
     Ok(panel.view(&config))
 }
 
 #[tauri::command(async)]
-pub(crate) fn app_panel_unmount(state: tauri::State<'_, LauncherState>) -> Result<PanelView, String> {
+pub(crate) fn app_panel_unmount(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<PanelView, String> {
     unmount_current(&state)
 }
 
@@ -192,7 +200,9 @@ pub(crate) fn frame_status_of(view: &Arc<FrameView>) -> FrameStatusView {
 /// F7：开始接收对端画面。连的是下行口 38119（不是采集口 38118）。
 /// 配置非法 / 对端地址未填时直接报错，不启动一个注定失败的连接。
 #[tauri::command]
-pub(crate) fn app_frame_open(state: tauri::State<'_, LauncherState>) -> Result<FrameStatusView, String> {
+pub(crate) fn app_frame_open(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<FrameStatusView, String> {
     let config = config_snapshot(&state);
     let (host, port) = render_addr(&config.peer_address)?;
     // 幂等：面板挂载时开一次、映射窗口 boot 又开一次，曾是两次建 FrameView。
@@ -216,6 +226,7 @@ pub(crate) fn app_frame_open(state: tauri::State<'_, LauncherState>) -> Result<F
         port,
         max_width: rc.max_width,
         jpeg_quality: rc.jpeg_quality,
+        auth_token: config.auth_token.clone(),
     }));
     view.connect()?;
     let mut slot = state.frame.lock().map_err(|e| e.to_string())?;
@@ -238,7 +249,9 @@ pub(crate) fn app_frame_close(state: tauri::State<'_, LauncherState>) -> Result<
 
 /// F7：当前状态。未开始时 `ready=false`，计数全 0（不伪造"正在显示"）。
 #[tauri::command]
-pub(crate) fn app_frame_status(state: tauri::State<'_, LauncherState>) -> Result<FrameStatusView, String> {
+pub(crate) fn app_frame_status(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<FrameStatusView, String> {
     let slot = state.frame.lock().map_err(|e| e.to_string())?;
     match slot.as_ref() {
         Some(view) => Ok(frame_status_of(view)),
@@ -296,7 +309,9 @@ pub(crate) struct FrameBrief {
 }
 
 #[tauri::command]
-pub(crate) fn app_frame_brief(state: tauri::State<'_, LauncherState>) -> Result<FrameBrief, String> {
+pub(crate) fn app_frame_brief(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<FrameBrief, String> {
     let view = {
         let slot = state.frame.lock().map_err(|e| e.to_string())?;
         slot.as_ref().cloned()
@@ -315,4 +330,3 @@ pub(crate) fn app_frame_brief(state: tauri::State<'_, LauncherState>) -> Result<
         received: view.stats().received,
     })
 }
-

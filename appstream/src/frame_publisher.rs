@@ -283,9 +283,27 @@ impl FramePublisher {
         } else {
             endpoint.socket_addr()
         };
-        let stream = TcpStream::connect_timeout(&target, connect_timeout)?;
+        let mut stream = TcpStream::connect_timeout(&target, connect_timeout)?;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(connect_timeout))?;
+        // P1-1：非回环目标且设置了 LONGREL_AUTH_TOKEN 时先完成帧通道鉴权握手。
+        // 回环（本机采集）豁免，不改变既有行为。
+        if !target.ip().is_loopback() {
+            if let Ok(token) = std::env::var("LONGREL_AUTH_TOKEN") {
+                let token = token.trim().to_string();
+                if !token.is_empty() {
+                    stream.set_read_timeout(Some(connect_timeout))?;
+                    let ok = crate::auth::client_handshake(&mut stream, &token)?;
+                    let _ = stream.set_read_timeout(None);
+                    if !ok {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "帧通道鉴权失败：配对码不匹配",
+                        ));
+                    }
+                }
+            }
+        }
         Ok(Self {
             stream,
             seq: 0,

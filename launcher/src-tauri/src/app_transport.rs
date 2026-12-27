@@ -57,6 +57,49 @@ fn connect(addr: &str) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
+/// 从 `host:port` 取出主机部分（IPv6 方括号也剥掉），用于判断是否回环。
+fn host_of(addr: &str) -> &str {
+    let addr = addr.trim();
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match addr.rsplit_once(':') {
+        Some((h, _)) if !h.contains(':') => h,
+        _ => addr,
+    }
+}
+
+/// P1-1：控制口配对码握手。空配对码或回环目标直接放行（bridge 对回环豁免）；
+/// 非回环目标先发 `{"type":"auth","token":...}`，服务端回 `auth_ok` 才算连上。
+fn control_handshake(stream: &mut TcpStream, addr: &str, token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() || kvm_appstream::auth::is_loopback_host(host_of(addr)) {
+        return Ok(());
+    }
+    send_control_auth(stream, token)
+}
+
+/// P1-1：实际发送 `auth` 消息并校验 `auth_ok` 应答（不在本函数内判断是否豁免）。
+fn send_control_auth(stream: &mut TcpStream, token: &str) -> Result<(), String> {
+    let line = serde_json::json!({"type": "auth", "seq": 0, "token": token}).to_string();
+    stream
+        .write_all(format!("{}\n", line).as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("发送配对码失败：{}", e))?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reply = String::new();
+    reader
+        .read_line(&mut reply)
+        .map_err(|e| format!("等待配对码校验结果失败：{}", e))?;
+    let v: serde_json::Value =
+        serde_json::from_str(reply.trim()).map_err(|e| format!("配对码校验应答格式错误：{}", e))?;
+    if v.get("type").and_then(|t| t.as_str()) == Some("auth_ok") {
+        Ok(())
+    } else {
+        Err("配对码不匹配或对端未配置配对码，请在两端设置里填同一个配对码".to_string())
+    }
+}
+
 fn send_line(stream: &mut TcpStream, msg: &AppMessage) -> Result<(), String> {
     let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
     stream
@@ -99,7 +142,17 @@ fn read_until(stream: &mut TcpStream, seq: u64, skip_ack: bool) -> Result<AppRep
 
 /// 请求窗口清单。成功返回真实清单；失败一律 Err（fail-closed）。
 pub fn request_windows(addr: &str, seq: u64) -> Result<Vec<WindowInfo>, String> {
+    request_windows_with_token(addr, seq, "")
+}
+
+/// P1-1：带配对码的窗口清单请求。回环地址/空配对码行为与旧入口一致。
+pub fn request_windows_with_token(
+    addr: &str,
+    seq: u64,
+    token: &str,
+) -> Result<Vec<WindowInfo>, String> {
     let mut stream = connect(addr)?;
+    control_handshake(&mut stream, addr, token)?;
     send_line(&mut stream, &AppMessage::AppList { seq })?;
     // 跳过 app_ack，等真正的 app_windows / app_error
     match read_until(&mut stream, seq, true)? {
@@ -112,8 +165,14 @@ pub fn request_windows(addr: &str, seq: u64) -> Result<Vec<WindowInfo>, String> 
 
 /// 通用「发一条 app_* 并等确认」。用于 attach/detach/focus。
 pub fn send_and_confirm(addr: &str, msg: AppMessage) -> Result<(), String> {
+    send_and_confirm_with_token(addr, msg, "")
+}
+
+/// P1-1：带配对码的确认消息发送。
+pub fn send_and_confirm_with_token(addr: &str, msg: AppMessage, token: &str) -> Result<(), String> {
     let seq = msg.seq();
     let mut stream = connect(addr)?;
+    control_handshake(&mut stream, addr, token)?;
     send_line(&mut stream, &msg)?;
     // attach/detach/focus 的正常应答就是 ack，这里必须收下
     match read_until(&mut stream, seq, false)? {
@@ -169,6 +228,8 @@ struct InputConn {
     stream: TcpStream,
     /// 后台排空线程观测到对端关闭/读失败后置 true，下次发送直接重建。
     dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// P1-1：建连时使用的配对码；配置变更后需重建连接重新握手。
+    token: String,
 }
 
 /// 后台排空输入连接上的回包（ack / app_error）。
@@ -213,19 +274,30 @@ fn spawn_input_drain(
 /// 不再每个输入事件新建 TCP（connect 本身就有开销和 TIME_WAIT 堆积）。
 /// 每条新连接配一个后台排空线程读取服务端回包，避免接收缓冲积压把对端写阻塞。
 pub fn send_input_fast(addr: &str, msg: &AppMessage) -> Result<(), String> {
+    send_input_fast_with_token(addr, msg, "")
+}
+
+/// P1-1：带配对码的高频输入发送（回环地址/空配对码跳过握手）。
+pub fn send_input_fast_with_token(addr: &str, msg: &AppMessage, token: &str) -> Result<(), String> {
     use std::sync::{Mutex, OnceLock};
     static INPUT_CONN: OnceLock<Mutex<Option<InputConn>>> = OnceLock::new();
     let cell = INPUT_CONN.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().map_err(|_| "输入连接锁中毒".to_string())?;
+    let token = token.trim().to_string();
     if let Some(conn) = guard.as_mut() {
         let alive = !conn.dead.load(std::sync::atomic::Ordering::Relaxed);
-        if conn.addr == addr && alive && send_line(&mut conn.stream, msg).is_ok() {
+        if conn.addr == addr
+            && conn.token == token
+            && alive
+            && send_line(&mut conn.stream, msg).is_ok()
+        {
             return Ok(());
         }
     }
     // 无连接 / 地址变了 / 连接已死 / 写失败：丢弃旧连接，重建
     *guard = None;
     let mut stream = connect(addr)?;
+    control_handshake(&mut stream, addr, &token)?;
     send_line(&mut stream, msg)?;
     let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     spawn_input_drain(stream.try_clone().ok(), std::sync::Arc::clone(&dead));
@@ -233,6 +305,7 @@ pub fn send_input_fast(addr: &str, msg: &AppMessage) -> Result<(), String> {
         addr: addr.to_string(),
         stream,
         dead,
+        token,
     });
     Ok(())
 }
@@ -320,11 +393,13 @@ pub fn parse_status_reply(v: &serde_json::Value) -> Option<BridgeStatus> {
         .get("connected_seats")
         .and_then(|x| x.as_u64())
         .unwrap_or(0) as usize;
-    let controlling =
-        app_mounted.is_some() && last_input_age_secs.is_some_and(|s| s <= 30);
+    let controlling = app_mounted.is_some() && last_input_age_secs.is_some_and(|s| s <= 30);
     let detail = match (app_mounted, last_input_age_secs) {
         (Some(w), Some(age)) if age <= 30 => {
-            format!("这台电脑正在被远程操作（窗口 {}，最近输入 {} 秒前）", w, age)
+            format!(
+                "这台电脑正在被远程操作（窗口 {}，最近输入 {} 秒前）",
+                w, age
+            )
         }
         (Some(w), Some(age)) => {
             format!("控制端已挂载本机窗口 {}，最近输入 {} 秒前", w, age)
@@ -569,5 +644,78 @@ mod tests {
         assert_eq!(back.window_id, WindowId(42));
         assert!((back.nx - 0.25).abs() < 1e-9);
         assert_eq!(back.buttons, 1);
+    }
+
+    #[test]
+    fn host_of_strips_port_and_ipv6_brackets() {
+        assert_eq!(host_of("192.168.0.6:38117"), "192.168.0.6");
+        assert_eq!(host_of("127.0.0.1:38117"), "127.0.0.1");
+        assert_eq!(host_of("localhost:38117"), "localhost");
+        assert_eq!(host_of("[::1]:38117"), "::1");
+    }
+
+    #[test]
+    fn control_handshake_sends_auth_and_accepts_auth_ok() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(v["type"], "auth");
+            assert_eq!(v["token"], "tok-123456");
+            writeln!(s, "{{\"type\":\"auth_ok\",\"seq\":0}}").unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        send_control_auth(&mut stream, "tok-123456").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn control_handshake_rejects_auth_fail_and_wrong_reply() {
+        for reply in ["{\"type\":\"auth_fail\",\"seq\":0}", "garbage"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let _ = writeln!(s, "{}", reply);
+            });
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(send_control_auth(&mut stream, "tok-123456").is_err());
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn control_handshake_skips_loopback_so_first_line_is_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(v["type"], "app_list", "回环连接不应插入 auth 握手");
+        });
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let addr_str = addr.to_string();
+        control_handshake(&mut stream, &addr_str, "tok-123456").unwrap();
+        send_line(&mut stream, &AppMessage::AppList { seq: 1 }).unwrap();
+        server.join().unwrap();
     }
 }

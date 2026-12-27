@@ -30,8 +30,8 @@ cargo fmt --all -- --check
 ## vendor/ 只读
 
 - `vendor/rustdesk/`、`vendor/deskflow/` 只入库 `patches/*.patch` 与 `COMMIT`（其余被 `.gitignore` 排除）。**不要**直接改 vendor 源码再提交——改动写成 patch 放进对应 `patches/`，并同步 `COMMIT` 与说明文档。
-- `vendor/rustdesk-old/` 是旧克隆遗留（1006 个文件仍被 git 跟踪，与 `.gitignore` 冲突，审计 P2-28）。`tests/display-topology-chain.cjs` 仍只读引用它的源码，**在测试解耦前不要删目录、改名或取消跟踪**。
-- `vendor/rustdesk/patches/dpi_jump_fix_experimental_failed.patch` 已弃用（见 `docs/baseline.md`），不要在新改动里重放或引用。
+- `vendor/rustdesk-old/` 旧克隆已于 P2-28 清理（1006 个跟踪文件移除）；`tests/display-topology-chain.cjs` 所需 5 个上游源文件已解耦为 `tests/fixtures/rustdesk-src/` 测试夹具，只读不改。
+- `vendor/rustdesk/patches/dpi_jump_fix_experimental_failed.patch` 已删除（原失败实验记录见 `docs/baseline.md`），不要在新改动里重放或引用。
 
 ## 安全红线
 

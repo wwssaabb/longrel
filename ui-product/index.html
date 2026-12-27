@@ -74,6 +74,11 @@
     <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅映射应用窗口（跳过整屏远程组件）</label></div>
     <div class="row"><input type="checkbox" id="lanControl"><label for="lanControl">允许同一 Wi-Fi 的电脑连入（被控端跨机映射需要）</label></div>
     <div class="field">
+      <label for="authToken">跨机配对码（两台电脑填同一个；留空=不启用鉴权）</label>
+      <input type="text" id="authToken" placeholder="至少 6 位，例如 8f3a9c2d1b7e4560" autocomplete="off">
+      <p class="req" style="font-size:12px;color:var(--color-text-secondary);margin-top:4px">开启「允许同一 Wi-Fi 的电脑连入」后，非本机连接必须先通过配对码校验；控制端与被控端必须填相同值</p>
+    </div>
+    <div class="field">
       <label for="imageQuality">映射画面画质</label>
       <select id="imageQuality">
         <option value="smooth">流畅（省带宽：网络一般时选）</option>
@@ -191,6 +196,7 @@
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
       $('lanControl').checked = !!c.lan_control;
+      $('authToken').value = c.auth_token || '';
       $('imageQuality').value = ['smooth', 'balanced', 'crisp'].includes(c.image_quality) ? c.image_quality : 'balanced';
       // RustDesk 自定义安装路径（P1-18 配套）：空串=自动查找
       $('rustdeskPath').value = c.rustdesk_path || '';
@@ -253,7 +259,7 @@
     }
 
     // 影响运行中进程的字段：改动后后端会自动重启，前端据此提示"正在生效"。
-    const runningKeys = ['role', 'peer_address', 'mapping_only', 'lan_control', 'rustdesk_path'];
+    const runningKeys = ['role', 'peer_address', 'mapping_only', 'lan_control', 'auth_token', 'rustdesk_path'];
     let savedSnapshot = {};
 
     async function load() {
@@ -267,8 +273,7 @@
       autoStart();
     }
 
-    $('save').addEventListener('click', async () => {
-      $('save').disabled = true;
+    $('save').addEventListener('click', async () => {      $('save').disabled = true;
       status.textContent = '正在保存…';
       try {
         config.role = $('role').value;
@@ -277,6 +282,7 @@
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
         config.lan_control = $('lanControl').checked;
+        config.auth_token = $('authToken').value.trim();
         config.image_quality = $('imageQuality').value;
         config.rustdesk_path = $('rustdeskPath').value.trim();
         const pwd = $('pwd').value;
@@ -301,6 +307,19 @@
         status.textContent = '保存失败：' + e;
         status.className = 'status';
       } finally { $('save').disabled = false; }
+    });
+
+    // 勾选跨机连入且配对码为空时，自动生成一个 32 位十六进制配对码，避免用户
+    // 开着 LAN 监听却忘了设鉴权；用户仍可自行改成任意 >=6 位可见字符。
+    $('lanControl').addEventListener('change', () => {
+      if (!$('lanControl').checked || $('authToken').value.trim()) { return; }
+      const bytes = new Uint8Array(16);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < bytes.length; i++) { bytes[i] = Math.floor(Math.random() * 256); }
+      }
+      $('authToken').value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
     });
 
     // 只在自动启动失败后才出现的重试入口。

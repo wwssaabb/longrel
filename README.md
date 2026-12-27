@@ -22,7 +22,7 @@
 | `ui/` | UI 评审原型（含"评审面板"，不随产品发布） |
 | `ui-product/` | 产品前端页面（`index` / `app-panel` / `app-mapped`） |
 | `installer/` | WiX 安装包脚本（`build.sh`、`generate_wxs.py`、`publish_release.py`） |
-| `vendor/` | 上游：`rustdesk/`、`deskflow/` 只入库 patches + COMMIT；`rustdesk-old/` 为旧克隆遗留 |
+| `vendor/` | 上游：`rustdesk/`、`deskflow/` 只入库 patches + COMMIT；旧克隆 `rustdesk-old/` 已于 P2-28 清理，静态测试所需 5 个源文件抽为 `tests/fixtures/rustdesk-src/` |
 | `tests/`、`tools/` | 静态链路验证脚本、真机冒烟 PowerShell 脚本；辅助工具 |
 | `docs/` | 设计、实现与审计文档（入口见文末） |
 
@@ -48,7 +48,8 @@ cargo build --workspace
 cargo test --workspace --no-fail-fast
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-node tests/display-topology-chain.cjs   # 只读 vendor/rustdesk-old 源码，22 PASS / 0 FAIL
+node tests/display-topology-chain.cjs   # 只读 tests/fixtures/rustdesk-src 源码，22 PASS / 0 FAIL
+node tests/tokens-sync.cjs              # design/tokens.css 与两份 tokens.css 一致性
 node tests/ui-hotkey-navguard.cjs       # 无头 Chrome/Edge + CDP：快捷键页未保存改动拦截
 ```
 
@@ -60,7 +61,8 @@ node tests/ui-hotkey-navguard.cjs       # 无头 Chrome/Edge + CDP：快捷键�
 - **真机场景未验证**：多屏 + 混合 DPI 鼠标坐标、热键真机冒烟、拓扑插拔、两机跨机联调、延迟目标（≤30ms / ≤50ms）均无环境实测；清单见 `docs/USER-TODO-2026-12-09.md`、`docs/F-ACCEPTANCE-CHECKLIST.md`。
 - **整屏坐标映射**：`mapping` crate 的生产调用仍为 0，整屏远程由 RustDesk 原生处理，只在 Dart 侧加了 `_kvmPointOnMonitor` 坐标空洞校验（`docs/C14-MAPPING-WIRING.md`）。
 - **UI 有两套**：`ui/` 是评审原型（托盘菜单 `tray-menu.html`、主窗口等目前只在这里）；产品前端是 `ui-product/`。两套不自动同步。
-- **审计未收口项**：`docs/PROJECT-AUDIT-2026-12-09-RETEST.md` §4.2 仍列 32 条（安全、健壮性、性能）。
+- **审计未收口项**：`docs/PROJECT-AUDIT-2026-12-09-RETEST.md` §4.2 仍列 32 条（安全、健壮性、性能）；2026-12-28 已收口 P1-1（三端口配对码鉴权）、P1-2（attach 权限真枚举）与 P2-21/28/29/30/31，其余见该文档状态更新。
+- **跨机配对码**：被控端开启「允许同一 Wi-Fi 的电脑连入」后，可在设置页填写配对码（勾选时自动生成 32 位十六进制），控制端填同一个值；非回环连接须通过握手，回环本机进程豁免。配对码留空时沿用私网准入、不鉴权。
 - 本机 `kvm-appstream` 的 `wgc-real` feature 测试从未运行。
 
 ## 文档入口

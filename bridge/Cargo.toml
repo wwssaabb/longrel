@@ -25,6 +25,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_StationsAndDesktops",
 ] }
 # 自绘高亮框：在被采集窗口外围画用户选色的框（替代 WGC 系统黄框）。
 # 与 appstream 同版本；只在 local-capture feature 下真正用到，但依赖本身按 windows 平台声明。

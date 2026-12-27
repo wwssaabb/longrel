@@ -121,15 +121,27 @@ impl<R: Read> FrameReader<R> {
 /// 没有订阅名额（超过 `MAX_SUBSCRIBERS`）直接关闭连接，不假装能推。
 pub fn serve_render_channel<A>(
     listener: TcpListener,
-    mut admit: A,
+    admit: A,
     hub: FrameHub,
 ) -> std::io::Result<()>
 where
     A: FnMut(std::net::IpAddr) -> bool,
 {
-    // 拒绝日志节流：健康自检/异常客户端可能高频connect，不能把控制台刷爆。
-    let mut rejected: u64 = 0;
-    let mut last_reject_log = Instant::now();
+    serve_render_channel_with_auth(listener, admit, None, hub)
+}
+
+/// P1-1：带跨机鉴权的渲染下行入口。非回环对端且配置了配对码时，连接建立后
+/// 先做一行 `LONGREL-AUTH` 握手（成功回 `LONGREL-AUTH-OK`），通过后才订阅推送；
+/// 回环对端与无配对码配置保持原行为（旧调用方/测试零回归）。
+pub fn serve_render_channel_with_auth<A>(
+    listener: TcpListener,
+    mut admit: A,
+    auth_token: Option<String>,
+    hub: FrameHub,
+) -> std::io::Result<()>
+where
+    A: FnMut(std::net::IpAddr) -> bool,
+{
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(s) => s,
@@ -150,26 +162,50 @@ where
             eprintln!("render_channel: 拒绝对端 {}（不在准入范围）", peer);
             continue;
         }
-        let subscriber = match hub.subscribe() {
-            Some(s) => s,
-            None => {
-                rejected += 1;
-                if rejected == 1 || last_reject_log.elapsed() >= Duration::from_secs(2) {
-                    eprintln!(
-                        "render_channel: 拒绝对端 {}（渲染端已达上限 {}，累计拒绝 {} 次）",
-                        peer,
-                        crate::frame_hub::MAX_SUBSCRIBERS,
-                        rejected
-                    );
-                    last_reject_log = Instant::now();
-                }
-                let _ = stream.shutdown(Shutdown::Both);
-                continue;
-            }
+        let token = if !peer.ip().is_loopback() {
+            auth_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        } else {
+            None
         };
+        let hub_for_conn = hub.clone();
         let hub_for_log = hub.clone();
         thread::spawn(move || {
             let _ = stream.set_nodelay(true);
+            let mut stream = stream;
+            if let Some(expected) = token {
+                // 鉴权在读超时内完成，失败直接断开；不占用订阅槽位。
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let ok = match crate::auth::verify_handshake(&mut stream, &expected) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("render_channel: 对端 {} 鉴权读取失败: {}", peer, e);
+                        false
+                    }
+                };
+                let _ = crate::auth::write_handshake_reply(&mut stream, ok);
+                let _ = stream.set_read_timeout(None);
+                if !ok {
+                    eprintln!("render_channel: 拒绝对端 {}（配对码不匹配）", peer);
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
+                }
+            }
+            let subscriber = match hub_for_conn.subscribe() {
+                Some(s) => s,
+                None => {
+                    eprintln!(
+                        "render_channel: 拒绝对端 {}（渲染端已达上限 {}）",
+                        peer,
+                        crate::frame_hub::MAX_SUBSCRIBERS
+                    );
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
+                }
+            };
             // 独立读线程检测对端 EOF：渲染端只接收不发送，健康探测连上后立刻关闭。
             // 旧实现只有推帧写失败才退订；没有挂载窗口时一帧都不推，探测连接会
             // 永久占住 MAX_SUBSCRIBERS 个槽位，真实渲染端反而连不上。
@@ -261,7 +297,29 @@ where
     A: FnMut(std::net::IpAddr) -> bool,
     F: FnMut(FrameHeader, Vec<u8>) + Send + 'static,
 {
-    serve_frames_gated_with_timeout(listener, admit, handler, CONNECTION_READ_TIMEOUT)
+    serve_frames_gated_with_timeout(listener, admit, None, handler, CONNECTION_READ_TIMEOUT)
+}
+
+/// P1-1：带跨机鉴权的帧通道入口。非回环对端且配置了配对码时，连接后须先发
+/// `LONGREL-AUTH <token>\n`，服务端回 `LONGREL-AUTH-OK` 才进入读帧循环；
+/// 回环对端与未配置配对码时保持原行为（零回归）。
+pub fn serve_frames_gated_with_auth<A, F>(
+    listener: TcpListener,
+    admit: A,
+    auth_token: Option<String>,
+    handler: F,
+) -> io::Result<()>
+where
+    A: FnMut(std::net::IpAddr) -> bool,
+    F: FnMut(FrameHeader, Vec<u8>) + Send + 'static,
+{
+    serve_frames_gated_with_timeout(
+        listener,
+        admit,
+        auth_token,
+        handler,
+        CONNECTION_READ_TIMEOUT,
+    )
 }
 
 /// 同 `serve_frames_gated`，但显式指定单连接读超时。供测试与特殊部署调整；
@@ -269,6 +327,7 @@ where
 fn serve_frames_gated_with_timeout<A, F>(
     listener: TcpListener,
     mut admit: A,
+    auth_token: Option<String>,
     handler: F,
     read_timeout: Duration,
 ) -> io::Result<()>
@@ -302,9 +361,34 @@ where
             let _ = stream.shutdown(std::net::Shutdown::Both);
             continue;
         }
+        let token = if !peer.ip().is_loopback() {
+            auth_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        };
         let handler = Arc::clone(&handler);
         thread::spawn(move || {
             let _ = stream.set_nodelay(true);
+            let mut stream = stream;
+            if let Some(expected) = token {
+                let ok = match crate::auth::verify_handshake(&mut stream, &expected) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("frame_channel: 对端 {} 鉴权读取失败: {}", peer, e);
+                        false
+                    }
+                };
+                let _ = crate::auth::write_handshake_reply(&mut stream, ok);
+                if !ok {
+                    eprintln!("frame_channel: 拒绝对端 {}（配对码不匹配）", peer);
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+            }
             let mut reader = FrameReader::new(stream);
             loop {
                 match reader.read_frame() {
@@ -333,6 +417,7 @@ mod tests {
     use std::io::Cursor;
     use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     fn header(seq: u64, payload_len: u32) -> FrameHeader {
         FrameHeader {

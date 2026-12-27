@@ -30,6 +30,8 @@ pub struct RenderConfig {
     pub max_width: u32,
     /// JPEG 质量（1–100）。低于 30 文字会糊，高于 85 体积涨得快。
     pub jpeg_quality: u8,
+    /// P1-1：跨机配对码（空 = 不鉴权；仅非回环主机才发送握手）。
+    pub auth_token: String,
 }
 
 impl Default for RenderConfig {
@@ -39,6 +41,7 @@ impl Default for RenderConfig {
             port: RENDER_PORT,
             max_width: 1280,
             jpeg_quality: 70,
+            auth_token: String::new(),
         }
     }
 }
@@ -575,7 +578,7 @@ fn run_receiver(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::SeqCst) {
         let cfg = inner.cfg.lock().unwrap().clone();
         let addr = format!("{}:{}", cfg.host, cfg.port);
-        let stream = match TcpStream::connect(&addr) {
+        let mut stream = match TcpStream::connect(&addr) {
             Ok(s) => s,
             Err(e) => {
                 {
@@ -588,6 +591,30 @@ fn run_receiver(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
                 continue;
             }
         };
+        // P1-1：非回环对端且配置了配对码时先完成鉴权握手，再进入收帧。
+        let trimmed_token = cfg.auth_token.trim().to_string();
+        if !trimmed_token.is_empty() && !crate::auth::is_loopback_host(&cfg.host) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let ok = match crate::auth::client_handshake(&mut stream, &trimmed_token) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("frame_view: 与 {} 配对鉴权失败：{}", addr, e);
+                    false
+                }
+            };
+            if !ok {
+                let mut stats = inner.stats.lock().unwrap();
+                stats.connect_failures += 1;
+                stats.connected = false;
+                drop(stats);
+                eprintln!(
+                    "frame_view: 对端 {} 拒绝配对码（请检查设置页配对码是否与被控端一致）",
+                    addr
+                );
+                sleep_unless_stopped(&stop, Duration::from_secs(1));
+                continue;
+            }
+        }
         inner.stats.lock().unwrap().connected = true;
         println!("frame_view: 已连接渲染下行 {}", addr);
         // 读超时用于周期性检查 stop 标志：阻塞读无法被外部打断。

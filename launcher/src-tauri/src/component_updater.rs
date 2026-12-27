@@ -513,6 +513,7 @@ pub fn migrate_config(current: &AppConfig, incoming: &AppConfig) -> AppConfig {
         no_unmount_confirm: current.no_unmount_confirm,
         mapping_only: current.mapping_only,
         lan_control: current.lan_control,
+        auth_token: current.auth_token.clone(),
         seats: current.seats.clone(),
         password: current.password.clone(),
         components: incoming.components.clone(),

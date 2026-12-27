@@ -1,7 +1,7 @@
 use kvm_appstream::{
-    evaluate_attach, is_blocked, serve_frames_gated, serve_render_channel, FrameEndpoint,
-    FrameHeader, FrameHub, IntegrityLevel, PermissionDecision, ProtocolEffect, UiHint, WindowId,
-    WindowPermission,
+    evaluate_attach, is_blocked, serve_frames_gated_with_auth, serve_render_channel_with_auth,
+    FrameEndpoint, FrameHeader, FrameHub, IntegrityLevel, PermissionDecision, ProtocolEffect,
+    UiHint, WindowId, WindowPermission,
 };
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
@@ -87,7 +87,7 @@ impl FrameChannelStatus {
 }
 
 /// 启动选项。默认不启用帧通道，保持既有入口（含全部旧测试）行为不变。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ServeOptions {
     /// 帧通道端点；`None` = 不启动（仅控制通道）。
     pub frame_endpoint: Option<FrameEndpoint>,
@@ -97,6 +97,10 @@ pub struct ServeOptions {
     pub render_endpoint: Option<FrameEndpoint>,
     /// 下行端口回传（同上，测试用）。
     pub render_port_tx: Option<std::sync::mpsc::Sender<u16>>,
+    /// P1-2：attach 权限提供者（宿主侧注入真枚举；`None` = 普通 Medium 放行）。
+    pub attach_permissions: Option<Arc<dyn Fn(WindowId) -> WindowPermission + Send + Sync>>,
+    /// 跨机鉴权令牌标记位（内部字段，用于 peer 鉴权；空表示不要求）。
+    pub auth_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -309,10 +313,14 @@ fn serve_inner(
         _ => None,
     };
     let local_capture = Arc::new(local_capture::LocalCapture::new(uplink));
-    // 控制口当前只有 loopback/私网准入闸门，没有跨机共享的 token/配对机制。
-    // 之前只实现了 bridge 侧的 LONGRELK_BRIDGE_TOKEN 校验，但 launcher 从不注入、
-    // 客户端也不发送 auth 握手；一旦有人设置该环境变量，所有客户端都会被断开。
-    // 已移除这段悬空实现，待设计出双机配对方案后再统一接入（控制口/帧口/渲染口）。
+    // P1-1：跨机配对码。仅非回环对端需要握手；回环（同机 launcher/hook/采集/
+    // 健康自检与全部既有测试）豁免，保持原有行为零回归。
+    let control_auth: Option<String> = options
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
     let state = Arc::new(Mutex::new(BridgeState {
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
@@ -327,22 +335,30 @@ fn serve_inner(
         render_status,
         local_capture,
         input_executor: Arc::new(Mutex::new(input_executor::default_executor())),
-        // P1-2：真枚举权限提供者待 main.rs 侧注入通道接线；当前 None =
-        // 按普通 Medium 窗口放行（零回归），但 evaluate_attach 仍真实执行。
-        attach_permissions: None,
+        // P1-2：生产入口通过 ServeOptions 注入真枚举权限提供者；
+        // None（测试/非 Windows）保持按普通 Medium 窗口放行的兼容行为，
+        // 但 evaluate_attach 仍真实执行。
+        attach_permissions: options.attach_permissions.clone(),
         last_app_input: None,
     }));
     if control_endpoint.binds_lan() {
-        eprintln!(
-            "bridge: 警告：控制口绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
-            control_endpoint
-        );
+        if control_auth.is_some() {
+            eprintln!(
+                "bridge: 控制口绑 {} 并启用配对码鉴权（非回环对端须先通过 auth 握手）",
+                control_endpoint
+            );
+        } else {
+            eprintln!(
+                "bridge: 警告：控制口绑 {} 且未配置配对码，仅限受信网络（对端准入：本机/私网地址）",
+                control_endpoint
+            );
+        }
     }
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                // 控制口无鉴权：先把对端地址取到并过准入闸门，才允许进协议处理。
-                // peer_addr 失败按 fail-closed 处理，绝不"先连上再说"。
+                // P1-1：先过端点准入闸门（本机/私网），再由 handle_client 对非回环
+                // 对端执行配对码握手；peer_addr 失败按 fail-closed 处理，绝不"先连上再说"。
                 let peer = match stream.peer_addr() {
                     Ok(addr) => addr.ip(),
                     Err(e) => {
@@ -367,8 +383,14 @@ fn serve_inner(
                 }
                 let state = Arc::clone(&state);
                 let injector = Arc::clone(&injector);
+                // 回环对端豁免握手；跨机对端必须带配对码。
+                let conn_auth = if peer.is_loopback() {
+                    None
+                } else {
+                    control_auth.clone()
+                };
                 std::thread::spawn(move || {
-                    if let Err(e) = handle_client(stream, state, injector) {
+                    if let Err(e) = handle_client(stream, state, injector, conn_auth) {
                         // 半开连接读超时是预期路径，不刷错误日志。
                         if e.kind() != io::ErrorKind::WouldBlock
                             && e.kind() != io::ErrorKind::TimedOut
@@ -387,6 +409,18 @@ fn serve_inner(
 /// 控制口准入闸门：纯逻辑，复用 `FrameEndpoint::allows_peer`，不另造规则。
 fn control_peer_allowed(control_endpoint: FrameEndpoint, peer: IpAddr) -> bool {
     control_endpoint.allows_peer(peer)
+}
+
+/// P1-1：控制口首条 `auth` 消息校验（纯逻辑，便于单测）。
+/// 只接受 `{"type":"auth","token":"..."}`；其它类型/非法 JSON 一律 fail-closed。
+fn control_auth_ok(expected: &str, line: &str) -> bool {
+    match serde_json::from_str::<Value>(line.trim()) {
+        Ok(v) if v.get("type").and_then(Value::as_str) == Some("auth") => {
+            let got = v.get("token").and_then(Value::as_str).unwrap_or("");
+            kvm_appstream::auth::tokens_match(expected, got)
+        }
+        _ => false,
+    }
 }
 
 /// 启动帧通道（可选），返回状态。
@@ -416,11 +450,24 @@ fn start_frame_channel(
         .local_addr()
         .map(|a| a.port())
         .unwrap_or(endpoint.port);
+    let frame_auth = options
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
     if endpoint.binds_lan() {
-        eprintln!(
-            "bridge: 警告：帧通道绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
-            endpoint
-        );
+        if frame_auth.is_some() {
+            eprintln!(
+                "bridge: 帧通道绑 {} 并启用配对码鉴权（非回环对端须先通过握手）",
+                endpoint
+            );
+        } else {
+            eprintln!(
+                "bridge: 警告：帧通道绑 {} 且未配置配对码，仅限受信网络（对端准入：本机/私网地址）",
+                endpoint
+            );
+        }
     }
     println!("bridge: 帧通道监听 {}（端口 {}）", endpoint, port);
 
@@ -456,7 +503,12 @@ fn start_frame_channel(
                 }
             }
         };
-        if let Err(e) = serve_frames_gated(bound, move |ip| endpoint.allows_peer(ip), handler) {
+        if let Err(e) = serve_frames_gated_with_auth(
+            bound,
+            move |ip| endpoint.allows_peer(ip),
+            frame_auth,
+            handler,
+        ) {
             eprintln!("bridge: 帧通道退出: {}", e);
         }
     });
@@ -486,16 +538,34 @@ fn start_render_channel(options: &ServeOptions, hub: &FrameHub) -> FrameChannelS
         .local_addr()
         .map(|a| a.port())
         .unwrap_or(endpoint.port);
+    let render_auth = options
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
     if endpoint.binds_lan() {
-        eprintln!(
-            "bridge: 警告：渲染下行绑 {} 且无鉴权，仅限受信网络（对端准入：本机/私网地址）",
-            endpoint
-        );
+        if render_auth.is_some() {
+            eprintln!(
+                "bridge: 渲染下行绑 {} 并启用配对码鉴权（非回环对端须先通过握手）",
+                endpoint
+            );
+        } else {
+            eprintln!(
+                "bridge: 警告：渲染下行绑 {} 且未配置配对码，仅限受信网络（对端准入：本机/私网地址）",
+                endpoint
+            );
+        }
     }
     println!("bridge: 渲染下行监听 {}（端口 {}）", endpoint, port);
     let hub = hub.clone();
     std::thread::spawn(move || {
-        if let Err(e) = serve_render_channel(bound, move |ip| endpoint.allows_peer(ip), hub) {
+        if let Err(e) = serve_render_channel_with_auth(
+            bound,
+            move |ip| endpoint.allows_peer(ip),
+            render_auth,
+            hub,
+        ) {
             eprintln!("bridge: 渲染下行退出: {}", e);
         }
     });
@@ -506,11 +576,38 @@ fn handle_client(
     stream: TcpStream,
     state: Arc<Mutex<BridgeState>>,
     injector: Arc<dyn KeyInjector>,
+    auth_token: Option<String>,
 ) -> std::io::Result<()> {
     // 键鼠事件是小包，Nagle 会引入约 40ms 延迟（见 docs/ipc-protocol.md）
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
+    // P1-1：跨机控制口先做 JSON `auth` 握手；失败或首条不是 auth 一律断开。
+    // 回环对端（auth_token=None）跳过，保持既有协议与测试零回归。
+    if let Some(expected) = auth_token.as_deref() {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        let seq = serde_json::from_str::<Value>(line.trim())
+            .ok()
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let ok = if n > 0 {
+            control_auth_ok(expected, &line)
+        } else {
+            false
+        };
+        let reply = if ok {
+            json!({"type": "auth_ok", "seq": seq})
+        } else {
+            json!({"type": "auth_fail", "seq": seq, "reason": "auth_failed"})
+        };
+        let _ = writeln!(writer, "{}", reply);
+        let _ = writer.flush();
+        if !ok {
+            eprintln!("bridge: 控制口配对码校验失败，已断开");
+            return Ok(());
+        }
+    }
     // F6：帧会话注册表独立取一份 Arc，effect 落地时不必再抢 BridgeState 的锁。
     let frame = Arc::clone(&state.lock().unwrap().frame);
     // F8/F9：输入注入执行器同样独立取一份，高频注入不抢大锁。
@@ -537,8 +634,7 @@ fn handle_client(
                     let reply = {
                         let st = state.lock().unwrap();
                         let mounted = st.frame.lock().unwrap().mounted().map(|WindowId(id)| id);
-                        let last_input_age_secs =
-                            st.last_app_input.map(|t| t.elapsed().as_secs());
+                        let last_input_age_secs = st.last_app_input.map(|t| t.elapsed().as_secs());
                         let connected_seats = st
                             .seat_table
                             .as_ref()
@@ -705,8 +801,7 @@ fn handle_client(
                                         }
                                         // N-8：记录最近一次成功转发的输入时刻（不持锁做注入）。
                                         if let Ok(mut st) = state.lock() {
-                                            st.last_app_input =
-                                                Some(std::time::Instant::now());
+                                            st.last_app_input = Some(std::time::Instant::now());
                                         }
                                     }
                                     Err(_) => {
@@ -1121,5 +1216,26 @@ mod tests {
         assert!(control_peer_allowed(lan, "127.0.0.1".parse().unwrap()));
         assert!(control_peer_allowed(lan, "192.168.0.6".parse().unwrap()));
         assert!(!control_peer_allowed(lan, "8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn control_auth_accepts_only_matching_auth_message() {
+        assert!(control_auth_ok(
+            "abcdef123456",
+            r#"{"type":"auth","seq":0,"token":"abcdef123456"}"#
+        ));
+        assert!(!control_auth_ok(
+            "abcdef123456",
+            r#"{"type":"auth","seq":0,"token":"wrong-token"}"#
+        ));
+        assert!(
+            !control_auth_ok("abcdef123456", r#"{"type":"app_list","seq":1}"#),
+            "非 auth 消息不能绕过鉴权"
+        );
+        assert!(!control_auth_ok("abcdef123456", "not-json"));
+        assert!(!control_auth_ok(
+            "abcdef123456",
+            r#"{"type":"auth","token":123}"#
+        ));
     }
 }

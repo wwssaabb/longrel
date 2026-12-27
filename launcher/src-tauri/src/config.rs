@@ -46,11 +46,16 @@ pub struct AppConfig {
     #[serde(default)]
     pub mapping_only: bool,
     /// 跨机 LAN 准入：被控端开启后 kvm-bridge 的控制口/帧口/渲染口
-    /// 三口均绑 0.0.0.0，接受同一局域网内其他机器连入；通道无鉴权，
-    /// 仅限私网准入（不要在不可信网络开启）。仅 role=controlled 时生效，
-    /// 控制端即使置 true 也不会监听。默认 false = 安全侧，旧配置缺字段不报错。
+    /// 三口均绑 0.0.0.0，接受同一局域网内其他机器连入。配合 `auth_token`
+    /// 配对码后非回环对端须握手；配对码为空时仅限私网准入（不要在不可信网络开启）。
+    /// 仅 role=controlled 时生效，控制端即使置 true 也不会监听。默认 false = 安全侧。
     #[serde(default)]
     pub lan_control: bool,
+    /// P1-1：跨机配对码。两端填同一个值；非空时被控端三口对非回环对端强制
+    /// 配对码握手，控制端连接对端时自动携带。空串 = 兼容旧配置（不鉴权，
+    /// 仅限受信网络）。绝不写日志、诊断包自动脱敏（键名含 token）。
+    #[serde(default)]
+    pub auth_token: String,
     /// 座位表（被控端绑定），G2 接线 D13。
     pub seats: Vec<SeatEntry>,
     /// DPAPI 加密后的密码 blob（base64），**绝不明文**。
@@ -89,6 +94,7 @@ impl Default for AppConfig {
             no_unmount_confirm: true,
             mapping_only: false,
             lan_control: false,
+            auth_token: String::new(),
             seats: Vec::new(),
             password: None,
             components: BTreeMap::new(),
@@ -223,6 +229,11 @@ pub fn validate_config(config: &AppConfig) -> Result<(), String> {
             "image_quality 必须是 smooth / balanced / crisp，实际是「{}」",
             config.image_quality
         ));
+    }
+    // P1-1：配对码可留空（兼容旧配置/单机回环）；非空时必须是合法格式。
+    if !config.auth_token.trim().is_empty() {
+        kvm_appstream::auth::validate_token(&config.auth_token)
+            .map_err(|e| format!("配对码非法：{}", e))?;
     }
     Ok(())
 }

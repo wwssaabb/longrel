@@ -50,6 +50,9 @@ pub struct CliArgs {
     pub render_disabled: bool,
     /// 控制通道端点（38117）。None = 默认回环；跨机联调需显式绑 LAN。
     pub control_endpoint: Option<FrameEndpoint>,
+    /// P1-1：跨机配对码。非空时，非回环对端在控制口/帧口/渲染口都须先通过
+    /// 配对码握手；回环对端豁免（单机自身进程与既有测试零回归）。
+    pub auth_token: Option<String>,
 }
 
 /// 解析 bridge 命令行。
@@ -134,6 +137,16 @@ pub fn parse_argv(args: &[&str]) -> Result<CliArgs, String> {
                 }
                 parsed.control_endpoint =
                     Some(FrameEndpoint::parse(value).map_err(|e| format!("--control-bind {}", e))?);
+            }
+            "--auth-token" => {
+                i += 1;
+                let value = args.get(i).ok_or("--auth-token 缺少配对码")?;
+                if value.starts_with("--") {
+                    return Err("--auth-token 缺少配对码".to_string());
+                }
+                kvm_appstream::auth::validate_token(value)
+                    .map_err(|e| format!("--auth-token 非法：{}", e))?;
+                parsed.auth_token = Some(value.trim().to_string());
             }
             other => return Err(format!("未知参数：{}", other)),
         }
@@ -256,5 +269,23 @@ mod tests {
     #[test]
     fn unknown_flag_still_fails_closed() {
         assert!(parse_argv(&["--frame"]).is_err());
+    }
+
+    #[test]
+    fn parses_auth_token_and_rejects_bad_values() {
+        let ok = parse_argv(&["--auth-token", "abcdef123456"]).unwrap();
+        assert_eq!(ok.auth_token.as_deref(), Some("abcdef123456"));
+        assert!(parse_argv(&["--auth-token"]).is_err());
+        assert!(parse_argv(&["--auth-token", "--frame-lan"]).is_err());
+        assert!(
+            parse_argv(&["--auth-token", "abc"]).is_err(),
+            "少于 6 位必须拒绝"
+        );
+        assert!(parse_argv(&["--auth-token", "has space"]).is_err());
+        assert!(parsed_default_has_no_token());
+    }
+
+    fn parsed_default_has_no_token() -> bool {
+        parse_argv(&[]).unwrap().auth_token.is_none()
     }
 }

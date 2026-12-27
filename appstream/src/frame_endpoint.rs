@@ -28,7 +28,8 @@ pub const CONTROL_PORT: u16 = 38117;
 pub enum FrameBindMode {
     /// 仅本机：同机联调与单机自动验收用，跨机不可达。
     Loopback,
-    /// 绑 `0.0.0.0`：接受局域网对端。通道无鉴权，仅限受信网络。
+    /// 绑 `0.0.0.0`：接受局域网对端。配置配对码后非回环对端须先握手
+    /// （P1-1），否则仅靠私网准入闸门，限受信网络。
     Lan,
 }
 
@@ -101,7 +102,8 @@ impl FrameEndpoint {
     }
 
     /// 控制口 LAN 端点：`0.0.0.0:38117`（被控端要让控制端跨机连入必须绑 LAN）。
-    /// 控制口无鉴权，绑 LAN 后必须配合 `allows_peer` 私网准入闸门使用。
+    /// 绑 LAN 后必须配合 `allows_peer` 私网准入闸门；配置配对码后非回环对端
+    /// 还须通过控制口 `auth` 握手（P1-1）。
     pub fn control_lan() -> Self {
         Self {
             ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),

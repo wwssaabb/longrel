@@ -30,6 +30,18 @@ fn production_window_provider() -> Option<Arc<dyn kvm_bridge::app_router::Window
     None
 }
 
+#[cfg(all(windows, feature = "app-windows"))]
+fn production_attach_permissions(
+) -> Option<Arc<dyn Fn(kvm_appstream::WindowId) -> kvm_appstream::WindowPermission + Send + Sync>> {
+    Some(kvm_bridge::native_provider::production_attach_permissions())
+}
+
+#[cfg(not(all(windows, feature = "app-windows")))]
+fn production_attach_permissions(
+) -> Option<Arc<dyn Fn(kvm_appstream::WindowId) -> kvm_appstream::WindowPermission + Send + Sync>> {
+    None
+}
+
 fn main() -> std::io::Result<()> {
     let owned: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -107,6 +119,8 @@ fn main() -> std::io::Result<()> {
             frame_port_tx: None,
             render_endpoint,
             render_port_tx: None,
+            attach_permissions: production_attach_permissions(),
+            auth_token: parsed.auth_token.clone(),
         },
     )
 }

@@ -8,7 +8,8 @@ use kvm_appstream::{FrameView, RenderConfig, WindowId};
 use kvm_launcher::app_panel::{local_device_id, AppPanel, PanelView, PANEL_WINDOW_LABEL};
 use kvm_launcher::app_transport::{
     attach_message, bridge_addr, detach_message, focus_message, input_message, render_addr,
-    request_windows, rustdesk_direct_addr, send_and_confirm, send_input_fast, tcp_reachable,
+    request_windows_with_token, rustdesk_direct_addr, send_and_confirm_with_token,
+    send_input_fast_with_token, tcp_reachable,
 };
 use kvm_launcher::component_updater::{
     backup_binary_path, backup_config, build_update_plan, current_versions,
@@ -97,6 +98,8 @@ struct InputJob {
     addr: String,
     msg: kvm_appstream::AppMessage,
     state: LauncherState,
+    /// P1-1：跨机控制口配对码（回环/空串自动跳过握手）。
+    token: String,
 }
 
 /// 高频输入的最新状态槽：单槽位，新事件覆盖尚未发出的旧事件。
@@ -128,7 +131,7 @@ fn input_mailbox() -> std::sync::Arc<(Mutex<Option<InputJob>>, std::sync::Condva
                             guard = worker.1.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                     };
-                    if let Err(e) = send_input_fast(&job.addr, &job.msg) {
+                    if let Err(e) = send_input_fast_with_token(&job.addr, &job.msg, &job.token) {
                         if let Ok(rt) = job.state.runtime.lock() {
                             let _ =
                                 rt.logger
@@ -225,7 +228,8 @@ fn config_save(config: AppConfig, state: tauri::State<'_, LauncherState>) -> Res
     let runtime_changed = old.role != config.role
         || old.peer_address != config.peer_address
         || old.mapping_only != config.mapping_only
-        || old.lan_control != config.lan_control;
+        || old.lan_control != config.lan_control
+        || old.auth_token != config.auth_token;
 
     save_config(&config_path(), &config).map_err(|e| e.to_string())?;
     if let Ok(mut cached) = state.config.lock() {
@@ -676,17 +680,15 @@ fn kvm_health(state: tauri::State<'_, LauncherState>) -> RuntimeHealthView {
 
 /// N-8：查询本机 bridge 状态，供 UI 显示"正在被控制"提示 / 更新托盘提示。
 #[tauri::command]
-fn kvm_control_status(
-    app: tauri::AppHandle,
-) -> kvm_launcher::app_transport::BridgeStatus {
+fn kvm_control_status(app: tauri::AppHandle) -> kvm_launcher::app_transport::BridgeStatus {
     let status = kvm_launcher::app_transport::query_bridge_status();
     if let Some(tray) = app.tray_by_id("main-tray") {
-        let tip = if status.reachable && (status.app_mounted.is_some() || status.connected_seats > 0)
-        {
-            format!("Longrel：{}", status.detail)
-        } else {
-            "Longrel 正在后台运行".to_string()
-        };
+        let tip =
+            if status.reachable && (status.app_mounted.is_some() || status.connected_seats > 0) {
+                format!("Longrel：{}", status.detail)
+            } else {
+                "Longrel 正在后台运行".to_string()
+            };
         let _ = tray.set_tooltip(Some(&tip));
     }
     status

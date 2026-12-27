@@ -1,7 +1,7 @@
 //! 独立应用窗口 + 输入回传命令（从 main.rs 拆出，P2-26，纯搬移）。
 
-use crate::*;
 use crate::app_panel_commands::unmount_current;
+use crate::*;
 
 // ───────────────────────── 独立应用窗口 + 输入回传 ─────────────────────────
 
@@ -113,7 +113,11 @@ pub(crate) fn app_mapped_window_fit(
 /// 「还原窗口」：回到映射时记录的原窗口分辨率。
 /// 先解除最大化，再按首帧尺寸设置——只 unmaximize 会停在用户拉伸后的大小。
 #[tauri::command]
-pub(crate) fn app_mapped_window_restore(width: f64, height: f64, app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn app_mapped_window_restore(
+    width: f64,
+    height: f64,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     use tauri::Manager;
     if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
         return Err("原始画面尺寸非法".to_string());
@@ -204,7 +208,10 @@ pub(crate) fn app_mapped_window_close_mapping(
 /// 只有 focused=true 后，app_input 才会被 arbiter 放行——这是输入能生效的前置条件。
 /// async：同步 TCP 往返不能阻塞 UI 主线程。
 #[tauri::command(async)]
-pub(crate) fn app_input_focus(focused: bool, state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+pub(crate) fn app_input_focus(
+    focused: bool,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
     let config = config_snapshot(&state);
     let addr = bridge_addr(&config.peer_address)?;
     let (window_id, seq) = {
@@ -213,7 +220,11 @@ pub(crate) fn app_input_focus(focused: bool, state: tauri::State<'_, LauncherSta
         let id = view.mounted.ok_or_else(|| "还没有挂载应用".to_string())?;
         (WindowId(id), panel.next_seq())
     };
-    send_and_confirm(&addr, focus_message(window_id, focused, seq))
+    send_and_confirm_with_token(
+        &addr,
+        focus_message(window_id, focused, seq),
+        &config.auth_token,
+    )
 }
 
 /// 给窗口加 WS_EX_LAYERED 样式。Tauri 的 `transparent(true)` 在部分 Windows
@@ -258,7 +269,10 @@ pub(crate) fn set_window_opacity(window: &tauri::WebviewWindow, value: f64) -> R
 }
 
 #[cfg(not(windows))]
-pub(crate) fn set_window_opacity(_window: &tauri::WebviewWindow, _value: f64) -> Result<(), String> {
+pub(crate) fn set_window_opacity(
+    _window: &tauri::WebviewWindow,
+    _value: f64,
+) -> Result<(), String> {
     Err("当前平台不支持窗口透明度调节".to_string())
 }
 
@@ -339,9 +353,9 @@ pub(crate) fn app_input_send(
             addr,
             msg,
             state: state.inner().clone(),
+            token: config.auth_token.clone(),
         });
     }
     slot.1.notify_one();
     Ok(())
 }
-

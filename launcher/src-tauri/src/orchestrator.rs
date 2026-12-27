@@ -237,12 +237,19 @@ pub fn build_launch_plan_with_rustdesk(
 
     // 跨机 LAN 三口：仅被控端显式开启时监听，控制端永远只主动连对端。
     // 参数拼写须与 bridge::seats::parse_argv 保持一致。
+    // P1-1：配置了配对码时一并传给 bridge，三口对非回环对端强制握手。
     let bridge_args = if controlled && config.lan_control {
-        vec![
+        let mut args = vec![
             "--control-lan".to_string(),
             "--frame-lan".to_string(),
             "--render-lan".to_string(),
-        ]
+        ];
+        let token = config.auth_token.trim();
+        if !token.is_empty() {
+            args.push("--auth-token".to_string());
+            args.push(token.to_string());
+        }
+        args
     } else {
         vec![]
     };
@@ -593,6 +600,38 @@ mod tests {
                 "--seats",
                 "C:\\Longrel\\seats.json"
             ]
+        );
+    }
+
+    #[test]
+    fn controlled_lan_with_auth_token_passes_token_to_bridge() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        c.lan_control = true;
+        c.auth_token = "abcdef123456".into();
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(
+            bridge_args(&plan),
+            &[
+                "--control-lan",
+                "--frame-lan",
+                "--render-lan",
+                "--auth-token",
+                "abcdef123456"
+            ]
+        );
+    }
+
+    #[test]
+    fn token_is_trimmed_and_omitted_when_blank() {
+        let mut c = AppConfig::default();
+        c.role = "controlled".into();
+        c.lan_control = true;
+        c.auth_token = "   ".into();
+        let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
+        assert_eq!(
+            bridge_args(&plan),
+            &["--control-lan", "--frame-lan", "--render-lan"]
         );
     }
 }

@@ -33,6 +33,7 @@ fn start_bridge() -> (std::net::SocketAddr, u16) {
                 // F7 下行在 F6 用例里不需要：本文件只验证上行准入。
                 render_endpoint: None,
                 render_port_tx: None,
+                ..ServeOptions::default()
             },
         );
     });

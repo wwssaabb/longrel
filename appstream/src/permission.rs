@@ -10,6 +10,11 @@
 //!
 //! 本模块只返回决策与 UI 文案 key，不执行 Win32。文案译文见 `ui/STATES.md`，
 //! 代码里不硬编码中文提示。
+//!
+//! 状态（2026-12-28）：已接入生产路径——`bridge::attachment_permitted` 在
+//! `app_attach` 前调用 `evaluate_attach`；权限数据由 `bridge` 的
+//! `native_provider::production_attach_permissions`（Win32 真枚举）经
+//! `ServeOptions.attach_permissions` 注入。
 
 use serde::{Deserialize, Serialize};
 

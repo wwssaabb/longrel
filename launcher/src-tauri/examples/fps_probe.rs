@@ -75,6 +75,7 @@ fn main() {
         port,
         max_width: 1280,
         jpeg_quality: 70,
+        auth_token: std::env::var("LONGREL_AUTH_TOKEN").unwrap_or_default(),
     }));
     if let Err(e) = view.connect() {
         eprintln!("连接渲染下行失败：{e}");

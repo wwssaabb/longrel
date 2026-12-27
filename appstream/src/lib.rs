@@ -7,6 +7,7 @@
 //! 避免 `mapping` 反向依赖 `appstream` 造成循环依赖。
 
 pub mod arbiter;
+pub mod auth;
 pub mod boundary;
 pub mod capture;
 pub mod capture_policy;
@@ -48,8 +49,8 @@ pub use enum_windows::{
 pub use filter::{display_label, filter_windows, CandidateWindow, PublishedWhitelist};
 pub use frame::{extract_bgra_rows, FrameDropPolicy, FramePixels, FrameQueue, FrameReadError};
 pub use frame_channel::{
-    send_frame, serve_connection, serve_frames, serve_frames_gated, serve_render_channel,
-    FrameRead, FrameReader,
+    send_frame, serve_connection, serve_frames, serve_frames_gated, serve_frames_gated_with_auth,
+    serve_render_channel, serve_render_channel_with_auth, FrameRead, FrameReader,
 };
 pub use frame_endpoint::{FrameBindMode, FrameEndpoint, FRAME_PORT, RENDER_PORT};
 pub use frame_hub::{
