@@ -8,6 +8,9 @@
 > **状态更新（2026-12-20）**：本文是 2026-12-09 的复测快照。§3.2 表中部分"未修"条目已在 2026-12-10 批量修复与 2026-12-20 审查修复中处理；当前状态、自检结论与实跑数据以 [`REVIEW-FIXES-2026-12-20.md`](REVIEW-FIXES-2026-12-20.md) 为准，P1-1~P1-9 / P1-13 的逐条更新见 §3.3。P1-9~15、P1-36~45 多数在 2026-12-10 批次处理，但未在本轮逐条复核，不在此处下结论。同日追加的优化批次（输入降频、健康检查查表、防火墙缓存、可观测性、编码缓冲复用、面板差量渲染，1→2→3→6→4→5）见该文 §4；最新实跑 500 passed / 49 failed / 3 ignored（失败仍全部为 127.0.0.1 回环环境限制）。
 
 > **状态更新（2026-12-28）**：P1-1 已实现（三端口跨机配对码：`appstream::auth` 常量时间校验；控制口 JSON `auth` 握手、帧口/渲染口 `LONGREL-AUTH` 行握手；**回环对端豁免**，单机采集/hook/健康自检/既有测试零回归；launcher 配置 `auth_token` 贯通控制口、渲染端与输入长连接，设置页可填并自动生成）。P1-2 已实现（`native_provider::production_attach_permissions` 取进程令牌完整性级别、桌面名、`#32770`+explorer 判定，经 `ServeOptions.attach_permissions` 注入）。P2-21（`design/tokens.css` 单一来源 + `tests/tokens-sync.cjs` + CI）、P2-28（`vendor/rustdesk-old` 清理为 `tests/fixtures/rustdesk-src/`）、P2-29（多余 lockfile 删除）、P2-30（失败 patch 删除）、P2-31（`.rustfmt.toml`/`clippy.toml`/`deny.toml`）已修。P1-23 按 2026-12-28 战略决策保留：`window_tree.rs`/`boundary.rs` 标注"未接线，保留"，`permission.rs` 已随 P1-2 接入生产路径。
+>
+> **跨机验证（2026-12-28）**：P1-1 / P1-2 已在 VMware 虚拟机 `KVM-Test-Client`（Win11 26300，`192.168.0.90`）与本机（`192.168.0.89`）之间完成真实跨机验证：三端口鉴权 16/18 通过（另 2 项失败为脚本用未挂载 `window_id=42` 推帧被 `FrameSession` 按设计丢弃，补齐挂载后 3/3 通过）、真实窗口枚举、`app_attach` 真实 HWND、explorer 宿主 `#32770` 被拒 `attach_denied: cross_process`、高完整性窗口默认放行、真实 WGC 采集跨机收帧（758×514）、被遮挡仍可见（590×395）、最小化不出黑帧。记录见 [`VERIFY-2026-12-28-VM-CROSS-MACHINE.md`](VERIFY-2026-12-28-VM-CROSS-MACHINE.md)。
+> 仍未覆盖：UAC 安全桌面弹窗、多屏/混合 DPI、B→A 输入注入、延迟基准。另：便携包 `out/release/Longrel-0.1.4-portable` 仍为 12-09 构建（不含 `LONGREL-AUTH`），发布前需重打；`WarnButAllow` 的 UI hint 尚未回传客户端。
 
 ---
 
@@ -229,7 +232,7 @@ error: linking with `link.exe` failed: exit code: 127 → winuxcmd: command not 
 | P1-22 配套 | 孤岛模块 | 部分：`window_highlight.rs`(313 行) + `highlight_pixels.rs`(131 行) **已删除**；`boundary.rs`(182)/`permission.rs`(201)/`window_tree.rs`(500) **仍在且仍零消费** |
 | P1-23 配套 | mapping 零接线 | ❌ **仍未接线**（`grep client_to_host\|fit_transform\|VirtualDesktop` 在 mapping 外 + 非测试 = **0**）。但 `mapping/src/lib.rs` **+241 行**改动全是 `cargo fmt` 重排（逐行 diff 确认），**无一行是接线** |
 
-### 4.2 ❌ 仍未修（32 条，摘要；2026-12-28 更新：P2-1~5 已修，见各行标注）
+### 4.2 ❌ 仍未修（32 条，摘要；2026-12-28 更新：P2-1~5、P2-15~18、P2-28、P2-38 已修，见各行标注）
 
 | 编号 | 原问题 | 现状 |
 |---|---|---|
@@ -243,10 +246,10 @@ error: linking with `link.exe` failed: exit code: 127 → winuxcmd: command not 
 | P2-6 | `app_input` 三次 JSON 解析 | `bridge/lib.rs` 仍 `from_str::<Value>` → `probe.clone()` → `from_value` |
 | P2-7 | 每输入事件新建 TCP | `app_transport.rs send_input_fast` 仍 `connect()` → `send_line()` |
 | P2-8~14 | 各类热路径分配 | 全部未改（`FrameReader` 64KiB 栈缓冲、`FrameHub` 每帧克隆槽位、`FrameView` 每帧 clone `RenderConfig`、`FrameStream` O(N²) resync、`SendInput` 逐条调用、`wgc_publisher` 每帧 `env::var`） |
-| P2-15 | `SendInput` 返回值丢弃 | `injector.rs:66` 仍 `SendInput(...)` 无返回值处理 |
-| P2-16 | 回包 `&&` 短路 | `bridge/lib.rs:654-656`、`:759-763` 仍 `all(...) && ... && flush()` |
-| P2-17 | `FrameSession::attach` 失败不回错误 | `bridge/lib.rs:588-592` 仍 `eprintln!` 后继续 |
-| P2-18 | `mounted` 失败不回滚 | 部分：`session.rs:108` 新增 `self.arbiter.mounted = None`（在 detach 分支），但 attach 失败路径仍未回滚 |
+| P2-15 | `SendInput` 返回值丢弃 | **已修 2026-12-28**：`injector.rs` 检查返回值，0 时记录失败与 `GetLastError`（防 UIPI 拦截静默失败） |
+| P2-16 | 回包 `&&` 短路 | **已修 2026-12-28**：逐条 `writeln` + `ack`（`app_input` 除外）+ `flush`，失败置 `write_ok` 后继续，不再短路 |
+| P2-17 | `FrameSession::attach` 失败不回错误 | **已修 2026-12-28**：挂载登记失败回 `app_error`（`invalid_window_id` / `another_window_mounted`）并撤回本地挂载 |
+| P2-18 | `mounted` 失败不回滚 | **已修 2026-12-28**：attach 失败路径调 `app_router.rollback_attach(window)`（`bridge/lib.rs` refusal 分支） |
 | P2-19 | 配置损坏静默回默认 | `config.rs:176` 仍 `unwrap_or_default()`，无 `.corrupt-<ts>` 备份 |
 | P2-20 | 超时秒数当对端地址 | `app_transport.rs:75-78` 仍 `"对端 {} 内未回应 seq={}", IO_TIMEOUT.as_secs(), seq` |
 | P2-22 | `main-window` 39 个重复选择器 | 未改 |
@@ -255,12 +258,12 @@ error: linking with `link.exe` failed: exit code: 127 → winuxcmd: command not 
 | P2-25 | 无 `capabilities/` | **仍未建**（`ls launcher/src-tauri/capabilities` → 不存在）→ `data-tauri-drag-region` 仍拖不动 |
 | P2-26 | `main.rs` 1904 行 | 现在 **更大**（新增 ~150 行） |
 | P2-27 | 无 README/CONTRIBUTING | 仓库根仍无（但新增了 `docs/BUILD-ENVIRONMENT.md` 等 7 份） |
-| P2-28 | `vendor/rustdesk-old` 1006 文件入库 | 未改 |
+| P2-28 | `vendor/rustdesk-old` 1006 文件入库 | **已修 2026-12-28**：清理为 `tests/fixtures/rustdesk-src/` fixture |
 | P2-32 | 诊断包带完整 exe 路径 | `diagnostics.rs:279-281` 仍 `current_exe().to_string_lossy()` |
 | P2-33 | 日志落盘不脱敏 | `sanitize_log_line` 仍只用于 `build_report`（`:271`），`FileLogger::log` 未过滤 |
 | P2-35 | `LaunchTracker` 缓存无上限 | 未改 |
 | P2-36 | `frame_pool_capacity` 恒钳上限 | 未改 |
-| P2-38 | `csp: null` + 62 处 `lock().unwrap()` | `tauri.conf.json:34` 仍 `"csp": null` |
+| P2-38 | `csp: null` + 62 处 `lock().unwrap()` | **部分已修 2026-12-28**：`tauri.conf.json` 已改为显式 CSP（`default-src 'self'` 等）；`lock().unwrap()` 仍余约 74 处（bridge/appstream 非测试代码），待清 |
 
 ---
 
@@ -398,7 +401,7 @@ P0-5 的修复给帧通道加了 `CONNECTION_READ_TIMEOUT = 3s`（`frame_channel
 | `cargo build -p kvm-launcher` | **失败**（已记录） | GNU target 下 build script 走 MSVC host，缺 `link.exe`；`docs/BUILD-ENVIRONMENT.md:46` 自承此限制 |
 | `installer/build.sh` 端到端 | **未运行** | 依赖上一条（MSVC 产物）+ WiX 工具 + `vendor/deskflow/build/bin` |
 | `kvm-appstream` 的 `wgc-real` feature 测试 | **未运行** | 需 `--features wgc-real` + 真实 Windows 窗口 |
-| 真机多屏 / 混合 DPI / UAC / 安全桌面 | **未运行** | 本机无对应硬件/权限环境 |
+| 真机多屏 / 混合 DPI / UAC / 安全桌面 | **部分运行（2026-12-28 VM 跨机）** | 已在 VMware Win11 VM 验证跨进程 `#32770`+explorer 拒绝 `cross_process`、高完整性放行、被遮挡仍可见、最小化不出黑帧、真实 WGC 跨机收帧；**UAC 安全桌面弹窗与多屏/混合 DPI 仍无法在单屏无 Tools 的 VM 上验证**，见 [`VERIFY-2026-12-28-VM-CROSS-MACHINE.md`](VERIFY-2026-12-28-VM-CROSS-MACHINE.md) |
 | 延迟目标（≤30ms/≤50ms） | **仍未测量** | `PLAN.md` 自述"未采样"；本次也未做 |
 | `ui/` 六个原型的完整断言 | **未运行**（只跑了 2 个已入库脚本） | 报告提过的 137 条断言脚本仍不在仓库 |
 | 帧通道 3s 超时的真实网络影响（N-14） | **仅静态推算** | 需两台机器 + 限速环境验证 |

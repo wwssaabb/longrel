@@ -20,7 +20,7 @@
 - [ ] **G2 指定应用窗口映射可交互**
   - 判定：A 机打开记事本 → B 面板挂载 → B 看到实时画面；点击/键盘作用于 A 的窗口，B 本机应用不受影响。
   - 前置：F4 WGC 真抓帧 + F6 帧传输 + F7 渲染 + F8 输入注入。
-  - 当前：**未做真机**（纯逻辑层已备）。
+  - 当前：**部分已验（2026-12-28 VM 跨机）**：A（VM Win11 记事本）`app_attach` 真实 HWND → `wgc_publish` 真实采集 → 跨机帧通道 → 主机渲染端口收到 758×514 实拍帧并核对；**B→A 真实点击/键盘注入与面板交互未验**（见 `VERIFY-2026-12-28-VM-CROSS-MACHINE.md`）。
 
 - [ ] **F10 子窗口跟随（设计 §4.1，最大难点）**
   - 判定：A 机记事本打开「另存为」对话框 → B 端映射窗口内可见该对话框并可点击/输入/关闭；二级确认框同样可见；下拉菜单可见。
@@ -37,9 +37,9 @@
   - 判定：KVM 热键切到 RemoteFull 时 appstream 输入被硬丢弃；切回 Local 时挂载恢复。热键与焦点切换交替 10 轮无串扰。
   - 当前：`remote_full_drops_app_input` 单测通过；10 轮交替真机未做。
 
-- [ ] **G5 被遮挡仍可见**
+- [x] **G5 被遮挡仍可见**（2026-12-28 VM 跨机）
   - 判定：A 机目标窗口被其他窗口盖住，B 画面不受影响（WGC 抓 DWM 合成前内容）。
-  - 前置：F4 WGC 真采集。当前未做。
+  - 当前核验：VM 内另一记事本置顶 1020×760 完全盖住目标记事本（目标缩至 600×400），`wgc_publish` 仍采到 590×395 JPEG，主机 `frame_view_probe` 带配对码经渲染口收到并核对画面完整。证据：`out/verify-2026-12-28/vm_occluded_capture.jpg`、`docs/VERIFY-2026-12-28-VM-CROSS-MACHINE.md`；B 端为探针而非 launcher GUI。
 
 ## 2. 启动交互验收
 
@@ -57,14 +57,16 @@
 
 - [ ] **子窗口跟随（F10）**：A 机打开「另存为」对话框，B 端可见可交互（限同进程窗口）。
 - [ ] **最小化保持（F11）**：A 目标最小化后 B 画面保持；WGC 仍出帧。
+  - 2026-12-28 VM 实测：`SW_MINIMIZE` 后 `wgc_publish` 6 秒 `sent=0 bytes=0`（不出帧、不推黑帧，B 不会收到黑屏）；「保持上一帧」依赖渲染端保留最后有效帧，**未走 launcher 验证**；若判定要求最小化后仍持续出新帧，则当前不满足，待产品确认。
 - [ ] **独占全屏降级（F11）**：目标进入独占全屏 → 自动 detach + 提示切 RemoteFull。
 - [ ] **UAC 提示（F13）**：安全桌面 / UAC 弹窗 attach 返回明确拒绝提示（`SwitchToFullDesktop`）而非黑屏；高完整性普通窗口默认 `WarnButAllow`（C17-04 实测可注入），严格模式才拒绝；跨进程弹窗提示 `WindowOutOfScope`。设计稿原「IL 低于当前进程则拒绝」方向写反，已按 UIPI 纠偏。
+  - 2026-12-28 VM 跨机已验：explorer 宿主 `#32770`「运行」对话框 attach → `app_error: attach_denied: cross_process` 且未挂载；High IL 记事本默认放行（`WarnButAllow` 允许，但 bridge 尚未把该提示回传客户端）。**UAC 安全桌面弹窗仍未验证**（非交互通道无法触发/枚举安全桌面），见 `VERIFY-2026-12-28-VM-CROSS-MACHINE.md`。
 - [ ] **混合 DPI 精度（F8）**：DPI 96/144 下点击误差 ≤ 2px。注意 F12 已纠偏——RustDesk 侧锁 system（C15 实测），appstream 侧独立声明 V2。
 
 ## 5. 当前状态小结（如实）
 
 - **已完成**：纯逻辑层 112 项单测（arbiter 7 / boundary 6 / capture 7 / capture_policy 5 / enum_windows 7 / filter 5 / frame 11 / launcher 8 / panel 6 / permission 8 / protocol 5 / publish 5 / session 12 / transport 6 / window_tree 12 / wgc_native 1 / 基础 2）+ bridge 路由 35 项（app_router 8 / app_messages 5 / 原有 22），部分覆盖 G3/G4 的**状态决策**，非运行时。wgc-real feature 下 114 项（wgc_native 5 项 + enum_windows_win 编译验证）。
-- **未完成**：所有真机项（G1 复测、G2/G5、G3/G4 运行时、启动交互、多对端、边界）。
+- **未完成**：真机项（G1 复测、G2 交互侧、G3/G4 运行时、启动交互、多对端、边界）。2026-12-28 已在 VMware Win11 VM × 本机完成跨机验证：G5 勾选；G2 采/传/显部分、F13 跨进程拒绝与高完整性放行、F11 最小化行为已有 VM 证据（见 `VERIFY-2026-12-28-VM-CROSS-MACHINE.md`）；UAC 安全桌面、多屏/混合 DPI、B→A 注入、延迟仍待真机。
 - **不勾选理由**：WGC 采集全链（interop + FrameArrived + 纹理读取）与真窗口枚举已编译验证但未真机跑、SendInput 未注入、托盘 UI 未做、bridge effect 除 app_list 外只记日志未驱动采集端。D10、bridge 路由、interop、FrameArrived、真枚举五项前置已完成。不以单测或配置就绪冒充通过。
 
 ## 6. 勾选流程
