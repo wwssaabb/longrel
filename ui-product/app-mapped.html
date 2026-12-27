@@ -37,7 +37,8 @@
       display: flex; align-items: center; justify-content: space-between;
       gap: 16px; padding: 7px 12px; cursor: pointer; white-space: nowrap;
     }
-    #menu .item:hover { background: rgba(255,255,255,.10); }
+    #menu .item:hover, #menu .item:focus { background: rgba(255,255,255,.10); outline: none; }
+    #menu .item:focus-visible { box-shadow: inset 0 0 0 1px rgba(255,255,255,.45); }
     #menu .sep { height: 1px; background: rgba(255,255,255,.10); margin: 5px 0; }
     #menu .info { padding: 6px 12px; color: #9a9aa2; font-size: 11px; font-family: ui-monospace, monospace; line-height: 1.6; }
     #menu .item.danger { color: #ff8a80; }
@@ -50,24 +51,34 @@
       pointer-events: none; z-index: 11;
     }
     #toast.show { opacity: 1; }
+    /* N-5：连接质量 HUD，Ctrl+Alt+I 开关 */
+    #hud {
+      position: fixed; top: 8px; right: 8px; z-index: 9;
+      background: rgba(20,20,24,.72); color: #d6d6de; font-size: 11px;
+      font-family: ui-monospace, monospace; line-height: 1.7;
+      padding: 6px 10px; border-radius: 6px; opacity: 0;
+      transition: opacity .18s; pointer-events: none;
+    }
+    #hud.show { opacity: 1; }
   </style>
 </head>
 <body>
-  <canvas id="canvas" width="320" height="200" tabindex="0"></canvas>
+  <canvas id="canvas" width="320" height="200" tabindex="0" aria-label="被控端应用画面"></canvas>
   <div id="dragRegion" data-tauri-drag-region title="拖动窗口"></div>
 
-  <div id="menu">
+  <div id="menu" role="menu" aria-label="窗口操作">
     <div class="info" id="frameInfo">等待画面…</div>
     <div class="sep"></div>
-    <div class="item" data-act="always_on_top"><span id="topLabel">置顶</span><span class="check" id="topCheck"></span></div>
-    <div class="item"><span>透明度</span><input type="range" id="opacity" min="20" max="100" value="100"></div>
-    <div class="item" data-act="maximize"><span>最大化</span></div>
-    <div class="item" data-act="minimize"><span>最小化</span></div>
+    <div class="item" role="menuitem" tabindex="-1" data-act="always_on_top"><span id="topLabel">置顶</span><span class="check" id="topCheck"></span></div>
+    <div class="item" role="menuitem"><span>透明度</span><input type="range" id="opacity" min="20" max="100" value="100" aria-label="窗口透明度"></div>
+    <div class="item" role="menuitem" tabindex="-1" data-act="maximize"><span>最大化</span></div>
+    <div class="item" role="menuitem" tabindex="-1" data-act="minimize"><span>最小化</span></div>
     <div class="sep"></div>
-    <div class="item" data-act="restore"><span>还原窗口</span></div>
-    <div class="item danger" data-act="close"><span>关闭映射</span></div>
+    <div class="item" role="menuitem" tabindex="-1" data-act="restore"><span>还原窗口</span></div>
+    <div class="item danger" role="menuitem" tabindex="-1" data-act="close"><span>关闭映射</span></div>
   </div>
   <div id="toast"></div>
+  <div id="hud" aria-hidden="true"></div>
 
   <script>
     const $ = id => document.getElementById(id);
@@ -129,10 +140,15 @@
       toast._t = setTimeout(() => t.classList.remove('show'), 1400);
     }
 
+    // P1-43：停止标志 + 隐藏暂停，窗口最小化/页面卸载后不再满负荷拉帧。
+    let stopped = false;
+    window.addEventListener('beforeunload', () => { stopped = true; });
     async function pump() {
-      if (pumping) return;
+      if (pumping || stopped) return;
       pumping = true;
-      while (true) {
+      while (!stopped) {
+        // 窗口隐藏时暂停拉帧（不空耗 CPU），恢复可见继续。
+        if (document.hidden) { await new Promise(r => setTimeout(r, 500)); continue; }
         let buf;
         try {
           buf = await invoke('app_frame_next', { afterSeq: frameSeq, timeoutMs: 1000 });
@@ -182,7 +198,19 @@
         frameCount = 0; fpsStart = now;
       }
       $('frameInfo').textContent = w + '×' + h + ' · ' + fps.toFixed(1) + ' fps';
+      // N-5：HUD 可见时同步刷新连接质量
+      const hud = $('hud');
+      if (hud.classList.contains('show')) {
+        hud.textContent = w + '×' + h + ' · ' + fps.toFixed(1) + ' fps · seq ' + seq;
+      }
     }
+    // N-5：Ctrl+Alt+I 切换连接质量 HUD
+    window.addEventListener('keydown', e => {
+      if (e.ctrlKey && e.altKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        $('hud').classList.toggle('show');
+      }
+    });
 
     // 让窗口尺寸匹配画面真实尺寸（物理像素）。前端是逻辑像素，
     // 后端按 devicePixelRatio/scale_factor 换算，避免高分屏下窗口偏小。
@@ -236,7 +264,9 @@
     canvas.addEventListener('mousemove', e => {
       const p = normFromEvent(e); if (!p) return;
       lastNx = p.nx; lastNy = p.ny;
-      sendInputAt(p.nx, p.ny);
+      // 按帧合并：高刷鼠标一帧可能来好几个 move，全发 IPC 只会让后端队列积压。
+      // 指针状态已在 lastNx/lastNy 里，rAF 到点统一发最新位置即可（≤ 显示刷新率）。
+      queueInput();
     });
     canvas.addEventListener('mousedown', async e => {
       const p = normFromEvent(e); if (!p) return;
@@ -269,7 +299,17 @@
     }, { passive: false });
 
     // ── 键盘输入 ────────────────────────────────────────────────
+    // 本地 UI 快捷键（菜单导航 / HUD 开关）不能同时注入到被控端：
+    // 菜单打开时由菜单的 keydown 处理器独占键盘；HUD 组合键与菜单开关键也在此拦掉。
+    function isMenuOpen() { return $('menu').style.display === 'block'; }
+    function isHudToggle(e) {
+      return e.ctrlKey && e.altKey && (e.key === 'i' || e.key === 'I');
+    }
+    function isMenuOpenKey(e) {
+      return (e.altKey && e.key === ' ') || e.key === 'ContextMenu';
+    }
     window.addEventListener('keydown', async e => {
+      if (isMenuOpen() || isMenuOpenKey(e) || isHudToggle(e)) return;
       if (e.key === 'Escape') { hideMenu(); return; }
       if (e.keyCode === 0) return;
       await ensureFocus();
@@ -278,6 +318,10 @@
       e.preventDefault();
     });
     window.addEventListener('keyup', e => {
+      // 菜单打开期间按下的键没有注入远端；但菜单打开前已按住的键必须放行 keyup，
+      // 否则松开时被吞掉，远端会粘键。
+      if (isHudToggle(e)) return;
+      if (isMenuOpen() && !pressed.has(e.keyCode)) return;
       if (e.keyCode === 0) return;
       pressed.delete(e.keyCode);
       queueInput();
@@ -285,18 +329,51 @@
     });
 
     // ── 右键菜单 ────────────────────────────────────────────────
+    // P1-40：键盘可达——Alt+Space 或菜单键打开，方向键导航，Enter 激活。
+    let menuIndex = -1;
+    function menuItems() { return Array.from($('menu').querySelectorAll('[data-act]')); }
     function showMenu(x, y) {
       syncMenuState();
       const m = $('menu');
       m.style.display = 'block';
+      menuIndex = -1;
       const mx = Math.min(x, window.innerWidth - m.offsetWidth - 4);
       const my = Math.min(y, window.innerHeight - m.offsetHeight - 4);
       m.style.left = Math.max(0, mx) + 'px';
       m.style.top = Math.max(0, my) + 'px';
     }
-    function hideMenu() { $('menu').style.display = 'none'; }
+    function hideMenu() { $('menu').style.display = 'none'; menuIndex = -1; }
     document.addEventListener('mousedown', e => {
       if (!$('menu').contains(e.target)) hideMenu();
+    });
+    // 键盘打开菜单（canvas 聚焦时按 Alt+Space / 菜单键）
+    window.addEventListener('keydown', e => {
+      if (isMenuOpenKey(e)) {
+        e.preventDefault();
+        showMenu(window.innerWidth / 2 - 104, window.innerHeight / 2 - 110);
+        const first = menuItems()[0];
+        if (first) { menuIndex = 0; first.focus(); }
+        return;
+      }
+      if (isMenuOpen()) {
+        const items = menuItems();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          hideMenu();
+          $('canvas').focus();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          menuIndex = (menuIndex + 1) % items.length;
+          items[menuIndex].focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          menuIndex = (menuIndex - 1 + items.length) % items.length;
+          items[menuIndex].focus();
+        } else if ((e.key === 'Enter' || e.key === ' ') && menuIndex >= 0) {
+          e.preventDefault();
+          items[menuIndex].click();
+        }
+      }
     });
 
     // 勾选状态永远从后端真实窗口状态读取，不再本地猜。

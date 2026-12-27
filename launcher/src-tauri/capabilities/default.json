@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Longrel 主窗口/映射面板/映射窗口的基础权限（窗口拖拽、事件等 core 能力）",
+  "windows": ["main", "app-panel", "app-mapped"],
+  "permissions": ["core:default"]
+}

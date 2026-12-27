@@ -7,6 +7,7 @@
 //! 不进常规 CI，避免依赖系统进程与计时。
 
 #![cfg(windows)]
+#![allow(clippy::field_reassign_with_default)]
 
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::orchestrator::{build_launch_plan, Component, LaunchPlan};

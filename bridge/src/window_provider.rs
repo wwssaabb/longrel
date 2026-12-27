@@ -43,12 +43,16 @@ impl FilteringWindowProvider {
         }
     }
 
-    /// 从 published.json 文本构造；非法 JSON 降级为空白名单（fail-safe）。
-    pub fn from_whitelist_json<F>(enumerate: F, json: &str) -> Self
+    /// 从 published.json 文本构造。非法 JSON 返回 `Err`（fail-closed，P2-37）——
+    /// 调用方必须显式处理损坏，不静默降级成空白名单（空名单 = 全量放行）。
+    pub fn from_whitelist_json<F>(enumerate: F, json: &str) -> Result<Self, String>
     where
         F: Fn() -> Vec<RawWindow> + Send + Sync + 'static,
     {
-        Self::with_whitelist(enumerate, PublishedWhitelist::parse(json))
+        Ok(Self::with_whitelist(
+            enumerate,
+            PublishedWhitelist::parse(json)?,
+        ))
     }
 }
 
@@ -114,10 +118,20 @@ mod tests {
                 ]
             },
             r#"{"exes":["c:\\office\\winword.exe"]}"#,
-        );
+        )
+        .expect("合法白名单 JSON 必须能构造 provider");
         let list = provider.list_windows();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "Word");
+    }
+
+    #[test]
+    fn corrupt_whitelist_json_is_rejected_not_silently_opened() {
+        // P2-37：损坏的白名单必须报错（fail-closed），不能静默降级成全量放行。
+        let err = FilteringWindowProvider::from_whitelist_json(Vec::new, "{not json")
+            .err()
+            .expect("损坏的白名单必须返回 Err");
+        assert!(err.contains("白名单损坏"), "实际错误：{}", err);
     }
 
     #[test]

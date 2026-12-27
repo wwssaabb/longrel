@@ -13,6 +13,7 @@
 - **回包是 best-effort，写入失败绝不可中断消息处理**（D59）：D9 Deskflow hook 在一条连接里发完 hello/keyup/switch 后即 `close`、从不读响应；接收方写 ack 遇到 `WSAECONNABORTED`/BrokenPipe 时必须吞掉错误、继续 `read_line` 处理同一连接缓冲里的后续消息。否则 keyup/switch 被丢弃、残留修饰键无法释放（真机 Ctrl 粘键）。物理注入不依赖 socket，回包失败时照常执行。
 - **接收方必须按 seq 去重**：重复 seq 直接回 ack，不重复执行（见 `handoff::switch` 的幂等保护）
 - 连接建立后先发 `{"type":"hello","role":"controller|controlled"}`，用于识别对端角色
+  - `hello` 的 `seq` 为 `0` 表示**新控制会话**（Deskflow hook 每次进程启动都会发）：接收方重置 KVM 通道的 seq 水位，使重启后从 1 开始的 `keyup/switch` 不被误判为重复。带递增 `seq` 的 `hello` 视为同一会话，不重置。
 
 ## 仲裁规则
 
@@ -63,6 +64,8 @@
 | A→B | `app_windows` / `app_attached` / `app_frame_meta` / `app_launched` / `app_launch_failed` | 同上 |
 
 - 全部带 `seq`，接收方回 ack、按 seq 去重（沿用 §seq 去重要点与跨连接全局状态纪律）。
+  例外：高频 `app_input` **不回 ack**（错误仍回 `app_error`）——launcher 的输入长连接只写不读，
+  逐条 ack 会填满客户端接收缓冲并最终堵死 bridge 的写调用；输入是"最新状态覆盖"语义，不需要确认。
 - `app_attach/detach/launch` 的幂等由 seq 去重保护，重发不得重复启停捕获或重复 CreateProcess。
 - `RemoteFull` 下 `app_input` 一律丢弃，避免双路注入（设计 §4.6）。
 - **状态**：类型与编解码已实现并有 12 项测试；bridge 路由因并发 D10 工作暂缓，未接入前这些消息会被 bridge 当作未知类型忽略。

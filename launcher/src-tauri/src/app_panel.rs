@@ -194,7 +194,7 @@ impl AppPanel {
             .state
             .windows
             .iter()
-            .zip(labels.into_iter())
+            .zip(labels)
             .map(|(w, label)| WindowRow {
                 id: w.id.0,
                 title: w.title.clone(),
@@ -242,6 +242,7 @@ impl AppPanel {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use kvm_appstream::Rect;
 
@@ -304,7 +305,7 @@ mod tests {
         );
         assert_eq!(peers[1].name, "办公台式");
         assert_eq!(peers[1].address, "192.168.1.20");
-        assert!(peers[2].connected == false);
+        assert!(!peers[2].connected);
     }
 
     #[test]

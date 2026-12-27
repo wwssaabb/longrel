@@ -12,7 +12,6 @@ use kvm_launcher::manifest_fetch::{
 use minisign::{sign, KeyPair, SignatureBox};
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::path::PathBuf;
 
 fn sample_manifest(release: &str, commit: &str) -> ComponentManifest {
     let mut comps = BTreeMap::new();
@@ -122,7 +121,7 @@ fn force_cannot_bypass_downgrade_guard() {
 
 #[test]
 fn atomic_save_roundtrip() {
-    let dir = PathBuf::from(std::env::temp_dir()).join("longrel-manifest-fetch-test");
+    let dir = std::env::temp_dir().join("longrel-manifest-fetch-test");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("component-manifest.json");
     let m = sample_manifest("0.1.1", "554230c8fd885af8b54f1ba54bbce61f4be2f5c0");
@@ -135,7 +134,7 @@ fn atomic_save_roundtrip() {
 
 #[test]
 fn atomic_save_rejects_invalid_text() {
-    let dir = PathBuf::from(std::env::temp_dir()).join("longrel-manifest-fetch-bad");
+    let dir = std::env::temp_dir().join("longrel-manifest-fetch-bad");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("component-manifest.json");
     assert!(save_manifest_atomic(&path, "not json").is_err());

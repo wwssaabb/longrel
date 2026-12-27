@@ -55,6 +55,12 @@ pub struct Handoff {
     last_seq: u64,
 }
 
+impl Default for Handoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Handoff {
     pub fn new() -> Self {
         Self::with_seat_limit(DEFAULT_SEAT_LIMIT)

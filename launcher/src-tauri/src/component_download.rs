@@ -104,7 +104,7 @@ pub fn save_downloaded_asset(task: &DownloadTask, data: &[u8]) -> Result<(), Str
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建 staging 目录 {} 失败：{}", parent.display(), e))?;
     }
-    let tmp = task.dest.with_extension(format!("{}.part", task.asset));
+    let tmp = task.dest.with_file_name(format!("{}.part", task.asset));
     fs::write(&tmp, data).map_err(|e| format!("写入临时文件 {} 失败：{}", tmp.display(), e))?;
     if task.dest.exists() {
         fs::remove_file(&task.dest)
@@ -117,6 +117,7 @@ pub fn save_downloaded_asset(task: &DownloadTask, data: &[u8]) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use crate::component_updater::{ComponentEntry, ComponentManifest};
     use std::collections::BTreeMap;
@@ -229,7 +230,14 @@ mod tests {
         };
         save_downloaded_asset(&task, data).unwrap();
         assert_eq!(fs::read(&task.dest).unwrap(), data);
-        assert!(!dir.join("a.exe.part").exists());
+        assert!(
+            !dir.join("a.exe.part").exists(),
+            "临时文件改名为正式文件后不应残留"
+        );
+        assert!(
+            !dir.join("a.a.exe.part").exists(),
+            "P2-34：临时文件名不能是 with_extension 拼出的 a.a.exe.part 怪异形态"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }

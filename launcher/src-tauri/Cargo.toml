@@ -20,8 +20,10 @@ tauri-build = { version = "2", features = [] }
 # （cfg!(dev)=true），WebView 去连并不存在的开发服务器 → 窗口白屏。
 # tauri CLI 会自动加，但 installer/build.sh 走的是裸 cargo build，不会加；
 # 靠人记参数迟早出错，所以直接设为默认。
-default = ["custom-protocol"]
+default = ["custom-protocol", "tray-icon"]
 custom-protocol = ["tauri/custom-protocol"]
+# N-7：托盘图标（关窗收进托盘）。同样走裸 cargo build 路径，必须进 default。
+tray-icon = ["tauri/tray-icon"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -39,4 +41,4 @@ kvm-handoff = { path = "../../handoff" }
 # 不引入 windows-rs，与 launcher 的 stable 工具链和 KISS 纪律一致。
 kvm-appstream = { path = "../../appstream" }
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading"] }

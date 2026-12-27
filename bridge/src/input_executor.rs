@@ -15,7 +15,9 @@
 //! - 一次注入失败只记日志、不影响后续输入；UIPI 拦截等权限问题由调用方感知。
 
 use kvm_appstream::{plan_input, AppInput, InjectAction, InputDelta};
+#[cfg(all(windows, feature = "local-capture"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// 执行端 trait：真机用 Win32 SendInput，测试/非 Windows 用记录实现。
 pub trait InputSink: Send {
@@ -128,9 +130,13 @@ impl InputSink for Win32InputSink {
             // 被控端目标窗口若被别的程序盖住，SendInput 的点击会落到遮挡窗口上，
             // 而且 WGC 采集遮挡/最小化窗口时容易出黑帧。映射期间把它抬到顶层，
             // 一个动作同时解决「按键失效」和「画面全黑」两类症状。
+            //
+            // P1-14：幂等置顶——只在首次 focus 且"原本不是顶层"时抬层级并记账。
+            // 旧实现每次 focus 都 store(!already)：第二次 focus 时窗口已被我们
+            // 置顶（already=true），标记被翻成 false，unfocus 据此不再撤销，
+            // 置顶层级永久泄漏。
             let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
             let already = style & WS_EX_TOPMOST as isize != 0;
-            self.raised_topmost.store(!already, Ordering::Relaxed);
             if !already {
                 SetWindowPos(
                     h,
@@ -141,6 +147,7 @@ impl InputSink for Win32InputSink {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                 );
+                self.raised_topmost.store(true, Ordering::Relaxed);
             }
             BringWindowToTop(h);
             if SetForegroundWindow(h) == 0 {
@@ -166,14 +173,17 @@ impl InputSink for Win32InputSink {
     }
 
     fn apply(&self, actions: &[InjectAction]) -> Result<(), String> {
-        use windows_sys::Win32::Foundation::TRUE;
+        use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
             MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
             MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
             MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
         };
-        let mut injected = 0usize;
+        // P2-12：先把整批动作装进 INPUT 数组，再一次 SendInput 提交。旧实现每个动作
+        // 一次系统调用（移动+按下+抬起 = 3 次），且不保证批次原子性；SendInput 天然
+        // 保证同一批事件之间不被其它进程插入。
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(actions.len());
         for action in actions {
             // windows-sys 0.61 的 INPUT_0 是 union，按字段直接构造（无 mi_mut() accessor）。
             let input = match *action {
@@ -247,29 +257,43 @@ impl InputSink for Win32InputSink {
                     }
                 }
             };
-            let mut input = input;
-            let sent = unsafe {
-                SendInput(
-                    1,
-                    &mut input as *mut INPUT,
-                    std::mem::size_of::<INPUT>() as i32,
-                )
-            };
-            if sent == 0 {
-                // UIPI 拦截 / 会话隔离：记一次失败但不中断后续动作。
-                eprintln!("input_executor: SendInput 被拒绝 action={:?}", action);
-            } else {
-                injected += 1;
-            }
+            inputs.push(input);
         }
-        let _ = TRUE;
-        if injected == 0 && !actions.is_empty() {
-            Err("所有输入事件都被系统拒绝（可能被 UIPI 拦截或会话隔离）".to_string())
-        } else {
-            Ok(())
+        if inputs.is_empty() {
+            return Ok(());
         }
+        // P2-12：整批一次提交；同批事件不会被其它进程插入。
+        let total = inputs.len() as u32;
+        let sent = unsafe {
+            SendInput(
+                total,
+                inputs.as_mut_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        if sent == total {
+            return Ok(());
+        }
+        let err = unsafe { GetLastError() };
+        if sent == 0 {
+            // UIPI 拦截 / 会话隔离：整批被拒，记日志并回报错误（不中断上层循环）。
+            eprintln!(
+                "input_executor: SendInput 拒绝整批 {} 个事件（GetLastError={}），首个动作={:?}",
+                total, err, actions[0]
+            );
+            return Err("所有输入事件都被系统拒绝（可能被 UIPI 拦截或会话隔离）".to_string());
+        }
+        eprintln!(
+            "input_executor: SendInput 仅注入 {}/{} 个事件（GetLastError={}）",
+            sent, total, err
+        );
+        Ok(())
     }
 }
+
+/// 几何缓存有效期。悬停移动时每帧都向系统查 DWM 边界 + 虚拟桌面是纯浪费；
+/// 150ms 内复用同一窗口的几何，窗口被拖动/改尺寸最多滞后这么久，肉眼无感。
+const GEOMETRY_CACHE_TTL: Duration = Duration::from_millis(150);
 
 /// 输入执行器：持有 diff 状态，一条一条消化 AppInput。
 pub struct InputExecutor {
@@ -278,6 +302,9 @@ pub struct InputExecutor {
     sink: Box<dyn InputSink>,
     /// 当前焦点进入过的被控窗口，焦点离开/卸载时据此撤销顶层层级。
     focused_window: Option<u64>,
+    /// (窗口句柄, rect, bounds, 查询时刻)。只缓存成功结果，查不到仍逐次 fail-closed。
+    geometry_cache: Option<(u64, kvm_appstream::Rect, kvm_appstream::Rect, Instant)>,
+    geometry_ttl: Duration,
 }
 
 impl InputExecutor {
@@ -287,12 +314,48 @@ impl InputExecutor {
             geometry,
             sink,
             focused_window: None,
+            geometry_cache: None,
+            geometry_ttl: GEOMETRY_CACHE_TTL,
+        }
+    }
+
+    /// 测试/特殊场景可调缓存有效期（`Duration::ZERO` = 每次现查）。
+    pub fn with_geometry_ttl(mut self, ttl: Duration) -> Self {
+        self.geometry_ttl = ttl;
+        self.geometry_cache = None;
+        self
+    }
+
+    /// 取窗口几何：悬停（没有按键按下）走短 TTL 缓存；拖动窗口时按键为按下状态，
+    /// 必须每次现查——否则窗口在移动、鼠标坐标还按旧 rect 映射，拖拽会抖。
+    fn geometry_for(
+        &mut self,
+        hwnd: u64,
+        cacheable: bool,
+    ) -> Option<(kvm_appstream::Rect, kvm_appstream::Rect)> {
+        let now = Instant::now();
+        if cacheable && !self.geometry_ttl.is_zero() {
+            if let Some((cached_hwnd, rect, bounds, at)) = self.geometry_cache {
+                if cached_hwnd == hwnd && now.duration_since(at) < self.geometry_ttl {
+                    return Some((rect, bounds));
+                }
+            }
+        }
+        match self.geometry.geometry(hwnd) {
+            Some((rect, bounds)) => {
+                self.geometry_cache = Some((hwnd, rect, bounds, now));
+                Some((rect, bounds))
+            }
+            None => {
+                self.geometry_cache = None;
+                None
+            }
         }
     }
 
     /// 注入一条输入快照。窗口几何查不到时静默跳过（fail-closed）。
     pub fn inject(&mut self, input: &AppInput) -> Result<(), String> {
-        let Some((rect, bounds)) = self.geometry.geometry(input.window_id.0) else {
+        let Some((rect, bounds)) = self.geometry_for(input.window_id.0, input.buttons == 0) else {
             // 窗口已销毁 / 拓扑异常：不猜坐标，直接跳过。
             self.sink.reset();
             self.delta.reset();
@@ -434,6 +497,65 @@ mod tests {
         exec.release_focus(); // 幂等：不能重复撤销别的窗口层级
         assert_eq!(*focused.lock().unwrap(), vec![42]);
         assert_eq!(*unfocused.lock().unwrap(), vec![42]);
+    }
+
+    struct CountingGeometry {
+        calls: std::sync::Arc<AtomicU64>,
+    }
+    impl GeometryProvider for CountingGeometry {
+        fn geometry(&self, _hwnd: u64) -> Option<(Rect, Rect)> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some((
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1920,
+                    h: 1080,
+                },
+            ))
+        }
+    }
+
+    #[test]
+    fn geometry_is_cached_for_hover_and_bypassed_while_button_held() {
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+        let mut exec = InputExecutor::new(
+            Box::new(CountingGeometry {
+                calls: std::sync::Arc::clone(&calls),
+            }),
+            Box::new(RecordingInputSink::default()),
+        );
+        exec.inject(&input(0.1, 0.1, 0, &[])).unwrap();
+        exec.inject(&input(0.2, 0.2, 0, &[])).unwrap();
+        exec.inject(&input(0.3, 0.3, 0, &[])).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "悬停移动应复用缓存几何");
+        exec.inject(&input(0.4, 0.4, 1, &[])).unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "按键按下（拖动窗口）必须现查几何，不能吃旧 rect"
+        );
+    }
+
+    #[test]
+    fn geometry_ttl_zero_disables_cache() {
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+        let mut exec = InputExecutor::new(
+            Box::new(CountingGeometry {
+                calls: std::sync::Arc::clone(&calls),
+            }),
+            Box::new(RecordingInputSink::default()),
+        )
+        .with_geometry_ttl(Duration::ZERO);
+        exec.inject(&input(0.1, 0.1, 0, &[])).unwrap();
+        exec.inject(&input(0.2, 0.2, 0, &[])).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

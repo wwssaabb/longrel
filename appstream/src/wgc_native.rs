@@ -227,7 +227,7 @@ pub fn register_frame_arrived<S: FrameSink>(
     // staging 纹理与 immediate context 一次创建、按尺寸复用。
     // 之前每帧新建 2MB 纹理，回调线程被 D3D11 创建开销拖到 ~54fps，
     // 即便显示器是 165Hz 也拿不到高刷帧流。
-    let reader = Arc::new(FrameReader::new(device_clone.clone()));
+    let reader = Arc::new(FrameReader::new(device_clone.clone())?);
     let handler = TypedEventHandler::<Direct3D11CaptureFramePool, windows::core::IInspectable>::new(
         move |_sender, _args| {
             // 每帧必须在回调内 TryGetNextFrame（WGC 帧池队列语义）。
@@ -290,16 +290,18 @@ pub struct FrameReader {
 }
 
 impl FrameReader {
-    pub fn new(device: ID3D11Device) -> Self {
-        let context =
-            unsafe { device.GetImmediateContext() }.expect("D3D11 immediate context 获取失败");
-        Self {
+    /// 取 immediate context 失败时返回 `Err`（P1-10）：调用方（worker）据此
+    /// 上报采集失败，而不是 panic——panic 会被bridge 记成"采集线程崩溃"，
+    /// 随后 5 秒启动超时全是假故障。
+    pub fn new(device: ID3D11Device) -> WinResult<Self> {
+        let context = unsafe { device.GetImmediateContext()? };
+        Ok(Self {
             device,
             context,
             staging: Mutex::new(None),
             stats: std::env::var_os("LONGREL_WGC_STATS").is_some(),
             timing: Mutex::new((0, 0)),
-        }
+        })
     }
 
     /// 把一帧的 IDirect3DSurface 读成紧凑 BGRA8 像素。
@@ -419,7 +421,7 @@ pub fn read_frame_pixels(
     frame: &Direct3D11CaptureFrame,
     device: &ID3D11Device,
 ) -> WinResult<FramePixels> {
-    FrameReader::new(device.clone()).read(frame)
+    FrameReader::new(device.clone())?.read(frame)
 }
 
 #[cfg(test)]

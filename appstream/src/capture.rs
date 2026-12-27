@@ -38,9 +38,10 @@ impl CaptureConfig {
         frame_rate_cap(self.monitor_hz, self.config_fps_cap)
     }
 
-    /// 帧池容量（帧率 × 缓冲秒数）。
+    /// 帧池容量（固定抖动缓冲，见 `capture_policy::frame_pool_capacity`）。
+    /// P2-36：不再用 `fps × buffer_seconds`（真实参数下恒被钳成上限）。
     pub fn pool_capacity(&self) -> u32 {
-        frame_pool_capacity(self.fps(), self.buffer_seconds)
+        frame_pool_capacity()
     }
 
     /// 参数合法性：尺寸非零、帧池容量 ≥ 2。

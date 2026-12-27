@@ -1,6 +1,8 @@
 //! G6 崩溃自动重启定时器测试（RED → GREEN）。
 //! 注入时钟 Instant，测试全程零 sleep、零真实进程。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::orchestrator::{build_launch_plan, Component, LaunchPlan, ProcessSpec};
 use kvm_launcher::supervisor::{ProcessSpawner, RunState, Supervisor};

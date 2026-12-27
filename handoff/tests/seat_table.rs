@@ -99,7 +99,6 @@ fn limit_is_configurable_and_clamped() {
 
 #[test]
 fn export_restore_round_trip_preserves_offline_seats() {
-    use kvm_handoff::SeatSnapshot;
     let mut table = SeatTable::with_limit(3);
     table.register("guid-a", "客厅主机");
     table.register("guid-b", "书房笔记本");

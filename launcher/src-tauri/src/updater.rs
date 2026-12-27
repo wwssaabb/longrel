@@ -50,8 +50,8 @@ pub fn select_asset<'a>(manifest: &'a UpdateManifest, target: &str) -> Option<&'
 fn numeric_parts(version: &str) -> Vec<u64> {
     version
         .trim()
-        .trim_start_matches(|c: char| c == 'v' || c == 'V')
-        .split(|c: char| c == '.' || c == '-' || c == '+')
+        .trim_start_matches(['v', 'V'])
+        .split(['.', '-', '+'])
         .filter_map(|p| p.parse::<u64>().ok())
         .collect()
 }

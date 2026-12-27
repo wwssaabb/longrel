@@ -44,8 +44,11 @@ fn dirs_fallback() -> PathBuf {
 }
 
 /// 需要写入 `[options]` 段的目标键（有序）。
-const DIRECT_KEYS: [(&str, &str); 3] =
-    [("direct-server", "Y"), ("direct-access-port", DIRECT_PORT), ("stop-service", "N")];
+const DIRECT_KEYS: [(&str, &str); 3] = [
+    ("direct-server", "Y"),
+    ("direct-access-port", DIRECT_PORT),
+    ("stop-service", "N"),
+];
 
 /// 把 RustDesk2.toml 改写为"直连开启"状态（纯文本变换，便于单测）。
 ///
@@ -198,7 +201,8 @@ mod tests {
 
     #[test]
     fn render_is_idempotent_when_already_configured() {
-        let src = "[options]\ndirect-server = 'Y'\ndirect-access-port = '21118'\nstop-service = 'N'\n";
+        let src =
+            "[options]\ndirect-server = 'Y'\ndirect-access-port = '21118'\nstop-service = 'N'\n";
         let (out, changed) = render_direct_toml(src);
         assert!(!changed);
         assert_eq!(out, src);

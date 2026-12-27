@@ -8,6 +8,9 @@
 //! 4. 树 diff（新增/消失/移动），供采集端重建 frame pool。
 //!
 //! 纪律：不假设 DPI 参与坐标换算（`rect` 已是屏幕物理像素，见 C14 审计）。
+//!
+//! 状态（2026-12-28）：未接线，保留——对应应用映射"多窗口合成画布"方向（生产调用数 0，仅测试覆盖），
+//! 按 2026-12-28 决策保留资产，不按死代码删除。P2-5 已修（画布边界改半开区间）。
 
 use kvm_mapping::{window_to_host, Rect, WindowId, WindowInfo};
 use serde::{Deserialize, Serialize};
@@ -168,7 +171,7 @@ pub fn union_bounds(windows: &[TreeWindow]) -> Option<Result<Rect, TreeError>> {
 }
 
 /// 屏幕物理坐标命中测试：按 z 升序返回最上层包含该点的窗口。
-pub fn hit_test<'a>(tree: &'a ComposedTree, x: i32, y: i32) -> Option<&'a TreeWindow> {
+pub fn hit_test(tree: &ComposedTree, x: i32, y: i32) -> Option<&TreeWindow> {
     tree.members.iter().find(|w| {
         let r = &w.info.rect;
         // 用 i64 比较避免 w as i32 在极大尺寸时溢出。
@@ -186,10 +189,12 @@ pub fn canvas_to_client(
     nx: f64,
     ny: f64,
 ) -> Option<(WindowId, f64, f64, i32, i32)> {
+    // 半开区间：nx/ny=1.0 对应画布最右/最下像素之外，hit_test 用严格 `<` 判定，
+    // 闭区间放行 1.0 会让边界点击落到 None 或错窗口（P2-5）。
     if !nx.is_finite()
         || !ny.is_finite()
-        || !(0.0..=1.0).contains(&nx)
-        || !(0.0..=1.0).contains(&ny)
+        || !(0.0..1.0).contains(&nx)
+        || !(0.0..1.0).contains(&ny)
     {
         return None;
     }
@@ -244,6 +249,7 @@ pub fn diff_tree(old: &ComposedTree, new: &ComposedTree) -> TreeDiff {
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn win(
         id: u64,
         pid: u32,
@@ -412,6 +418,10 @@ mod tests {
             canvas_to_client(&tree, 1.5, 0.5).is_none(),
             "画布外必须返回 None"
         );
+        // P2-5：右/下边界 1.0 是半开区间外，必须返回 None（hit_test 用严格 `<`）
+        assert!(canvas_to_client(&tree, 1.0, 0.5).is_none());
+        assert!(canvas_to_client(&tree, 0.5, 1.0).is_none());
+        assert!(canvas_to_client(&tree, 1.0, 1.0).is_none());
     }
 
     #[test]
@@ -484,7 +494,7 @@ mod tests {
 
     #[test]
     fn owner_reaches_root_handles_dangling_and_cycle() {
-        let windows = vec![
+        let windows = [
             win(1, 100, 0, 0, 800, 600, None, 0),
             win(2, 100, 0, 0, 10, 10, Some(1), 1),
             win(3, 100, 0, 0, 10, 10, Some(99), 2), // 悬空 owner

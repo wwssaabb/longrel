@@ -60,9 +60,21 @@ fn render_skips_unknown_with_warning_instead_of_failing_all() {
 }
 
 #[test]
-fn render_fails_when_switch_hotkey_missing() {
+fn render_falls_back_to_default_switch_when_missing() {
     let mut hk = BTreeMap::new();
     hk.insert("seat_1".to_string(), "Ctrl+Alt+1".to_string());
+    let rendered = render_hotkey_config(&hk).unwrap();
+    // 渲染文本是 deskflow 原生格式（Control+Alt+ScrollLock）
+    assert!(rendered
+        .text
+        .contains("keystroke(Control+Alt+ScrollLock) = switchToNextScreen"));
+}
+
+#[test]
+fn render_still_fails_on_garbage_switch_value() {
+    // 回退只覆盖"缺失"，垃圾值仍必须 fail-closed，不静默用默认。
+    let mut hk = BTreeMap::new();
+    hk.insert("switch".to_string(), "banana".to_string());
     assert!(render_hotkey_config(&hk).is_err());
 }
 

@@ -1,6 +1,7 @@
 use kvm_appstream::{
-    serve_frames_gated, serve_render_channel, FrameEndpoint, FrameHeader, FrameHub, ProtocolEffect,
-    WindowId,
+    evaluate_attach, is_blocked, serve_frames_gated, serve_render_channel, FrameEndpoint,
+    FrameHeader, FrameHub, IntegrityLevel, PermissionDecision, ProtocolEffect, UiHint, WindowId,
+    WindowPermission,
 };
 use kvm_handoff::{Handoff, HandoffEvent, Owner, Seat, SeatTable};
 use serde::Deserialize;
@@ -43,6 +44,10 @@ pub const LISTEN_ADDR: &str = "127.0.0.1:38117";
 /// 控制口单条连接最长等待时间。半开连接超时后只结束该连接线程，
 /// accept 循环继续接收后续客户端（P0-6）。
 const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 控制口单条写入的最长等待时间。对端不读回包时（如只写不读的输入长连接）
+/// 不能让处理线程永久阻塞在写系统调用上。
+const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 帧通道状态：只有 `Ready` 才允许挂载（没有帧通道却回 ack 等于假装能用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +141,11 @@ struct BridgeState {
     /// F8/F9：输入注入执行器。独立锁——鼠标移动是高频事件，查 Win32 几何 +
     /// SendInput 不能持有 BridgeState 大锁，否则会阻塞帧准入与 KVM 消息。
     input_executor: Arc<Mutex<input_executor::InputExecutor>>,
+    /// P1-2：attach 权限提供者（宿主侧注入真枚举）。
+    attach_permissions: Option<std::sync::Arc<dyn Fn(WindowId) -> WindowPermission + Send + Sync>>,
+    /// N-8：最近一次 app_input 被真正转发（ForwardInput）的时刻。
+    /// `status` 查询据此判断被控端是否"正在被操作"。
+    last_app_input: Option<std::time::Instant>,
 }
 
 /// 运行桥接服务端，阻塞接受连接（无座位表，兼容旧调用方）。
@@ -299,6 +309,10 @@ fn serve_inner(
         _ => None,
     };
     let local_capture = Arc::new(local_capture::LocalCapture::new(uplink));
+    // 控制口当前只有 loopback/私网准入闸门，没有跨机共享的 token/配对机制。
+    // 之前只实现了 bridge 侧的 LONGRELK_BRIDGE_TOKEN 校验，但 launcher 从不注入、
+    // 客户端也不发送 auth 握手；一旦有人设置该环境变量，所有客户端都会被断开。
+    // 已移除这段悬空实现，待设计出双机配对方案后再统一接入（控制口/帧口/渲染口）。
     let state = Arc::new(Mutex::new(BridgeState {
         handoff: Handoff::with_seat_limit(limit),
         last_seq: 0,
@@ -313,6 +327,10 @@ fn serve_inner(
         render_status,
         local_capture,
         input_executor: Arc::new(Mutex::new(input_executor::default_executor())),
+        // P1-2：真枚举权限提供者待 main.rs 侧注入通道接线；当前 None =
+        // 按普通 Medium 窗口放行（零回归），但 evaluate_attach 仍真实执行。
+        attach_permissions: None,
+        last_app_input: None,
     }));
     if control_endpoint.binds_lan() {
         eprintln!(
@@ -340,6 +358,11 @@ fn serve_inner(
                 // 读超时；超时只结束该连接线程，accept 循环立刻回到 incoming。
                 if let Err(e) = stream.set_read_timeout(Some(CONTROL_READ_TIMEOUT)) {
                     eprintln!("bridge: 控制口连接 {} 设置读超时失败: {}", peer, e);
+                    continue;
+                }
+                // 写超时：对端不读回包时不让处理线程永久阻塞在写调用上。
+                if let Err(e) = stream.set_write_timeout(Some(CONTROL_WRITE_TIMEOUT)) {
+                    eprintln!("bridge: 控制口连接 {} 设置写超时失败: {}", peer, e);
                     continue;
                 }
                 let state = Arc::clone(&state);
@@ -412,7 +435,7 @@ fn start_frame_channel(
                     // F7：放行后交给 hub 广播给渲染端。没有渲染端时 hub 只记计数，
                     // 采集端不会因为"没人看"而报错。
                     let report = hub.publish(h.clone(), payload);
-                    if h.seq <= 1 || h.seq % 120 == 0 {
+                    if h.seq <= 1 || h.seq.is_multiple_of(120) {
                         eprintln!(
                             "bridge: 帧 window={:?} seq={} {}B -> 渲染端 {}（丢旧 {}）",
                             h.window_id,
@@ -424,7 +447,7 @@ fn start_frame_channel(
                     }
                 }
                 FrameAdmission::Drop(reason) => {
-                    if h.seq <= 1 || h.seq % 60 == 0 {
+                    if h.seq <= 1 || h.seq.is_multiple_of(60) {
                         eprintln!(
                             "bridge: 丢弃帧（{}）window={:?} seq={}",
                             reason, h.window_id, h.seq
@@ -492,6 +515,8 @@ fn handle_client(
     let frame = Arc::clone(&state.lock().unwrap().frame);
     // F8/F9：输入注入执行器同样独立取一份，高频注入不抢大锁。
     let input_executor = Arc::clone(&state.lock().unwrap().input_executor);
+    // P1-2：attach 权限提供者独立取一份。
+    let attach_permissions = state.lock().unwrap().attach_permissions.clone();
 
     loop {
         let mut line = String::new();
@@ -505,6 +530,32 @@ fn handle_client(
         // 先探测 type 前缀，非法 JSON 仍按原逻辑忽略（兼容 KVM 消息处理）。
         if let Ok(probe) = serde_json::from_str::<Value>(line.trim()) {
             if let Some(kind) = probe.get("type").and_then(Value::as_str) {
+                if kind == "status" {
+                    // N-8：被控端状态查询（只读，不推进任何 seq 水位）。
+                    // 供 launcher 轮询，在本机被挂载窗口/正在被操作时给出提示。
+                    let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    let reply = {
+                        let st = state.lock().unwrap();
+                        let mounted = st.frame.lock().unwrap().mounted().map(|WindowId(id)| id);
+                        let last_input_age_secs =
+                            st.last_app_input.map(|t| t.elapsed().as_secs());
+                        let connected_seats = st
+                            .seat_table
+                            .as_ref()
+                            .map(|t| t.connected_count())
+                            .unwrap_or(0);
+                        json!({
+                            "type": "status_reply",
+                            "seq": seq,
+                            "app_mounted": mounted,
+                            "last_input_age_secs": last_input_age_secs,
+                            "connected_seats": connected_seats,
+                        })
+                    };
+                    let _ = writeln!(writer, "{}", reply);
+                    let _ = writer.flush();
+                    continue;
+                }
                 if kind == "app_stats" {
                     // bridge 级诊断（F15 验收/排障）：只读，不推进协议 seq 水位。
                     let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
@@ -561,6 +612,22 @@ fn handle_client(
                             let _ = writer.flush();
                             continue;
                         }
+                        // P1-2：attach 前置权限检查（安全桌面/UIPI 策略），
+                        // 不通过直接拒绝，不进 AppRouter（避免先挂载再回滚）。
+                        if let Err(reason) =
+                            attachment_permitted(&probe, attach_permissions.as_ref())
+                        {
+                            let seq = probe.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            eprintln!("bridge: attach 被权限策略拒绝：{}", reason);
+                            let _ = writeln!(
+                                writer,
+                                "{}",
+                                json!({"type": "app_error", "reason": reason, "seq": seq})
+                            );
+                            let _ = writeln!(writer, "{}", json!({"type": "ack", "seq": seq}));
+                            let _ = writer.flush();
+                            continue;
+                        }
                     }
                     // 只在大锁内取 Arc，随后立即释放锁再 route：app_list 的
                     // 慢枚举不能持 BridgeState 锁，否则热键切换/app_stats 被冻结。
@@ -572,27 +639,34 @@ fn handle_client(
                     // F6/F17：effect 必须先落地、**再**回 ack。
                     // 顺序反过来的话，采集起不来也已经 ack 了，控制端会以为挂上了、
                     // 却永远黑屏——那是最坏的假成功。
-                    let mut refusal: Option<(WindowId, String)> = None;
                     // 改色失败与挂载失败分开：改色不需要回滚挂载，
                     // 借用 refusal 会在 detach(WindowId(0)) 时误伤状态。
-                    // ForwardInput effect 只带 window_id，输入数据从原始消息解析。
-                    // 内部 tagged 枚举 AppInput(...) 序列化后是 {"type":"app_input", ...nx/ny/buttons/keys...}。
-                    let parsed_input: Option<kvm_appstream::AppInput> = if kind == "app_input" {
-                        serde_json::from_value(probe.clone()).ok()
-                    } else {
-                        None
-                    };
+                    // (window, 拒绝原因, 是否已在本机登记挂载需撤销)
+                    let mut refusal: Option<(WindowId, String, bool)> = None;
                     for effect in &app_out.effects {
                         match effect {
                             ProtocolEffect::Attach(window) => {
-                                if let Err(e) = frame.lock().unwrap().attach(*window) {
-                                    eprintln!("bridge: 登记挂载失败（{}）window={:?}", e, window);
-                                }
-                                // 只有编译了本机采集才真起采集；默认构建跳过，
-                                // 保持 F7 之前"外部采集端推帧"的行为不变。
-                                if capture.available() {
-                                    if let Err(e) = capture.begin(*window) {
-                                        refusal = Some((*window, e));
+                                // P2-17：FrameSession 登记失败（invalid_window_id /
+                                // another_window_mounted）必须回 app_error，不能打条日志
+                                // 就照常 ack——控制端会以为挂上了却永远没有画面。
+                                match frame.lock().unwrap().attach(*window) {
+                                    Ok(()) => {
+                                        // 只有编译了本机采集才真起采集；默认构建跳过，
+                                        // 保持 F7 之前"外部采集端推帧"的行为不变。
+                                        if capture.available() {
+                                            if let Err(e) = capture.begin(*window) {
+                                                refusal = Some((*window, e, true));
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "bridge: 登记挂载失败（{}）window={:?}",
+                                            e, window
+                                        );
+                                        if refusal.is_none() {
+                                            refusal = Some((*window, e.to_string(), false));
+                                        }
                                     }
                                 }
                             }
@@ -608,17 +682,34 @@ fn handle_client(
                                 input_executor.lock().unwrap().release_focus();
                             }
                             ProtocolEffect::ForwardInput(_window) => {
+                                // P1-5：KVM 热键切整屏会把同一份会话置为 RemoteFull，
+                                // 此时 `ProtocolSession::handle` 的 `should_forward` 返回
+                                // false、不会产出 ForwardInput effect —— app 输入自然被丢弃，
+                                // 与 KVM 热键路径不会双路注入（单一会话状态，无双水位/双状态机）。
+                                //
                                 // F8/F9：真正把输入打到被控端窗口。输入是高频事件，
                                 // 失败只记日志、不回错误包（否则会塞满回包通道），
                                 // 也不回滚挂载。解析失败说明格式不对，fail-closed 跳过。
-                                match parsed_input.as_ref() {
-                                    Some(input) => {
-                                        if let Err(e) = input_executor.lock().unwrap().inject(input)
+                                //
+                                // P2-6：文本只解析一次（上面的 from_str::<Value>）；
+                                // 这里直接从 `&probe` 反序列化 AppInput（零拷贝借用），
+                                // 不再 probe.clone() + from_value 深拷贝整棵树。
+                                match <kvm_appstream::AppInput as serde::Deserialize>::deserialize(
+                                    &probe,
+                                ) {
+                                    Ok(input) => {
+                                        if let Err(e) =
+                                            input_executor.lock().unwrap().inject(&input)
                                         {
                                             eprintln!("bridge: 输入注入失败：{}", e);
                                         }
+                                        // N-8：记录最近一次成功转发的输入时刻（不持锁做注入）。
+                                        if let Ok(mut st) = state.lock() {
+                                            st.last_app_input =
+                                                Some(std::time::Instant::now());
+                                        }
                                     }
-                                    None => {
+                                    Err(_) => {
                                         eprintln!("bridge: 输入消息格式非法，已跳过");
                                     }
                                 }
@@ -640,20 +731,43 @@ fn handle_client(
                         }
                     }
                     let responses = match refusal {
-                        Some((window, reason)) => {
-                            // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
-                            // 控制端却永远等不到画面。
-                            let _ = frame.lock().unwrap().detach(window);
-                            input_executor.lock().unwrap().release_focus();
-                            eprintln!("bridge: 挂载失败并回滚 window={:?}：{}", window, reason);
+                        Some((window, reason, mounted_here)) => {
+                            // P2-18：协议会话在 route 时已记为 mounted=Some(window)；
+                            // 宿主执行 Attach 失败后必须回滚，否则重发 app_attach 走
+                            // "已挂载 → Accepted" 分支不再产出 Attach effect，重试永远黑屏。
+                            app_router.rollback_attach(window);
+                            if mounted_here {
+                                // 采集失败：撤回刚登记的挂载，否则帧通道继续放行、
+                                // 控制端却永远等不到画面。
+                                let _ = frame.lock().unwrap().detach(window);
+                                input_executor.lock().unwrap().release_focus();
+                            }
+                            eprintln!("bridge: 挂载失败 window={:?}：{}", window, reason);
                             vec![json!({"type": "app_error", "reason": reason, "seq": seq})]
                         }
                         None => app_out.responses.clone(),
                     };
                     // 回包尽力而为（D59 纪律）：写失败不中断读取循环。
-                    let write_ok = responses.iter().all(|v| writeln!(writer, "{}", v).is_ok())
-                        && writeln!(writer, "{}", json!({"type": "ack", "seq": seq})).is_ok()
-                        && writer.flush().is_ok();
+                    // P2-16：逐条尝试写 + ack（app_input 除外）+ flush，不能用 `&&` 短路——
+                    // 第一条失败就跳过后续响应/ack/flush 等于放弃"尽力"。
+                    let mut write_ok = true;
+                    for value in &responses {
+                        if writeln!(writer, "{}", value).is_err() {
+                            write_ok = false;
+                        }
+                    }
+                    // 高频 app_input 不回 ack：launcher 的输入长连接只写不读，
+                    // 每条 input 都回 ack 会慢慢填满客户端接收缓冲，最终把
+                    // bridge 的写调用堵死（CONTROL_WRITE_TIMEOUT 后断开）。
+                    // 输入是"最新状态覆盖"语义，不需要确认；错误响应照常写。
+                    if kind != "app_input"
+                        && writeln!(writer, "{}", json!({"type": "ack", "seq": seq})).is_err()
+                    {
+                        write_ok = false;
+                    }
+                    if writer.flush().is_err() {
+                        write_ok = false;
+                    }
                     if !write_ok {
                         eprintln!("bridge: app_* 回包写入失败，继续处理后续消息");
                     }
@@ -683,7 +797,14 @@ fn handle_client(
             let mut injections = Vec::new();
             match message.kind.as_str() {
                 "hello" => {
-                    // 仅握手，回 ack
+                    // 新控制会话握手。Deskflow hook 每次进程启动先发 hello(seq=0)，
+                    // 其内部 seq 计数器同时从 1 重新开始；不重置水位的话，重启后的
+                    // keyup/switch 会全部被当作重复消息静默丢弃（热键切换永久失效）。
+                    // 只在 seq==0 时重置：带递增 seq 的 hello 属于同一会话，不重置。
+                    if message.seq == 0 {
+                        st.last_seq = 0;
+                        st.app_router.reset_kvm_seq();
+                    }
                 }
                 "keyup" => {
                     // D9 hook 在 switch 前发送 keyup(ctrl)，表示"切换后需释放该键"。
@@ -696,27 +817,76 @@ fn handle_client(
                 }
                 "switch" => {
                     if !duplicate {
-                        for event in st.handoff.on_switch_with_modifiers(message.seq) {
-                            record_injection(&event, &mut injections);
-                            responses.push(event_to_json(event, message.seq));
+                        // P1-4：switch 可带 seat 字段——尊重它并校验范围（0..seat_limit），
+                        // 越界回错误；缺省回退旧二值翻转（本机 ↔ 座位 1）。
+                        // P1-8：显式 seat 与 switch_to 同样要求目标座位已绑定且在线
+                        // （旧 hook 的二值翻转不在此列，保持兼容）。
+                        let explicit_seat = message.seat.is_some();
+                        let target = match message.seat {
+                            Some(seat) => seat,
+                            None => legacy_flip_target(st.handoff.seat()),
+                        };
+                        if usize::from(target) >= st.handoff.seat_limit() {
+                            responses.push(json!({
+                                "type": "error",
+                                "reason": "seat_out_of_range",
+                                "seat": target,
+                                "seq": message.seq,
+                            }));
+                        } else if explicit_seat && !seat_usable(st.seat_table.as_ref(), target) {
+                            responses.push(json!({
+                                "type": "error",
+                                "reason": "seat_offline",
+                                "seat": target,
+                                "seq": message.seq,
+                            }));
+                            eprintln!("bridge: 拒绝切换到离线/未绑定座位 {}", target);
+                        } else {
+                            for event in st.handoff.on_switch_to_with_modifiers(message.seq, target)
+                            {
+                                record_injection(&event, &mut injections);
+                                responses.push(event_to_json(event, message.seq));
+                            }
+                            responses.push(state_json(
+                                &st.handoff,
+                                message.seq,
+                                st.seat_table.as_ref(),
+                            ));
+                            // P1-5：KVM 热键同时驱动 appstream 会话（同一份 ProtocolSession：
+                            // 切整屏 → RemoteFull → app 输入被 should_forward 拒绝）。
+                            if let ProtocolEffect::SwitchFull(s) =
+                                st.app_router.handle_kvm_switch(message.seq, target)
+                            {
+                                eprintln!("bridge: KVM 切到整屏座位 {}（app 输入已暂停）", s);
+                            }
                         }
-                        responses.push(state_json(
-                            &st.handoff,
-                            message.seq,
-                            st.seat_table.as_ref(),
-                        ));
                     }
                 }
                 "switch_to" => {
                     // D12：定向切换。缺 seat 视为非法，仅回 ack，不改变状态。
-                    // G7：注入座位表后，目标座位必须已绑定设备（seat 0 = 本机除外）。
                     if !duplicate {
                         if let Some(seat) = message.seat {
-                            let bound = match st.seat_table.as_ref() {
-                                None => true, // 旧行为：只按 seat_limit 校验
-                                Some(table) => seat == 0 || table.device_at(seat).is_some(),
-                            };
-                            if bound {
+                            // P1-4：统一座位校验（0..seat_limit），越界回错误。
+                            let in_range = usize::from(seat) < st.handoff.seat_limit();
+                            // G7 + P1-8：注入座位表后，目标座位必须已绑定**且在线**
+                            // （seat 0 = 本机除外）；离线座位拒绝切换并回明确错误。
+                            let bound = in_range && seat_usable(st.seat_table.as_ref(), seat);
+                            if !in_range {
+                                responses.push(json!({
+                                    "type": "error",
+                                    "reason": "seat_out_of_range",
+                                    "seat": seat,
+                                    "seq": message.seq,
+                                }));
+                            } else if !bound {
+                                responses.push(json!({
+                                    "type": "error",
+                                    "reason": "seat_offline",
+                                    "seat": seat,
+                                    "seq": message.seq,
+                                }));
+                                eprintln!("bridge: 拒绝切换到离线/未绑定座位 {}", seat);
+                            } else {
                                 for event in
                                     st.handoff.on_switch_to_with_modifiers(message.seq, seat)
                                 {
@@ -729,6 +899,12 @@ fn handle_client(
                                         message.seq,
                                         st.seat_table.as_ref(),
                                     ));
+                                }
+                                // P1-5：KVM 定向切换也驱动 appstream 会话。
+                                if let ProtocolEffect::SwitchFull(s) =
+                                    st.app_router.handle_kvm_switch(message.seq, seat)
+                                {
+                                    eprintln!("bridge: KVM 切到整屏座位 {}（app 输入已暂停）", s);
                                 }
                             }
                         }
@@ -756,11 +932,19 @@ fn handle_client(
         // BrokenPipe/WSAECONNABORTED。若在此用 `?` 提前返回，同一连接内核缓冲区里
         // 尚未 read_line 的 keyup/switch 就被丢弃，残留修饰键无法释放（真机 Ctrl 粘键）。
         // 写入失败只记录、不中断读取循环；物理注入不依赖 socket，必须照常执行。
-        let write_ok = responses
-            .iter()
-            .all(|value| writeln!(writer, "{}", value).is_ok())
-            && writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq})).is_ok()
-            && writer.flush().is_ok();
+        // P2-16：同样逐条尽力写（不短路），ack 必写、flush 必执行。
+        let mut write_ok = true;
+        for value in &responses {
+            if writeln!(writer, "{}", value).is_err() {
+                write_ok = false;
+            }
+        }
+        if writeln!(writer, "{}", json!({"type": "ack", "seq": message.seq})).is_err() {
+            write_ok = false;
+        }
+        if writer.flush().is_err() {
+            write_ok = false;
+        }
         if !write_ok {
             eprintln!("bridge: 回包写入失败（对端可能已关闭），继续处理后续消息与物理注入");
         }
@@ -778,6 +962,70 @@ fn handle_client(
 fn record_injection(event: &HandoffEvent, injections: &mut Vec<Key>) {
     if let HandoffEvent::InjectKeyUp(key) = event {
         injections.push(*key);
+    }
+}
+
+/// P1-4：旧二值翻转目标（本机 ↔ 座位 1）。仅用于不带 seat 字段的旧客户端。
+fn legacy_flip_target(seat: Seat) -> Seat {
+    if seat == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// P1-8：目标座位是否可切。座位 0（本机）永远可切；注入了座位表时，
+/// 其余座位必须已绑定且在线；未注入座位表（旧客户端/测试）只按范围校验。
+fn seat_usable(table: Option<&SeatTable>, seat: Seat) -> bool {
+    match table {
+        None => true,
+        Some(table) => {
+            seat == 0
+                || table
+                    .device_at(seat)
+                    .is_some_and(|(_, connected)| connected)
+        }
+    }
+}
+
+/// P1-2：attach 前置权限检查（安全桌面/UIPI 策略）。`Deny` → Err(reason)，
+/// 调用方回 app_error 并拒绝挂载。未注入权限提供者时按普通 Medium 窗口放行
+/// （零回归），但 `evaluate_attach` 仍真实执行。
+fn attachment_permitted(
+    probe: &Value,
+    permissions: Option<&std::sync::Arc<dyn Fn(WindowId) -> WindowPermission + Send + Sync>>,
+) -> Result<(), String> {
+    let window_id = probe
+        .get("window_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "attach_missing_window_id".to_string())?;
+    let target = match permissions {
+        Some(get) => get(WindowId(window_id)),
+        None => WindowPermission {
+            integrity: IntegrityLevel::Medium,
+            secure_desktop: false,
+            cross_process: false,
+        },
+    };
+    match evaluate_attach(target, IntegrityLevel::Medium, false) {
+        decision if is_blocked(decision) => Err(deny_reason(decision)),
+        _ => Ok(()),
+    }
+}
+
+/// P1-2：把 `Deny` 决策翻译成可读拒绝原因（回给客户端的 app_error.reason）。
+fn deny_reason(decision: PermissionDecision) -> String {
+    match decision {
+        PermissionDecision::Deny(UiHint::SwitchToFullDesktop) => {
+            "attach_denied: secure_desktop".to_string()
+        }
+        PermissionDecision::Deny(UiHint::AdminNeedsHostLaunch) => {
+            "attach_denied: admin_required".to_string()
+        }
+        PermissionDecision::Deny(UiHint::WindowOutOfScope) => {
+            "attach_denied: cross_process".to_string()
+        }
+        _ => "attach_denied".to_string(),
     }
 }
 

@@ -62,6 +62,28 @@ impl RenderConfig {
     }
 }
 
+/// N-4：画质档位（launcher AppConfig.image_quality：smooth/balanced/crisp）
+/// → 渲染端编码配置。与采集端档位参数一致，避免"采集端编小了、渲染端还想放大"。
+/// 非法值 fail-closed 报错，不静默回退（调用方是配置入口，必须显式知道错了）。
+pub fn render_config_for_image_quality(quality: &str) -> Result<RenderConfig, String> {
+    let tier = quality.trim().to_ascii_lowercase();
+    let (max_width, jpeg_quality) = match tier.as_str() {
+        "smooth" => (960u32, 55u8),
+        "crisp" => (1920, 85),
+        "balanced" => (1280, 70),
+        other => {
+            return Err(format!(
+                "画质档位非法：{other}（只接受 smooth / balanced / crisp）"
+            ))
+        }
+    };
+    Ok(RenderConfig {
+        max_width,
+        jpeg_quality,
+        ..RenderConfig::default()
+    })
+}
+
 /// 一帧可直接交给 UI 的画面。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderFrame {
@@ -87,6 +109,9 @@ pub struct RenderStats {
     /// 连接尝试失败次数（断线重连计数）。
     pub connect_failures: u64,
     pub connected: bool,
+    /// 最近一帧写入槽位的本机单调时刻；没有帧时为 None。
+    /// 供状态接口/面板算「画面有多旧」（毫秒），不依赖两端时钟同步。
+    pub last_ingest: Option<Instant>,
 }
 
 /// 降采样结果：紧凑 RGB（JPEG 输入）+ 实际尺寸。
@@ -107,6 +132,26 @@ pub fn downscale_bgra(
     height: u32,
     max_width: u32,
 ) -> Result<ScaledRgb, String> {
+    let mut rgb = Vec::new();
+    let (w, h) = downscale_bgra_into(src, width, height, max_width, &mut rgb)?;
+    Ok(ScaledRgb {
+        width: w,
+        height: h,
+        rgb,
+    })
+}
+
+/// 同 `downscale_bgra`，但把 RGB 写进调用方缓冲（清空后复用容量），返回 (宽, 高)。
+///
+/// 2026-12-20：1280×900 的 RGB 缓冲约 3.4 MB，旧实现每帧新分配一次，
+/// 30fps 就是每秒 100 MB 级的分配/释放抖动；采集端编码线程持有缓冲循环复用。
+pub fn downscale_bgra_into(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+    rgb: &mut Vec<u8>,
+) -> Result<(u32, u32), String> {
     if width == 0 || height == 0 {
         return Err(format!("帧尺寸非法：{}×{}", width, height));
     }
@@ -130,7 +175,8 @@ pub fn downscale_bgra(
     } else {
         ((height as u64 * out_w as u64 + (width as u64 / 2)) / width as u64).max(1) as u32
     };
-    let mut rgb = Vec::with_capacity(out_w as usize * out_h as usize * 3);
+    rgb.clear();
+    rgb.reserve(out_w as usize * out_h as usize * 3);
     for y in 0..out_h {
         let sy = if out_h == height {
             y
@@ -151,11 +197,7 @@ pub fn downscale_bgra(
             rgb.push(src[i]);
         }
     }
-    Ok(ScaledRgb {
-        width: out_w,
-        height: out_h,
-        rgb,
-    })
+    Ok((out_w, out_h))
 }
 
 /// 被映射窗口高亮框的颜色（0x00RRGGBB），共享给采集线程。
@@ -253,6 +295,17 @@ pub fn to_render_frame(
     payload: &[u8],
     cfg: &RenderConfig,
 ) -> Result<RenderFrame, String> {
+    // P2-10：热路径只用两个标量；直接走标量版，不让调用方为每帧克隆整份配置。
+    to_render_frame_with(header, payload, cfg.max_width, cfg.jpeg_quality)
+}
+
+/// 管线核心（只收编码所需标量，热路径用）。
+fn to_render_frame_with(
+    header: &FrameHeader,
+    payload: &[u8],
+    max_width: u32,
+    jpeg_quality: u8,
+) -> Result<RenderFrame, String> {
     if header.payload_len as usize != payload.len() {
         return Err(format!(
             "帧头 payload_len={} 与实际 {} 不一致",
@@ -262,8 +315,8 @@ pub fn to_render_frame(
     }
     match header.codec {
         PayloadCodec::Bgra8 => {
-            let scaled = downscale_bgra(payload, header.cw, header.ch, cfg.max_width)?;
-            let jpeg = encode_jpeg(&scaled.rgb, scaled.width, scaled.height, cfg.jpeg_quality)?;
+            let scaled = downscale_bgra(payload, header.cw, header.ch, max_width)?;
+            let jpeg = encode_jpeg(&scaled.rgb, scaled.width, scaled.height, jpeg_quality)?;
             Ok(RenderFrame {
                 seq: header.seq,
                 width: scaled.width,
@@ -272,20 +325,7 @@ pub fn to_render_frame(
             })
         }
         PayloadCodec::Jpeg => {
-            if header.cw == 0 || header.ch == 0 {
-                return Err(format!("JPEG 帧尺寸非法：{}×{}", header.cw, header.ch));
-            }
-            if payload.is_empty() {
-                return Err("JPEG 帧 payload 为空".to_string());
-            }
-            // JPEG 至少要有 SOI(FFD8) 两个字节，否则是坏帧——直接透传会把
-            // 「能解出图」的错误推到前端，排查时更难定位。
-            if payload.len() < 2 || payload[0] != 0xFF || payload[1] != 0xD8 {
-                return Err(format!(
-                    "声称是 JPEG 但缺少 SOI 标记（前两字节 {:02X?}）",
-                    &payload[..payload.len().min(2)]
-                ));
-            }
+            validate_jpeg_payload(header, payload)?;
             Ok(RenderFrame {
                 seq: header.seq,
                 width: header.cw,
@@ -296,10 +336,60 @@ pub fn to_render_frame(
     }
 }
 
+/// P2-10：接管 payload 所有权的管线——JPEG 透传直接移动 `Vec`，不再 `to_vec()`
+/// 复制一份（收帧线程手里的缓冲本来就是独占的）。
+fn to_render_frame_owned(
+    header: &FrameHeader,
+    payload: Vec<u8>,
+    max_width: u32,
+    jpeg_quality: u8,
+) -> Result<RenderFrame, String> {
+    if header.payload_len as usize != payload.len() {
+        return Err(format!(
+            "帧头 payload_len={} 与实际 {} 不一致",
+            header.payload_len,
+            payload.len()
+        ));
+    }
+    match header.codec {
+        PayloadCodec::Bgra8 => to_render_frame_with(header, &payload, max_width, jpeg_quality),
+        PayloadCodec::Jpeg => {
+            validate_jpeg_payload(header, &payload)?;
+            Ok(RenderFrame {
+                seq: header.seq,
+                width: header.cw,
+                height: header.ch,
+                jpeg: payload,
+            })
+        }
+    }
+}
+
+/// 采集端已编码帧的 fail-closed 校验（尺寸非零、非空、带 SOI）。
+fn validate_jpeg_payload(header: &FrameHeader, payload: &[u8]) -> Result<(), String> {
+    if header.cw == 0 || header.ch == 0 {
+        return Err(format!("JPEG 帧尺寸非法：{}×{}", header.cw, header.ch));
+    }
+    if payload.is_empty() {
+        return Err("JPEG 帧 payload 为空".to_string());
+    }
+    // JPEG 至少要有 SOI(FFD8) 两个字节，否则是坏帧——直接透传会把
+    // 「能解出图」的错误推到前端，排查时更难定位。
+    if payload.len() < 2 || payload[0] != 0xFF || payload[1] != 0xD8 {
+        return Err(format!(
+            "声称是 JPEG 但缺少 SOI 标记（前两字节 {:02X?}）",
+            &payload[..payload.len().min(2)]
+        ));
+    }
+    Ok(())
+}
+
 /// 最新帧槽 + 统计。UI 侧通过 `next` 拉取，收帧侧通过 `ingest` 写入。
 pub struct FrameView {
     inner: Arc<Inner>,
     stop: Arc<AtomicBool>,
+    /// P1-12：收帧线程句柄守卫。重复 `connect` 不再并行起两个接收线程。
+    receiver: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 struct Inner {
@@ -319,12 +409,18 @@ impl FrameView {
                 stats: Mutex::new(RenderStats::default()),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            receiver: Arc::new(Mutex::new(None)),
         }
     }
 
     /// 收一帧（供连接线程与测试调用）。失败只计数，不 panic。
     pub fn ingest(&self, header: &FrameHeader, payload: &[u8]) {
         ingest_into(&self.inner, header, payload);
+    }
+
+    /// P2-10：收一帧并接管 payload 的所有权（收帧线程走这条，JPEG 透传零拷贝）。
+    pub fn ingest_owned(&self, header: &FrameHeader, payload: Vec<u8>) {
+        ingest_into_owned(&self.inner, header, payload);
     }
 
     /// 等待"比 `after_seq` 更新的帧"，最多等 `timeout`。
@@ -355,6 +451,13 @@ impl FrameView {
         *self.inner.stats.lock().unwrap()
     }
 
+    /// 最近一帧入槽至今的毫秒数（没有帧时为 None）。本机单调时钟，不涉及跨机对时。
+    pub fn latest_age_ms(&self) -> Option<u64> {
+        self.stats()
+            .last_ingest
+            .map(|t| t.elapsed().as_millis() as u64)
+    }
+
     /// 最近一帧的像素尺寸（宽, 高）。没有帧时返回 None。
     /// 供面板顶栏显示分辨率用——面板不再渲染画面，也要能报出画面多大。
     pub fn latest_size(&self) -> Option<(u32, u32)> {
@@ -370,6 +473,16 @@ impl FrameView {
         self.inner.cfg.lock().unwrap().clone()
     }
 
+    /// N-12：热更新渲染配置（窗口 resize 后重建编码配置）。
+    ///
+    /// 收帧线程每轮循环开头都会重新取配置，因此改动对下一帧即生效，
+    /// 不需要重启连接（重启会黑一下、丢 seq）。
+    pub fn set_config(&self, cfg: RenderConfig) -> Result<(), String> {
+        cfg.validate()?;
+        *self.inner.cfg.lock().unwrap() = cfg;
+        Ok(())
+    }
+
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.inner.cv.notify_all();
@@ -382,12 +495,25 @@ impl FrameView {
     /// 连接渲染下行通道并开始收帧（后台线程，断线自动重连）。
     ///
     /// 返回前先做配置自检：配置非法直接 Err，不启动一个注定失败的线程。
+    /// P1-12：幂等守卫——已在连接中（收帧线程还活着）直接拒绝，
+    /// 避免重复 connect 并行跑两个接收线程、抢同一个最新帧槽。
+    /// 上一轮线程已自然结束（断线重连耗尽/stop）时允许重新连接。
     pub fn connect(self: &Arc<Self>) -> Result<(), String> {
         self.config().validate()?;
+        {
+            let mut guard = self.receiver.lock().unwrap();
+            if let Some(handle) = guard.as_ref() {
+                if !handle.is_finished() {
+                    return Err("渲染端已在连接中，拒绝重复 connect".to_string());
+                }
+            }
+            *guard = None;
+        }
         let inner = Arc::clone(&self.inner);
         let stop = Arc::clone(&self.stop);
         stop.store(false, Ordering::SeqCst);
-        std::thread::spawn(move || run_receiver(inner, stop));
+        let handle = std::thread::spawn(move || run_receiver(inner, stop));
+        *self.receiver.lock().unwrap() = Some(handle);
         Ok(())
     }
 }
@@ -398,11 +524,29 @@ impl Drop for FrameView {
     }
 }
 
+/// P2-10：收帧热路径只读编码所需标量，不 clone 整个 `RenderConfig`（含 String）。
+fn current_encode_params(inner: &Inner) -> (u32, u8) {
+    let cfg = inner.cfg.lock().unwrap();
+    (cfg.max_width, cfg.jpeg_quality)
+}
+
 /// 收帧的实作（不依赖 `FrameView` 的生命周期，收帧线程直接用）。
 fn ingest_into(inner: &Inner, header: &FrameHeader, payload: &[u8]) {
-    let cfg = inner.cfg.lock().unwrap().clone();
+    let (max_width, jpeg_quality) = current_encode_params(inner);
+    let rendered = to_render_frame_with(header, payload, max_width, jpeg_quality);
+    commit_render_frame(inner, header, rendered);
+}
+
+/// 接管 payload 所有权的收帧路径（零拷贝 JPEG 透传）。
+fn ingest_into_owned(inner: &Inner, header: &FrameHeader, payload: Vec<u8>) {
+    let (max_width, jpeg_quality) = current_encode_params(inner);
+    let rendered = to_render_frame_owned(header, payload, max_width, jpeg_quality);
+    commit_render_frame(inner, header, rendered);
+}
+
+fn commit_render_frame(inner: &Inner, header: &FrameHeader, rendered: Result<RenderFrame, String>) {
     inner.stats.lock().unwrap().received += 1;
-    match to_render_frame(header, payload, &cfg) {
+    match rendered {
         Ok(frame) => {
             let mut latest = inner.latest.lock().unwrap();
             let mut stats = inner.stats.lock().unwrap();
@@ -414,6 +558,7 @@ fn ingest_into(inner: &Inner, header: &FrameHeader, payload: &[u8]) {
             } else {
                 stats.encoded += 1;
             }
+            stats.last_ingest = Some(Instant::now());
             *latest = Some(frame);
             drop(stats);
             drop(latest);
@@ -448,14 +593,29 @@ fn run_receiver(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
         // 读超时用于周期性检查 stop 标志：阻塞读无法被外部打断。
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_nodelay(true);
-        let mut reader = FrameReader::new(stream.try_clone().expect("clone 流失败"));
+        // P1-11：句柄耗尽等 clone 失败必须优雅失败（计数 + 重试），
+        // 不能 expect panic——panic 会让"已连接"变成假象，线程直接消失。
+        let mut reader = match stream.try_clone() {
+            Ok(s) => FrameReader::new(s),
+            Err(e) => {
+                eprintln!(
+                    "frame_view: clone 下行流失败：{}（句柄可能耗尽，1s 后重试）",
+                    e
+                );
+                inner.stats.lock().unwrap().connected = false;
+                inner.stats.lock().unwrap().connect_failures += 1;
+                sleep_unless_stopped(&stop, Duration::from_secs(1));
+                continue;
+            }
+        };
         loop {
             if stop.load(Ordering::SeqCst) {
                 break;
             }
             match reader.read_frame() {
                 Ok(FrameRead::Frame(header, payload)) => {
-                    ingest_into(&inner, &header, &payload);
+                    // P2-10：移动 payload 进槽位，JPEG 透传不再多拷一份。
+                    ingest_into_owned(&inner, &header, payload);
                 }
                 Ok(FrameRead::Eof) => {
                     eprintln!("frame_view: 下行连接被对端关闭");
@@ -574,6 +734,20 @@ mod tests {
     }
 
     #[test]
+    fn downscale_into_reuses_buffer_capacity() {
+        let src = solid_bgra(128, 64, bgra_pixel(1, 2, 3));
+        let mut buf = Vec::new();
+        let (w, h) = downscale_bgra_into(&src, 128, 64, 64, &mut buf).unwrap();
+        assert_eq!((w, h), (64, 32));
+        assert_eq!(buf.len(), 64 * 32 * 3);
+        let cap = buf.capacity();
+        let (w2, h2) = downscale_bgra_into(&src, 128, 64, 64, &mut buf).unwrap();
+        assert_eq!((w2, h2), (64, 32));
+        assert_eq!(buf.capacity(), cap, "第二次写入必须复用容量，不重新分配");
+        assert_eq!(buf.len(), 64 * 32 * 3, "必须先清空再写，不能越积越长");
+    }
+
+    #[test]
     fn downscale_respects_max_width_and_keeps_aspect() {
         let src = solid_bgra(1000, 500, bgra_pixel(1, 2, 3));
         let out = downscale_bgra(&src, 1000, 500, 200).unwrap();
@@ -626,7 +800,7 @@ mod tests {
         let h = header(7, 1000, 500, payload.len());
         let frame = to_render_frame(&h, &payload, &cfg).unwrap();
         assert_eq!(frame.seq, 7);
-        assert_eq!((frame.width, frame.height), (1280.min(1000), 500));
+        assert_eq!((frame.width, frame.height), (1000, 500));
         assert!(!frame.jpeg.is_empty());
     }
 
@@ -661,6 +835,31 @@ mod tests {
             view.next(5, Duration::from_millis(0)).is_none(),
             "同一 seq 不得重复投递"
         );
+    }
+
+    #[test]
+    fn latest_age_tracks_last_ingest() {
+        let view = FrameView::new(RenderConfig::default());
+        assert!(view.latest_age_ms().is_none(), "还没收到帧时年龄为 None");
+        let payload = solid_bgra(4, 4, bgra_pixel(1, 2, 3));
+        view.ingest(&header(1, 4, 4, payload.len()), &payload);
+        assert!(view.stats().last_ingest.is_some());
+        assert!(view.latest_age_ms().is_some());
+    }
+
+    #[test]
+    fn ingest_owned_passes_jpeg_through_and_tracks_passthrough() {
+        // P2-10：收帧线程路径（ingest_owned）对 JPEG 零拷贝透传，统计口径一致。
+        let view = FrameView::new(RenderConfig::default());
+        let raw = vec![0xFFu8, 0xD8, 0x11, 0x22, 0xFF, 0xD9];
+        let h = jpeg_header(8, 1280, 720, raw.len());
+        view.ingest_owned(&h, raw.clone());
+        let got = view.next(0, Duration::from_millis(0)).expect("应有最新帧");
+        assert_eq!(got.seq, 8);
+        assert_eq!(got.jpeg, raw);
+        assert_eq!(view.stats().received, 1);
+        assert_eq!(view.stats().passthrough, 1);
+        assert_eq!(view.stats().rejected, 0);
     }
 
     #[test]

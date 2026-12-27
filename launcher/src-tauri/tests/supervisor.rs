@@ -1,6 +1,8 @@
 //! G3 进程监督器测试（RED → GREEN）。
 //! 用 FakeSpawner 注入，全程不真起进程，可在 CI 跑。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::orchestrator::{build_launch_plan, Component, LaunchPlan};
 use kvm_launcher::supervisor::{ProcessSpawner, RunState, Supervisor};

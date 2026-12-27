@@ -65,9 +65,9 @@
     <div class="status" id="status"></div>
     <div class="footer">这台是控制端 · 列表由对端筛选，只显示可见的、非系统窗口。</div>
   </div>
-  <div class="scrim" id="scrim">
+  <div class="scrim" id="scrim" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="dialog">
-      <h3>取消挂载？</h3>
+      <h3 id="confirmTitle">取消挂载？</h3>
       <p id="confirmText"></p>
       <label class="row"><input type="checkbox" id="neverAsk"><label for="neverAsk">以后不再询问，直接收起</label></label>
       <div class="row2">
@@ -88,19 +88,33 @@
     // 面板不渲染画面：画面在独立窗口里。这里只定时取后端帧信息显示到顶栏。
     let lastReceived = 0;
     let fpsLast = 0;
+    // 2026-12-20：轮询结果常常一字不差。按区域记签名，内容没变就不重建 DOM
+    // （旧实现每 3 秒重建列表和下拉框，既浪费又打断键盘焦点）。
+    let lastViewSig = '';
+    let lastPeerSig = '';
+    let lastListSig = '';
 
     function peerName(p) { return p ? p.name : '另一台电脑'; }
 
     function render(v) {
       view = v;
+      const sig = JSON.stringify([v, busy]);
+      const changed = sig !== lastViewSig;
+      lastViewSig = sig;
+      const active = document.activeElement;
+      const focusId = active && active.dataset ? (active.dataset.id || active.dataset.close || null) : null;
       const peer = v.peers.find(p => p.seat === v.selected_seat);
       const name = peerName(peer);
       $('listTitle').textContent = name + '上的窗口';
       $('count').textContent = v.windows.length + ' 个' + (v.mounted ? ' · 已挂载 1 个' : '');
-      $('peer').innerHTML = v.peers.map(p =>
-        '<option value="' + escapeHtml(p.seat) + '"' + (p.seat === v.selected_seat ? ' selected' : '') + '>' +
-        escapeHtml(p.seat) + ' ／ ' + escapeHtml(p.name) + ' ／ ' + escapeHtml(p.address) + ' ／ ' + (p.connected ? '已连接' : '对端离线') +
-        '</option>').join('');
+      const peerSig = JSON.stringify([v.peers, v.selected_seat]);
+      if (peerSig !== lastPeerSig) {
+        lastPeerSig = peerSig;
+        $('peer').innerHTML = v.peers.map(p =>
+          '<option value="' + escapeHtml(p.seat) + '"' + (p.seat === v.selected_seat ? ' selected' : '') + '>' +
+          escapeHtml(p.seat) + ' ／ ' + escapeHtml(p.name) + ' ／ ' + escapeHtml(p.address) + ' ／ ' + (p.connected ? '已连接' : '对端离线') +
+          '</option>').join('');
+      }
       $('offline').hidden = !peer || peer.connected;
       if (peer && !peer.connected) {
         $('offline').innerHTML = '<strong>联系不上「' + escapeHtml(name) + '」</strong><br>' + escapeHtml(peer.address) +
@@ -109,13 +123,16 @@
       $('notice').hidden = !v.notice_key || v.list_state !== 'unavailable';
       if (v.notice_key) $('notice').textContent = COPY[v.notice_key] || v.notice_key;
 
+      const listSig = JSON.stringify([v.windows, name, v.mounted, busy]);
+      if (listSig === lastListSig) return changed;
+      lastListSig = listSig;
       if (!v.windows.length) {
         $('list').innerHTML = '<div class="empty"><h3>这台电脑上没有可映射的窗口</h3>' +
           '<p>先在「' + escapeHtml(name) + '」上打开要用的应用，再回来刷新。</p>' +
           '<p>系统窗口和后台运行的程序不会显示在这里。</p>' +
           '<button class="btn btn--ghost" id="emptyRefresh">刷新列表</button></div>';
         $('emptyRefresh').addEventListener('click', refresh);
-        return;
+        return changed;
       }
       $('list').innerHTML = v.windows.map(w => {
         const mounted = !!w.mounted;
@@ -138,7 +155,45 @@
       $('list').querySelectorAll('button[data-close]').forEach(b => {
         b.addEventListener('click', () => onWindowClick(Number(b.dataset.close), '✓ 已挂载'));
       });
+      // P1-42：只有真正重建了列表才需要恢复焦点，内容没变时焦点原样保留。
+      if (focusId) {
+        const target = $('list').querySelector('[data-id="' + focusId + '"], [data-close="' + focusId + '"]');
+        if (target) target.focus();
+      }
+      return changed;
     }
+
+    // P1-39：模态焦点管理——打开时聚焦「先不关」、Tab 在框内循环、Esc 关闭并还原焦点。
+    let confirmReturnFocus = null;
+    function showConfirm() {
+      confirmReturnFocus = document.activeElement;
+      $('scrim').style.display = 'flex';
+      $('keepMount').focus();
+    }
+    function hideConfirm() {
+      $('scrim').style.display = 'none';
+      if (confirmReturnFocus && typeof confirmReturnFocus.focus === 'function') {
+        confirmReturnFocus.focus();
+      }
+      confirmReturnFocus = null;
+    }
+    document.addEventListener('keydown', e => {
+      if ($('scrim').style.display !== 'flex') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideConfirm();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = [$('keepMount'), $('confirmUnmount')];
+        const idx = focusables.indexOf(document.activeElement);
+        e.preventDefault();
+        const next = e.shiftKey
+          ? (idx <= 0 ? focusables.length - 1 : idx - 1)
+          : (idx < 0 || idx === focusables.length - 1 ? 0 : idx + 1);
+        focusables[next].focus();
+      }
+    });
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -172,9 +227,9 @@
         if (view.confirm_before_unmount) {
           $('confirmText').textContent = '「' + (mounted ? mounted.label : '') + '」会从这台电脑收起，回到' +
             peerName(view.peers.find(p => p.seat === view.selected_seat)) + '自己的屏幕上。';
-          $('scrim').style.display = 'flex';
-          $('confirmUnmount').onclick = () => { $('scrim').style.display = 'none'; doUnmount(); };
-          $('keepMount').onclick = () => { $('scrim').style.display = 'none'; };
+          $('confirmUnmount').onclick = () => { hideConfirm(); doUnmount(); };
+          $('keepMount').onclick = () => hideConfirm();
+          showConfirm();
           return;
         }
         doUnmount();
@@ -233,45 +288,90 @@
 
     // 顶栏帧信息：只读后端累计帧数与最新尺寸，前端按间隔算 fps。
     // 面板不解码、不渲染画面，避免和独立窗口重复占 CPU。
+    // 2026-12-20：setTimeout 链 + 自适应：画面在动时 600ms 一次，连续 5 次
+    // 帧数没变（空闲/未挂载）降到 2s；面板隐藏时不发 IPC。
+    let frameTimer = null;
+    let framePolling = false;
+    let frameIdle = 0;
     async function pollFrameInfo() {
-      if (!invoke || document.hidden) return;
-      try {
-        const b = await invoke('app_frame_brief');
-        if (!b.width) { $('frameInfo').textContent = '等待画面…'; return; }
-        const now = performance.now();
-        let fps = 0;
-        if (fpsLast && now > fpsLast) fps = (b.received - lastReceived) * 1000 / (now - fpsLast);
-        lastReceived = b.received;
-        fpsLast = now;
-        $('frameInfo').textContent = b.width + '×' + b.height + ' · ' + fps.toFixed(1) + ' fps';
-      } catch (_) { /* 面板不显示画面时取不到也正常 */ }
+      if (framePolling) return;
+      framePolling = true;
+      let delay = 600;
+      if (invoke && !document.hidden) {
+        try {
+          const b = await invoke('app_frame_brief');
+          if (!b.width) {
+            $('frameInfo').textContent = '等待画面…';
+            frameIdle = 5;
+            delay = 2000;
+          } else {
+            const now = performance.now();
+            let fps = 0;
+            if (fpsLast && now > fpsLast) fps = (b.received - lastReceived) * 1000 / (now - fpsLast);
+            frameIdle = b.received === lastReceived ? frameIdle + 1 : 0;
+            lastReceived = b.received;
+            fpsLast = now;
+            $('frameInfo').textContent = b.width + '×' + b.height + ' · ' + fps.toFixed(1) + ' fps';
+            if (frameIdle >= 5) delay = 2000;
+          }
+        } catch (_) {
+          /* 面板不显示画面时取不到也正常 */
+          delay = 2000;
+        }
+      } else {
+        delay = 2000;
+      }
+      framePolling = false;
+      frameTimer = setTimeout(pollFrameInfo, delay);
     }
-    setInterval(pollFrameInfo, 600);
+
+    let autoTimer = null;
+    let autoPolling = false;
+    let autoIdle = 0;
+    // P1-41：页面卸载时清理定时器
+    window.addEventListener('beforeunload', () => {
+      clearTimeout(frameTimer);
+      clearTimeout(autoTimer);
+    });
 
     // 面板不可见时 autoRefresh 会跳过；用户从映射窗口切回来时必须立刻重新读
     // 后端挂载状态，否则右键菜单关闭了映射，这里还停在「已挂载」。
-    async function silentRefresh() {
-      if (!invoke || busy || document.hidden) return;
-      try { render(await invoke('app_panel_refresh')); } catch (_) { /* 对端暂时不可达 */ }
-    }
+    // autoRefresh 自带防重入，且会立刻发起一次刷新并把节奏恢复为 3 秒。
     document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      autoIdle = 0;
+      autoRefresh();
+      pollFrameInfo();
     });
     // 设置页保存后这个面板不会重新加载：拿焦点/每 800ms 轮询强调色。
 
     // 窗口列表自动刷新：对端新开/关窗口后这里会自己跟上，不用手点「刷新」。
     // 静默重试——失败不覆盖状态栏的用户提示；挂载/取消进行中跳过，避免和勾选态打架。
+    // 2026-12-20：列表连续 3 次没变化时退到 6 秒一次，有变化立刻回到 3 秒。
     async function autoRefresh() {
-      if (!invoke || busy || document.hidden) return;
-      try {
-        const v = await invoke('app_panel_refresh');
-        render(v);
-      } catch (_) { /* 对端暂时不可达，下个周期再试，不刷屏报错 */ }
+      if (autoPolling) return;
+      autoPolling = true;
+      clearTimeout(autoTimer);
+      let delay = 3000;
+      if (invoke && !busy && !document.hidden) {
+        try {
+          const changed = render(await invoke('app_panel_refresh'));
+          autoIdle = changed ? 0 : autoIdle + 1;
+        } catch (_) {
+          /* 对端暂时不可达，下个周期再试，不刷屏报错 */
+          autoIdle = 0;
+        }
+      }
+      if (autoIdle >= 3) delay = 6000;
+      autoPolling = false;
+      autoTimer = setTimeout(autoRefresh, delay);
     }
-    setInterval(autoRefresh, 3000);
 
     $('refresh').addEventListener('click', refresh);
 
     load();
+    pollFrameInfo();
+    autoTimer = setTimeout(autoRefresh, 3000);
   </script>
 </body>
 </html>

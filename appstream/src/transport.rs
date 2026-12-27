@@ -101,6 +101,13 @@ pub fn decode_header(bytes: &[u8]) -> Option<FrameHeader> {
     })
 }
 
+/// 单次 `push` 的读分片余量（64KiB，与 `frame_channel` 读缓冲一致）：
+/// 一张最大帧（36B 头 + 32MiB 负载）的尾部可能与下一帧开头同处一次 push。
+pub const MAX_PUSH_CHUNK: usize = 64 * 1024;
+/// 缓冲上限（P2-11）：帧头 + 最大负载 + 一次读分片余量。
+/// `push` 超过此上限即拒绝（返回 false），伪造帧头不能让缓冲无限增长。
+pub const MAX_BUFFERED_BYTES: usize = HEADER_LEN + MAX_FRAME_BYTES as usize + MAX_PUSH_CHUNK;
+
 /// TCP 流组装器：处理粘包与半包。
 #[derive(Debug, Default)]
 pub struct FrameStream {
@@ -112,17 +119,46 @@ impl FrameStream {
         Self { buf: Vec::new() }
     }
 
-    /// 追加一段从 socket 读到的字节。
-    pub fn push(&mut self, chunk: &[u8]) {
+    /// 追加一段从 socket 读到的字节。超过 `MAX_BUFFERED_BYTES` 时拒绝并返回
+    /// false（不追加任何字节）——调用方应按畸形流断开（fail-closed）。
+    pub fn push(&mut self, chunk: &[u8]) -> bool {
+        if chunk.len() > MAX_BUFFERED_BYTES || self.buf.len() + chunk.len() > MAX_BUFFERED_BYTES {
+            return false;
+        }
         self.buf.extend_from_slice(chunk);
+        true
     }
 
     pub fn buffered(&self) -> usize {
         self.buf.len()
     }
 
+    /// P2-11：从 `from` 开始找下一个候选帧头（魔数命中，且头完整时可解码）。
+    /// 头尚未收全的魔数命中也要保留（返回其下标），等后续字节再判断。
+    fn find_next_header(&self, from: usize) -> Option<usize> {
+        let buf = &self.buf;
+        let mut i = from;
+        while i + 4 <= buf.len() {
+            let magic = u32::from_be_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+            if magic == MAGIC || magic == MAGIC_JPEG {
+                if i + HEADER_LEN <= buf.len() {
+                    if decode_header(&buf[i..i + HEADER_LEN]).is_some() {
+                        return Some(i);
+                    }
+                    // 魔数碰巧命中但头非法（如 payload_len 超限）：跳过继续找。
+                } else {
+                    return Some(i);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// 取出一帧。字节不足返回 None（等下次 push）。
-    /// 遇到畸形头丢弃 1 字节后重试，避免死锁（.resync）。
+    /// P2-11：畸形字节一次跳到下一个候选帧头重同步（旧实现逐字节 `drain(..1)`
+    /// 是 O(N²) memmove，随机字节即可烧满 CPU）；取 payload 时复用原缓冲的
+    /// 大块分配（旧实现每帧 `to_vec()` 拷贝 5–14 MB + 全量 `drain`）。
     pub fn next_frame(&mut self) -> Option<(FrameHeader, Vec<u8>)> {
         loop {
             if self.buf.len() < HEADER_LEN {
@@ -130,18 +166,31 @@ impl FrameStream {
             }
             let header = match decode_header(&self.buf[..HEADER_LEN]) {
                 Some(h) => h,
-                None => {
-                    self.buf.drain(..1);
-                    continue;
-                }
+                None => match self.find_next_header(1) {
+                    Some(next) => {
+                        self.buf.drain(..next);
+                        continue;
+                    }
+                    None => {
+                        // 找不到候选头：只留可能是半个魔数的尾部（3 字节）。
+                        let keep = 3.min(self.buf.len());
+                        let drop_len = self.buf.len() - keep;
+                        self.buf.drain(..drop_len);
+                        return None;
+                    }
+                },
             };
             let total = HEADER_LEN + header.payload_len as usize;
             if self.buf.len() < total {
                 return None;
             }
-            let payload = self.buf[HEADER_LEN..total].to_vec();
-            self.buf.drain(..total);
-            return Some((header, payload));
+            // 复用缓冲：整段（含后续帧）移到 `frame_buf`，只把余下的后续帧拆到
+            // 新 Vec；原大块分配就地左移 36 字节后作为 payload 归还调用方。
+            let mut frame_buf = std::mem::take(&mut self.buf);
+            let rest = frame_buf.split_off(total);
+            frame_buf.drain(..HEADER_LEN);
+            self.buf = rest;
+            return Some((header, frame_buf));
         }
     }
 }
@@ -259,5 +308,62 @@ mod tests {
         let (got, payload) = s.next_frame().unwrap();
         assert_eq!(got.seq, 3);
         assert_eq!(payload, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn stream_resyncs_across_large_garbage_in_one_step() {
+        // P2-11：大段垃圾 + 尾随合法帧必须仍能同步，且不能逐字节 memmove。
+        let h = header(11);
+        let frame = [encode_header(&h).as_slice(), &[9, 8, 7, 6]].concat();
+        let mut junk: Vec<u8> = (0..(512 * 1024)).map(|i| (i % 251) as u8).collect();
+        junk.extend_from_slice(&frame);
+        let mut s = FrameStream::new();
+        assert!(s.push(&junk));
+        let (got, payload) = s.next_frame().expect("垃圾之后必须能重同步出帧");
+        assert_eq!(got.seq, 11);
+        assert_eq!(payload, vec![9, 8, 7, 6]);
+        assert_eq!(s.buffered(), 0, "垃圾必须被一次性丢弃，不得滞留");
+    }
+
+    #[test]
+    fn stream_keeps_partial_magic_header_across_pushes() {
+        let h = header(12);
+        let bytes = encode_header(&h);
+        let mut s = FrameStream::new();
+        // 前面 2 字节垃圾 + 半个帧头（魔数跨 push）。
+        s.push(&[0xAA, 0xBB, bytes[0], bytes[1]]);
+        assert!(s.next_frame().is_none());
+        let mut rest = bytes[2..].to_vec();
+        rest.extend_from_slice(&[5, 5, 5, 5]);
+        assert!(s.push(&rest));
+        let (got, payload) = s.next_frame().unwrap();
+        assert_eq!(got.seq, 12);
+        assert_eq!(payload, vec![5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn push_rejects_overflow_beyond_buffer_cap() {
+        // P2-11：伪造大帧头不能让缓冲无限增长；超过上限的 push 整体拒绝。
+        let mut s = FrameStream::new();
+        let chunk = vec![0u8; 1024 * 1024];
+        let mut accepted = 0usize;
+        while s.push(&chunk) {
+            accepted += chunk.len();
+            assert!(
+                accepted <= MAX_BUFFERED_BYTES,
+                "缓冲不得超过上限，实际 {}",
+                accepted
+            );
+            if accepted >= MAX_BUFFERED_BYTES {
+                break;
+            }
+        }
+        assert!(s.buffered() <= MAX_BUFFERED_BYTES);
+        let before = s.buffered();
+        assert!(
+            !s.push(&vec![0u8; MAX_BUFFERED_BYTES]),
+            "超过上限的 push 必须返回 false"
+        );
+        assert_eq!(s.buffered(), before, "被拒绝的 push 不得改动缓冲");
     }
 }

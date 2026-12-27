@@ -132,14 +132,9 @@ fn hook_fire_and_forget_without_reading_ack_still_injects_ctrl() {
 
     let mut stream = TcpStream::connect(addr).unwrap();
     // 单连接一次发三条（匹配当前 deskflow-core 单连接 hook）
-    writeln!(
-        stream,
-        "{}",
-        r#"{"type":"hello","role":"controller","seq":0}"#
-    )
-    .unwrap();
-    writeln!(stream, "{}", r#"{"type":"keyup","key":"ctrl","seq":1}"#).unwrap();
-    writeln!(stream, "{}", r#"{"type":"switch","to":"remote","seq":2}"#).unwrap();
+    writeln!(stream, r#"{{"type":"hello","role":"controller","seq":0}}"#).unwrap();
+    writeln!(stream, r#"{{"type":"keyup","key":"ctrl","seq":1}}"#).unwrap();
+    writeln!(stream, r#"{{"type":"switch","to":"remote","seq":2}}"#).unwrap();
     stream.flush().unwrap();
     // 模拟 hook 发完即关、不读响应：关闭写端让对端收到 EOF；本端也不读 ack
     stream.shutdown(Shutdown::Write).unwrap();

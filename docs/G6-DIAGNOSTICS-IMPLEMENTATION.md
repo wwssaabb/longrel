@@ -13,6 +13,8 @@
 | 接线 | `src/main.rs` | `Arc<Mutex<Runtime>>` 单一锁 + 后台线程每 2 秒 tick；5 个新命令 |
 | 前端 | `ui-product/index.html` | 自动恢复状态展示、「导出诊断包」按钮与路径提示 |
 
+> 2026-12-20 追加：子进程（`kvm-bridge` / `deskflow-core` / `rustdesk`）的 stdout/stderr 也落盘到 `%APPDATA%\Longrel\logs\<exe>.log`（单文件超 2 MiB 在下次 spawn 前轮转为 `.log.1`），不再因 GUI 隐藏控制台而丢失；bridge 帧发布循环每 10 秒写一行区间收帧率、编码均/峰、发送均与累计丢帧（`LONGREL_PUB_STATS=1` 时 2 秒）。诊断包 `recent_logs` 仍只含启动器 `longrel.log` 尾部，子进程日志需单独查看上述文件。
+
 ## 2. 诊断包脱敏（硬性验收）
 
 设计稿的验收条件是「诊断包不含密码明文」。实现采取三层防御：

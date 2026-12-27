@@ -2,6 +2,8 @@
 //! 运行：`cargo run -p kvm-launcher --example g3_config_effective`
 //! 说明：会在 %APPDATA%\Longrel\config.json 写入演示配置，结束后还原原文件（或删除）。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::{load_config, save_config, AppConfig};
 use kvm_launcher::orchestrator::build_launch_plan;
 use std::path::PathBuf;

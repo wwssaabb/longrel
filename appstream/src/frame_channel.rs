@@ -17,7 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::frame_hub::{FrameHub, SubscriberPoll};
-use crate::transport::{encode_header, FrameHeader, FrameStream, MAX_FRAME_BYTES};
+use crate::transport::{
+    encode_header, FrameHeader, FrameStream, MAX_BUFFERED_BYTES, MAX_FRAME_BYTES,
+};
 
 /// 写单帧到任意 `Write`：先 36B 帧头，后 payload。
 /// 长度不一致 / 超限一律 `InvalidInput`，不写出任何字节（fail-closed）。
@@ -53,10 +55,16 @@ pub enum FrameRead {
     Eof,
 }
 
+/// 拿满一帧的最大字节数（与 `transport::MAX_PUSH_CHUNK` 对齐）。
+const READ_CHUNK: usize = 64 * 1024;
+
 /// 包住 `FrameStream` 的流式读帧器：处理半包/粘包，调用方只见完整帧。
 pub struct FrameReader<R: Read> {
     reader: R,
     stream: FrameStream,
+    /// P2-8：64KiB 读缓冲在构造时一次性堆分配并跨帧复用——旧实现每次
+    /// `read_frame` 都在栈上零初始化 64KiB（每帧一次 memset + 大栈帧）。
+    buf: Vec<u8>,
 }
 
 impl<R: Read> FrameReader<R> {
@@ -64,23 +72,41 @@ impl<R: Read> FrameReader<R> {
         Self {
             reader,
             stream: FrameStream::new(),
+            buf: vec![0u8; READ_CHUNK],
         }
     }
 
     /// 阻塞读直到组装出一帧或流结束。半包在内部累积，不向调用方暴露。
     /// 畸形头由 `FrameStream::next_frame` 自行 resync，不会卡死。
+    ///
+    /// N-14：超时语义是"读间隔"而非"整帧"——每收到 ≥1 字节就重置计时器。
+    /// 32 MiB 大帧在 Wi-Fi 上按 64KiB 分片持续到达时，只要字节在流动就不算超时；
+    /// 只有对端真正停滞（无字节可达 `CONNECTION_READ_TIMEOUT`）才判死，
+    /// 避免"连上了但大帧永远传不完被误杀"。
     pub fn read_frame(&mut self) -> io::Result<FrameRead> {
-        const CHUNK: usize = 64 * 1024;
-        let mut buf = [0u8; CHUNK];
+        let mut last_progress = Instant::now();
         loop {
             if let Some((header, payload)) = self.stream.next_frame() {
                 return Ok(FrameRead::Frame(header, payload));
             }
-            let n = self.reader.read(&mut buf)?;
+            if last_progress.elapsed() > CONNECTION_READ_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "读帧停滞：超过 3 秒没有收到任何新字节",
+                ));
+            }
+            let n = self.reader.read(&mut self.buf)?;
             if n == 0 {
                 return Ok(FrameRead::Eof);
             }
-            self.stream.push(&buf[..n]);
+            last_progress = Instant::now();
+            // P2-11：缓冲超过上限 = 畸形流/伪造帧头，按 InvalidData 断开（fail-closed）。
+            if !self.stream.push(&self.buf[..n]) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("帧缓冲超过上限 {} 字节，疑似畸形帧头", MAX_BUFFERED_BYTES),
+                ));
+            }
         }
     }
 }
@@ -498,7 +524,8 @@ mod tests {
         // 设计 F6 验收项：1000 帧回环，无乱序、无丢帧、payload 逐字节一致。
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let received: Arc<Mutex<Vec<(u64, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        type Received = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+        let received: Received = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&received);
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

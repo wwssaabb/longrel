@@ -16,27 +16,30 @@
     .field label { display: block; font-size: 13px; margin-bottom: 6px; }
     .field input[type=text], .field input[type=password], .field select { width: 100%; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; font-size: 13px; box-sizing: border-box; background: var(--color-bg); color: var(--color-text); }
     .row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 10px; }
-    .btn { padding: 9px 18px; border: 0; border-radius: 8px; background: var(--color-primary); color: #fff; font-size: 14px; cursor: pointer; }
+    .btn { padding: 9px 18px; border: 0; border-radius: 8px; background: var(--color-primary); color: var(--color-on-primary); font-size: 14px; cursor: pointer; }
     .btn:disabled { opacity: .5; cursor: default; }
     .status { font-size: 12px; color: var(--color-text-secondary); margin-top: 14px; min-height: 18px; }
-    .ok { color: #16a34a; }
+    /* N-8：被控端"正在被远程操作"横幅（默认隐藏）。 */
+    .intrusion { margin: 0 0 16px; padding: 10px 12px; border-radius: 8px; background: var(--color-danger-tint); color: var(--color-danger); border: 1px solid var(--color-danger); font-size: 13px; font-weight: 600; line-height: 1.5; }
+    .intrusion.watch { background: var(--color-warning-tint); color: var(--color-warning); border-color: var(--color-warning); }
+    .ok { color: var(--color-success); }
     /* 功能可用性分级：一眼看清哪个功能能用、哪个不能。 */
     .feature-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
     .feature-item { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.5; padding: 7px 10px; border-radius: 7px; background: var(--color-surface); border: 1px solid var(--color-border); }
-    .feature-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: #9ca3af; }
-    .feature-ready .feature-dot { background: #16a34a; }
-    .feature-degraded .feature-dot { background: #d97706; }
-    .feature-unavailable .feature-dot { background: #dc2626; }
+    .feature-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: var(--color-text-disabled); }
+    .feature-ready .feature-dot { background: var(--color-success); }
+    .feature-degraded .feature-dot { background: var(--color-warning); }
+    .feature-unavailable .feature-dot { background: var(--color-danger); }
     .feature-name { font-weight: 600; min-width: 62px; }
     .feature-reason { color: var(--color-text-secondary); }
-    .feature-ready .feature-name { color: #16a34a; }
-    .feature-degraded .feature-name { color: #b45309; }
-    .feature-unavailable .feature-name { color: #dc2626; }
+    .feature-ready .feature-name { color: var(--color-success); }
+    .feature-degraded .feature-name { color: var(--color-warning); }
+    .feature-unavailable .feature-name { color: var(--color-danger); }
     .kvm { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--color-border); }
     .kvm h2 { font-size: 14px; font-weight: 500; margin: 0 0 10px; }
     .plan { font-size: 12px; color: var(--color-text-secondary); line-height: 1.7; margin: 8px 0 12px; }
     .plan code { font-family: var(--font-mono); }
-    .warn { font-size: 12px; color: #b45309; line-height: 1.6; margin: 8px 0; }
+    .warn { font-size: 12px; color: var(--color-warning); line-height: 1.6; margin: 8px 0; }
     /* 按钮行允许换行，窄窗口下不再把 .main 撑出横向滚动条。 */
     .btnrow { display: flex; gap: 10px; flex-wrap: wrap; }
     /* 组件协同更新 6 个按钮：等宽网格两列，避免中文被挤成竖排单字。 */
@@ -52,6 +55,7 @@
 <body>
   <div class="bar">Longrel · 设置<span id="buildTag" style="margin-left:auto;font-size:12px;font-weight:400;color:var(--color-text-secondary)"></span></div>
   <div class="main">
+    <div id="intrusionBanner" class="intrusion" role="alert" aria-live="assertive" hidden></div>
     <h1 class="title">首次设置</h1>
     <p class="sub">只需几步。配置保存在这台电脑上，密码加密存储。</p>
     <div class="field">
@@ -67,12 +71,20 @@
     </div>
     <div class="row"><input type="checkbox" id="autostart" checked><label for="autostart">开机自动启动</label></div>
     <div class="row"><input type="checkbox" id="minimized" checked><label for="minimized">启动时收进托盘</label></div>
-    <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅启动画面通道（只起 bridge，用于应用映射联调）</label></div>
-    <div class="row"><input type="checkbox" id="lanControl"><label for="lanControl">允许局域网连入（被控端跨机应用映射需要）</label></div>
+    <div class="row"><input type="checkbox" id="mappingOnly"><label for="mappingOnly">仅映射应用窗口（跳过整屏远程组件）</label></div>
+    <div class="row"><input type="checkbox" id="lanControl"><label for="lanControl">允许同一 Wi-Fi 的电脑连入（被控端跨机映射需要）</label></div>
+    <div class="field">
+      <label for="imageQuality">映射画面画质</label>
+      <select id="imageQuality">
+        <option value="smooth">流畅（省带宽：网络一般时选）</option>
+        <option value="balanced">均衡（默认）</option>
+        <option value="crisp">清晰（局域网/有线：字更清楚）</option>
+      </select>
+    </div>
     <div class="field">
       <label for="rustdeskPath">RustDesk 安装路径（留空=自动查找）</label>
       <input type="text" id="rustdeskPath" placeholder="例如 D:\RustDesk" autocomplete="off">
-      <p class="req" style="font-size:12px;color:var(--color-text-secondary);margin-top:4px">装到非默认位置时填这里（如 D 盘绿色版）；launcher 据此找 rustdesk.exe 并做更新可写性检测</p>
+      <p class="req" style="font-size:12px;color:var(--color-text-secondary);margin-top:4px">远程组件装到非默认位置时填这里（如 D 盘绿色版）；Longrel 据此找到它并检查更新权限</p>
     </div>
     <div class="field">
       <label for="pwd">访问密码</label>
@@ -89,7 +101,7 @@
         <button class="btn" id="openRemote">打开远程桌面（整屏）</button>
         <button class="btn btn--ghost" id="openAppPanel">应用映射（单窗口）</button>
       </div>
-      <div class="status" id="remoteNote">整屏远程由 RustDesk 连接界面操作；连接时请输入「对端IP:21118」，只输 IP 会走 21116 失败。</div>
+      <div class="status" id="remoteNote">整屏远程会自动连接对端（设置页填的地址），点「打开远程桌面（整屏）」即可开始。</div>
       <div class="status" id="kvmStatus">正在启动 KVM…</div>
       <div id="featureStatus" class="feature-list" aria-live="polite"></div>
       <div class="btnrow" id="startRetryRow" hidden>
@@ -122,7 +134,7 @@
 
     <section class="diag">
       <h2>组件版本与协同更新</h2>
-      <p>RustDesk 锁定 1.5.3 不跟随官方升级；Deskflow/bridge/handoff 按清单校验哈希后替换，升级前自动备份配置，失败可回滚。</p>
+      <p>远程组件锁定固定版本不跟随官方升级；其余组件按清单校验后替换，升级前自动备份配置，失败可回滚。</p>
       <div class="btngrid">
         <button class="btn btn--ghost" id="fetchManifest">刷新清单</button>
         <button class="btn btn--ghost" id="checkComponents">检查组件更新</button>
@@ -140,7 +152,34 @@
     const $ = id => document.getElementById(id);
     const escapeHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    // P1-37 主题：跟随系统偏好，localStorage 记忆用户选择（tokens.css 已备好深色变量）
+    (function applyTheme() {
+      const saved = localStorage.getItem('longrel-theme');
+      const dark = saved
+        ? saved === 'dark'
+        : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.dataset.theme = 'dark';
+    })();
     const status = $('status');
+    // P1-44 内联二次确认：替代 window.confirm（原生弹窗破坏界面一致性）。
+    // 首次点击进入"确认态"，4 秒内再点一次才执行；超时自动还原。
+    function inlineConfirm(btn, question, onOk) {
+      if (btn.dataset.armed === '1') {
+        delete btn.dataset.armed;
+        btn.textContent = btn.dataset.originalLabel || btn.textContent;
+        onOk();
+        return;
+      }
+      if (!btn.dataset.originalLabel) btn.dataset.originalLabel = btn.textContent;
+      btn.dataset.armed = '1';
+      btn.textContent = question + '（再点一次确认）';
+      setTimeout(() => {
+        if (btn.dataset.armed === '1') {
+          delete btn.dataset.armed;
+          btn.textContent = btn.dataset.originalLabel;
+        }
+      }, 4000);
+    }
     let config = null;
     const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
 
@@ -152,6 +191,7 @@
       $('minimized').checked = c.start_minimized;
       $('mappingOnly').checked = !!c.mapping_only;
       $('lanControl').checked = !!c.lan_control;
+      $('imageQuality').value = ['smooth', 'balanced', 'crisp'].includes(c.image_quality) ? c.image_quality : 'balanced';
       // RustDesk 自定义安装路径（P1-18 配套）：空串=自动查找
       $('rustdeskPath').value = c.rustdesk_path || '';
       // 密码只显示「是否已设置」，绝不解密回显明文（get_password 会解出明文）。
@@ -237,6 +277,7 @@
         config.start_minimized = $('minimized').checked;
         config.mapping_only = $('mappingOnly').checked;
         config.lan_control = $('lanControl').checked;
+        config.image_quality = $('imageQuality').value;
         config.rustdesk_path = $('rustdeskPath').value.trim();
         const pwd = $('pwd').value;
         if (pwd) {
@@ -328,6 +369,18 @@
           $('watchdog').textContent = '自动恢复：待命（进程意外退出时会自动重启）';
         }
       } catch (e) { $('watchdog').textContent = '恢复状态读取失败：' + e; }
+      // N-8：被控端状态——正在被远程操作时顶部横幅提示（托盘提示由后端同步更新）。
+      try {
+        const cs = await invoke('kvm_control_status');
+        const banner = $('intrusionBanner');
+        if (cs && cs.app_mounted != null) {
+          banner.hidden = false;
+          banner.className = 'intrusion' + (cs.controlling ? '' : ' watch');
+          banner.textContent = (cs.controlling ? '⚠ ' : '') + cs.detail;
+        } else {
+          banner.hidden = true;
+        }
+      } catch (e) { /* 状态查询失败不打扰用户 */ }
       // 功能可用性 + 端口自检
       try { renderHealth(await invoke('kvm_health')); }
       catch (e) { $('featureStatus').textContent = ''; }
@@ -376,7 +429,7 @@
       $('diagStatus').textContent = '正在生成…';
       try {
         const path = await invoke('kvm_diagnostic_export');
-        $('diagStatus').textContent = '已导出：' + path + '（密码已移除）';
+        $('diagStatus').textContent = '已导出：' + path + '（密码已移除）。把这个文件发给支持人员即可。';
         $('diagStatus').className = 'status ok';
       } catch (e) {
         $('diagStatus').textContent = '导出失败：' + e;
@@ -401,16 +454,17 @@
 
     $('installUpdate').addEventListener('click', async () => {
       if (!invoke) { $('updateStatus').textContent = '预览模式：无法安装更新'; return; }
-      if (!window.confirm('安装更新会重启 Longrel，确定继续？')) { return; }
-      $('updateStatus').textContent = '正在下载并验签…';
-      try {
-        await invoke('kvm_update_install');
-        $('updateStatus').textContent = '已安装，启动器即将重启。';
-        $('updateStatus').className = 'status ok';
-      } catch (e) {
-        $('updateStatus').textContent = '安装失败：' + e;
-        $('updateStatus').className = 'status';
-      }
+      inlineConfirm($('installUpdate'), '安装更新会重启 Longrel', async () => {
+        $('updateStatus').textContent = '正在下载并验签…';
+        try {
+          await invoke('kvm_update_install');
+          $('updateStatus').textContent = '已安装，启动器即将重启。';
+          $('updateStatus').className = 'status ok';
+        } catch (e) {
+          $('updateStatus').textContent = '安装失败：' + e;
+          $('updateStatus').className = 'status';
+        }
+      });
     });
 
     // G8：多组件协同更新
@@ -480,29 +534,31 @@
 
     $('applyComponents').addEventListener('click', async () => {
       if (!invoke) { $('componentStatus').textContent = '预览模式：无法协同更新'; return; }
-      if (!window.confirm('协同更新会短暂停止 KVM 并替换组件，失败自动回滚。确定继续？')) return;
-      $('componentStatus').textContent = '正在校验并替换…';
-      try {
-        const r = await invoke('kvm_component_apply', { c15Verified: false });
-        $('componentStatus').textContent = `已更新 ${r.applied.length} 个组件，重启${r.restarted ? '成功' : '失败'}。配置备份：${r.config_backup || '无'}`;
-        $('componentStatus').className = 'status ok';
-      } catch (e) {
-        $('componentStatus').textContent = '更新失败（已回滚）：' + e;
-        $('componentStatus').className = 'status';
-      }
+      inlineConfirm($('applyComponents'), '协同更新会短暂停止连接并替换组件', async () => {
+        $('componentStatus').textContent = '正在校验并替换…';
+        try {
+          const r = await invoke('kvm_component_apply', { c15Verified: false });
+          $('componentStatus').textContent = `已更新 ${r.applied.length} 个组件，重启${r.restarted ? '成功' : '失败'}。配置备份：${r.config_backup || '无'}`;
+          $('componentStatus').className = 'status ok';
+        } catch (e) {
+          $('componentStatus').textContent = '更新失败（已回滚）：' + e;
+          $('componentStatus').className = 'status';
+        }
+      });
     });
 
     $('rollbackComponents').addEventListener('click', async () => {
       if (!invoke) { $('componentStatus').textContent = '预览模式：无法回滚'; return; }
-      if (!window.confirm('回滚会恢复最近一次配置与组件备份，确定继续？')) return;
-      try {
-        const p = await invoke('kvm_component_rollback');
-        $('componentStatus').textContent = '已回滚到备份：' + p;
-        $('componentStatus').className = 'status ok';
-      } catch (e) {
-        $('componentStatus').textContent = '回滚失败：' + e;
-        $('componentStatus').className = 'status';
-      }
+      inlineConfirm($('rollbackComponents'), '回滚会恢复最近一次备份', async () => {
+        try {
+          const p = await invoke('kvm_component_rollback');
+          $('componentStatus').textContent = '已回滚到备份：' + p;
+          $('componentStatus').className = 'status ok';
+        } catch (e) {
+          $('componentStatus').textContent = '回滚失败：' + e;
+          $('componentStatus').className = 'status';
+        }
+      });
     });
 
     $('gplCheck').addEventListener('click', async () => {
@@ -521,7 +577,11 @@
 
     load();
     refreshWatchdog();
-    setInterval(refreshWatchdog, 5000);
+    // P1-41：窗口隐藏时暂停轮询，页面卸载时清理定时器
+    const watchdogTimer = setInterval(() => {
+      if (!document.hidden) refreshWatchdog();
+    }, 5000);
+    window.addEventListener('beforeunload', () => clearInterval(watchdogTimer));
   </script>
 </body>
 </html>

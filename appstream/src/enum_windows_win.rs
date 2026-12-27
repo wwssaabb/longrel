@@ -223,22 +223,38 @@ pub fn window_refresh_hz(hwnd: u64) -> u32 {
     }
 }
 
+thread_local! {
+    /// P2-14：进程可执行路径缓冲（Windows 路径上限 32767 字符 + 1）。
+    /// 旧实现每个窗口在栈上开 64 KiB 并清零（枚举上百窗口时栈压力与 memset
+    /// 开销都不小）；改为每线程复用一份，枚举循环里零分配。
+    static EXE_PATH_BUF: std::cell::RefCell<Vec<u16>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 unsafe fn process_exe_path(pid: u32) -> Option<String> {
     let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-    let mut buf = [0u16; 32768]; // Windows 路径上限 32767 字符
-    let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(
-        handle,
-        windows::Win32::System::Threading::PROCESS_NAME_NATIVE,
-        PWSTR(buf.as_mut_ptr()),
-        &mut len,
-    );
+    let text = EXE_PATH_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        if buf.len() < 32768 {
+            buf.resize(32768, 0u16);
+        }
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                windows::Win32::System::Threading::PROCESS_NAME_NATIVE,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        if ok.is_ok() && len > 0 {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        }
+    });
     let _ = windows::Win32::Foundation::CloseHandle(handle);
-    if ok.is_ok() && len > 0 {
-        Some(String::from_utf16_lossy(&buf[..len as usize]))
-    } else {
-        None
-    }
+    text
 }
 
 fn is_secure_desktop_exe(exe: &str) -> bool {

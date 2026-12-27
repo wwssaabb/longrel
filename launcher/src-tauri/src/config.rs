@@ -66,6 +66,10 @@ pub struct AppConfig {
     /// 解决"RustDesk 装在 D 盘等非默认位置，launcher 找不到/更新时不可写"的问题。
     #[serde(default)]
     pub rustdesk_path: String,
+    /// 映射画面画质档位（N-4）：smooth（960/q55）/ balanced（1280/q70，默认）/ crisp（1920/q85）。
+    /// 应用映射窗口用；整屏远程由 RustDesk 自行管理。
+    #[serde(default)]
+    pub image_quality: String,
 }
 
 impl Default for AppConfig {
@@ -90,14 +94,10 @@ impl Default for AppConfig {
             components: BTreeMap::new(),
             schema_version: 1,
             rustdesk_path: String::new(),
+            image_quality: "balanced".into(),
         }
     }
 }
-
-/// 校验并规范化挂载强调色：只接受 `#rrggbb` / `rrggbb`，其余一律视为未设置（空串）。
-///
-/// 为什么必须校验而不是直接透传：这个值最终会被写进 `style.setProperty`，
-/// 不校验就等于允许配置文件往页面里注入任意 CSS。
 
 /// 序列化配置为 JSON（pretty，便于人工编辑与排查）。
 pub fn config_to_json(config: &AppConfig) -> serde_json::Result<String> {
@@ -105,7 +105,12 @@ pub fn config_to_json(config: &AppConfig) -> serde_json::Result<String> {
 }
 
 pub fn config_from_json(json: &str) -> serde_json::Result<AppConfig> {
-    serde_json::from_str(json)
+    let mut config: AppConfig = serde_json::from_str(json)?;
+    // 旧配置/手工编辑留空：归一为默认档位，避免下游按非法值报错。
+    if config.image_quality.trim().is_empty() {
+        config.image_quality = "balanced".to_string();
+    }
+    Ok(config)
 }
 
 /// SeatTable → 配置条目。
@@ -170,17 +175,62 @@ pub fn write_seats_file(path: &std::path::Path, config: &AppConfig) -> std::io::
     }
 }
 
-/// 从磁盘加载配置。文件不存在或损坏时返回默认值（不抛错）。
+/// 从磁盘加载配置。文件不存在时返回默认值；文件损坏时先把原文件备份为
+/// `.corrupt-<ts>` 再返回默认值（P2-19：不静默丢弃用户配置）。
 pub fn load_config(path: &std::path::Path) -> AppConfig {
     match std::fs::read_to_string(path) {
-        Ok(json) => config_from_json(&json).unwrap_or_default(),
+        Ok(json) => match config_from_json(&json) {
+            Ok(c) => c,
+            Err(_) => {
+                backup_corrupt_config(path);
+                AppConfig::default()
+            }
+        },
         Err(_) => AppConfig::default(),
     }
+}
+
+/// 损坏配置备份：`config.json` → `config.json.corrupt-<unix秒>`。失败不阻塞启动。
+fn backup_corrupt_config(path: &std::path::Path) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = path.with_extension(format!("json.corrupt-{}", ts));
+    let _ = std::fs::copy(path, backup);
+}
+
+/// 写入前校验：role/seat_limit 只允许合法取值（复测 P1-3，前端不能写任意值）。
+/// 对端地址的必填由编排计划层拦截（已有测试覆盖），不在这里重复。
+pub fn validate_config(config: &AppConfig) -> Result<(), String> {
+    if config.role != "controller" && config.role != "controlled" {
+        return Err(format!(
+            "role 必须是 controller 或 controlled，实际是「{}」",
+            config.role
+        ));
+    }
+    if config.seat_limit == 0 || config.seat_limit > 8 {
+        return Err(format!(
+            "seat_limit 必须在 1..=8，实际是 {}",
+            config.seat_limit
+        ));
+    }
+    if !matches!(
+        config.image_quality.as_str(),
+        "smooth" | "balanced" | "crisp"
+    ) {
+        return Err(format!(
+            "image_quality 必须是 smooth / balanced / crisp，实际是「{}」",
+            config.image_quality
+        ));
+    }
+    Ok(())
 }
 
 /// 原子写配置：先写临时文件再 rename，避免中断导致配置损坏。
 /// 返回 Err 时不保留临时文件。
 pub fn save_config(path: &std::path::Path, config: &AppConfig) -> std::io::Result<()> {
+    validate_config(config).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

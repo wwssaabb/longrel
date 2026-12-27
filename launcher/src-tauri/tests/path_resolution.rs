@@ -1,6 +1,8 @@
 //! G9 联调：MSI 安装后 RustDesk 不在启动器根目录的路径解析测试（RED → GREEN）。
 //! 全程用临时目录伪造安装布局，不真起进程、不写注册表。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::orchestrator::{
     build_launch_plan_with_rustdesk, parse_reg_value, resolve_rustdesk_path, Component,
@@ -157,7 +159,7 @@ fn controller_rustdesk_gui_args_survive_path_override() {
         .find(|p| p.component == Component::Rustdesk)
         .unwrap();
 
-    // 控制端不再自动连接，路径覆盖不影响 GUI 待命参数（空）。
-    assert!(rustdesk.args.is_empty());
+    // 控制端自动连接对端，路径覆盖不影响 --connect 参数。
+    assert_eq!(rustdesk.args, vec!["--connect", "192.168.0.48:21118"]);
     assert_eq!(rustdesk.program, rustdesk_path);
 }

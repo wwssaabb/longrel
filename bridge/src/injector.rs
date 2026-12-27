@@ -42,13 +42,12 @@ pub struct Win32Injector;
 #[cfg(windows)]
 impl KeyInjector for Win32Injector {
     fn inject_key_up(&self, key: Key) {
-        use windows_sys::Win32::Foundation::TRUE;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         };
 
         // 用 VK_* 而非扫描码：Key::to_vk() 给出的是虚拟键码，SendInput 的 wVk 接受它。
-        let mut input = INPUT {
+        let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
@@ -60,12 +59,17 @@ impl KeyInjector for Win32Injector {
                 },
             },
         };
-        // SendInput 返回实际插入的事件数；0 表示被 UIPI 拦截或会话隔离，
-        // 这里不重试也不影响切换流程（与 D9 hook "失败不影响 KVM" 的纪律一致）。
-        unsafe {
-            SendInput(1, &mut input, core::mem::size_of::<INPUT>() as i32);
+        // P2-15：SendInput 返回实际插入的事件数；0 表示被 UIPI 拦截或会话隔离。
+        // 旧实现丢弃返回值，真机"Ctrl 没被释放"完全无迹可查；这里检查并记日志，
+        // 仍不重试、不影响切换流程（与 D9 hook "失败不影响 KVM" 的纪律一致）。
+        let sent = unsafe { SendInput(1, &input, core::mem::size_of::<INPUT>() as i32) };
+        if sent != 1 {
+            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            eprintln!(
+                "injector: SendInput 释放修饰键 {:?} 失败（返回 {}，GetLastError={}）——可能被 UIPI 拦截或会话隔离",
+                key, sent, err
+            );
         }
-        let _ = TRUE; // 显式引用，避免 Windows feature 裁剪告警
     }
 }
 

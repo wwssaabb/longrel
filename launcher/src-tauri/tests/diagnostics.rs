@@ -1,6 +1,8 @@
 //! G6 日志与诊断测试（RED → GREEN）。
 //! 硬性验收：诊断包任何位置都不得出现密码明文或 DPAPI blob。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::diagnostics::{
     build_report, export_report, format_timestamp, redact_config, FileLogger, Level,

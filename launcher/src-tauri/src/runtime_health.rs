@@ -12,13 +12,134 @@ use crate::orchestrator::{Component, LaunchPlan};
 use serde::Serialize;
 use std::time::Duration;
 
-/// 端口探测能力。生产实现用真实 TCP 连接，测试用假实现。
+/// 端口探测能力。生产实现查系统监听表（Windows）或真实 TCP 连接（其它平台），
+/// 测试用假实现。
 pub trait PortProbe {
-    /// 端口是否有进程在监听（能建立 TCP 连接即视为在监听）。
+    /// 端口是否有进程在监听。
     fn is_listening(&self, port: u16) -> bool;
 }
 
-/// 真实端口探测器：连本地 127.0.0.1 的端口，短超时（预检/自检都不该卡 UI）。
+/// Windows：用 `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER)` 查 IPv4 + IPv6 监听表，
+/// 返回 (本地端口, 占用进程 PID)。这是一次只读系统调用，不建立连接、不起子进程。
+/// 两个地址族都查：双栈监听可能只出现在 IPv6 表里，只查 v4 会误报未监听。
+#[cfg(windows)]
+fn tcp_listeners() -> Vec<(u16, u32)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+
+    let mut out = Vec::new();
+    unsafe {
+        // IPv4
+        let af = AF_INET as u32;
+        let mut size: u32 = 0;
+        // 第一次调用只为取所需缓冲区大小（返回 ERROR_INSUFFICIENT_BUFFER）。
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            af,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        );
+        if size > 0 {
+            // Vec<u32> 保证 4 字节对齐，与 MIB_TCPTABLE_OWNER_PID 的要求一致。
+            let mut buf: Vec<u32> = vec![0; size as usize / 4 + 1];
+            let ret = GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+            if ret == 0 {
+                let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+                // dwNumEntries 来自系统，仍按缓冲区大小夹一层，防止越界读。
+                let max_rows =
+                    (size as usize).saturating_sub(4) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+                let count = (table.dwNumEntries as usize).min(max_rows);
+                let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+                out.extend(
+                    rows.iter()
+                        // dwLocalPort 低 16 位是网络字节序。
+                        .map(|r| (u16::from_be(r.dwLocalPort as u16), r.dwOwningPid)),
+                );
+            }
+        }
+        // IPv6
+        let af = AF_INET6 as u32;
+        let mut size: u32 = 0;
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            af,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        );
+        if size > 0 {
+            let mut buf: Vec<u32> = vec![0; size as usize / 4 + 1];
+            let ret = GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+            if ret == 0 {
+                let table = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
+                let max_rows = (size as usize).saturating_sub(4)
+                    / std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
+                let count = (table.dwNumEntries as usize).min(max_rows);
+                let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+                out.extend(
+                    rows.iter()
+                        .map(|r| (u16::from_be(r.dwLocalPort as u16), r.dwOwningPid)),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Windows：按 PID 取进程可执行文件名（仅查询权限，不需要 PROCESS_VM_READ）。
+#[cfg(windows)]
+fn process_name(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+    }
+}
+
+/// 真实端口探测器。
+///
+/// - Windows：查监听表（不建立连接，不会在服务端留会话/订阅槽位，也不会因
+///   本机回环被防火墙/策略拦截而误报未监听）；
+/// - 其它平台：保持原来的 127.0.0.1 短超时 TCP 连接。
 pub struct TcpPortProbe {
     timeout: Duration,
 }
@@ -37,22 +158,31 @@ impl Default for TcpPortProbe {
 
 impl PortProbe for TcpPortProbe {
     fn is_listening(&self, port: u16) -> bool {
-        use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-        let addr = ("127.0.0.1", port);
-        let sockaddr = match addr.to_socket_addrs() {
-            Ok(mut addrs) => match addrs.next() {
-                Some(a) => a,
-                None => return false,
-            },
-            Err(_) => return false,
-        };
-        match TcpStream::connect_timeout(&sockaddr, self.timeout) {
-            // 立刻关闭：探测不应在服务端留会话/订阅槽位（尤其 38119 渲染下行）。
-            Ok(stream) => {
-                let _ = stream.shutdown(Shutdown::Both);
-                true
+        #[cfg(windows)]
+        {
+            // 查表是即时的，不需要连接超时；字段保留以兼容构造接口。
+            let _ = self.timeout;
+            tcp_listeners().iter().any(|(p, _)| *p == port)
+        }
+        #[cfg(not(windows))]
+        {
+            use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+            let addr = ("127.0.0.1", port);
+            let sockaddr = match addr.to_socket_addrs() {
+                Ok(mut addrs) => match addrs.next() {
+                    Some(a) => a,
+                    None => return false,
+                },
+                Err(_) => return false,
+            };
+            match TcpStream::connect_timeout(&sockaddr, self.timeout) {
+                // 立刻关闭：探测不应在服务端留会话/订阅槽位（尤其 38119 渲染下行）。
+                Ok(stream) => {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    true
+                }
+                Err(_) => false,
             }
-            Err(_) => false,
         }
     }
 }
@@ -110,6 +240,9 @@ pub struct PortCheck {
     /// 启动前预检：true = 启动前已被占用（冲突）；
     /// 启动后自检：true = 已在监听（正常）。语义见所在报告的阶段说明。
     pub observed: bool,
+    /// N-3：冲突端口的占用进程 "name.exe(PID)"（仅预检冲突时填充）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// 启动前预检报告。
@@ -124,7 +257,27 @@ impl PreflightReport {
         self.conflicts.is_empty()
     }
 
-    /// 供 UI 直接展示的一句话提示。无冲突返回空串。
+    /// N-3：Windows 下反查冲突端口的占用进程（PID + 进程名），
+    /// 让用户知道"被谁占了、怎么关"。查不到保持 None，不阻塞预检。
+    /// 2026-12-20：改为查 TCP 监听表 + `QueryFullProcessImageNameW`，
+    /// 不再每次预检拉起 netstat/tasklist 两个子进程（GUI 下也不再闪黑框）。
+    #[cfg(windows)]
+    fn enrich_owners(&mut self) {
+        let listeners = tcp_listeners();
+        for conflict in self.conflicts.iter_mut() {
+            let Some((_, pid)) = listeners.iter().find(|(port, _)| *port == conflict.port) else {
+                continue;
+            };
+            if let Some(name) = process_name(*pid) {
+                conflict.owner = Some(format!("{}({})", name, pid));
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn enrich_owners(&mut self) {}
+
+    /// 供 UI 直接展示的一句话。无冲突返回空串。
     pub fn warning_text(&self) -> String {
         if self.conflicts.is_empty() {
             return String::new();
@@ -132,7 +285,13 @@ impl PreflightReport {
         let parts: Vec<String> = self
             .conflicts
             .iter()
-            .map(|c| format!("{}:{}（{}）", c.component.exe_name(), c.port, c.purpose))
+            .map(|c| match &c.owner {
+                Some(owner) => format!(
+                    "端口 {}（{}）被 {} 占用，可在任务管理器结束它",
+                    c.port, c.purpose, owner
+                ),
+                None => format!("端口 {}（{}）被其它程序占用", c.port, c.purpose),
+            })
             .collect();
         format!(
             "启动前发现端口已被其它程序占用：{}。这些功能可能无法启动；请关闭占用程序后重试。",
@@ -161,9 +320,12 @@ pub fn preflight(
             port: expected.port,
             purpose: expected.purpose,
             observed: true,
+            owner: None,
         })
         .collect();
-    PreflightReport { conflicts }
+    let mut report = PreflightReport { conflicts };
+    report.enrich_owners();
+    report
 }
 
 /// 启动后自检报告。
@@ -213,6 +375,7 @@ pub fn check_ports(plan: &LaunchPlan, probe: &dyn PortProbe) -> HealthReport {
             port: expected.port,
             purpose: expected.purpose,
             observed: probe.is_listening(expected.port),
+            owner: None,
         })
         .collect();
     let mut not_listening: Vec<Component> = ports
@@ -396,6 +559,7 @@ pub fn feature_status(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use crate::config::AppConfig;
     use crate::orchestrator::build_launch_plan;
@@ -584,5 +748,38 @@ mod tests {
         assert!(probe.is_listening(port), "真实监听端口必须被探测到");
         drop(listener);
         assert!(!probe.is_listening(port), "监听关闭后必须探测为未监听");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listener_table_reports_real_port_and_owner_pid() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pid = std::process::id();
+        assert!(
+            tcp_listeners()
+                .iter()
+                .any(|(p, owner)| *p == port && *owner == pid),
+            "监听表应包含刚绑定的端口与当前进程 PID"
+        );
+        let name = process_name(pid).expect("应能取到当前进程的可执行文件名");
+        assert!(!name.is_empty());
+        // IPv6 监听（双栈服务可能只出现在 v6 表里）；系统没开 IPv6 就跳过。
+        if let Ok(v6) = TcpListener::bind("[::1]:0") {
+            let port6 = v6.local_addr().unwrap().port();
+            assert!(
+                tcp_listeners()
+                    .iter()
+                    .any(|(p, owner)| *p == port6 && *owner == pid),
+                "IPv6 监听也应被查表发现"
+            );
+            drop(v6);
+        }
+        drop(listener);
+        assert!(
+            !tcp_listeners().iter().any(|(p, _)| *p == port),
+            "关闭监听后端口必须从表中消失"
+        );
     }
 }

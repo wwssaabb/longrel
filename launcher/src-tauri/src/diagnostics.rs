@@ -124,12 +124,13 @@ impl FileLogger {
     }
 
     /// 追加一条日志。轮转在写入前完成，当前文件不超过 max_bytes + 单行长度。
+    /// P2-33：落盘前统一脱敏（password=/token=/密码= 等形态），纵深防御。
     pub fn log(&self, level: Level, target: &str, message: &str) -> std::io::Result<()> {
         let entry = LogEntry {
             ts: format_timestamp(now_secs()),
             level,
             target: target.to_string(),
-            message: message.to_string(),
+            message: sanitize_log_line(message, None),
         };
         let line = entry.render();
         std::fs::create_dir_all(&self.dir)?;
@@ -276,8 +277,10 @@ pub fn build_report(
         system: SystemInfo {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
+            // P2-32：只保留文件名，不泄露完整安装路径（含用户名/磁盘结构）
             executable: std::env::current_exe()
-                .map(|p| p.to_string_lossy().to_string())
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                 .unwrap_or_default(),
         },
         config: redact_config(config),

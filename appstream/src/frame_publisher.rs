@@ -19,6 +19,7 @@
 use std::io;
 use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,10 @@ pub trait FrameCodec {
 
     /// 把一帧编成线上 payload。宽高/DPI 由帧头另外携带，payload 只需承载像素数据。
     fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError>;
+
+    /// N-13：自适应码率的降质入口。默认 no-op（直通编码器没有质量概念）。
+    /// 发布循环按 AIMD 调整质量后调用；有损编码器（JPEG）覆写并 clamp。
+    fn set_quality(&mut self, _quality: u8) {}
 }
 
 /// 未压缩 BGRA8 直通。
@@ -109,6 +114,8 @@ pub struct JpegCodec {
     quality: u8,
     /// 高亮框颜色（共享原子，改色即时生效）；None = 不画框。
     border: Option<crate::frame_view::BorderColor>,
+    /// 缩放后的 RGB 缓冲：跨帧复用容量，避免每帧分配数 MB（见 downscale_bgra_into）。
+    rgb: Vec<u8>,
 }
 
 /// 与渲染端默认值保持一致，避免"采集端编小了、渲染端还想放大"的无意义损失。
@@ -121,6 +128,7 @@ impl JpegCodec {
             max_width: max_width.max(1),
             quality: quality.clamp(1, 100),
             border: None,
+            rgb: Vec::new(),
         }
     }
 
@@ -134,6 +142,7 @@ impl JpegCodec {
             max_width: max_width.max(1),
             quality: quality.clamp(1, 100),
             border: Some(border),
+            rgb: Vec::new(),
         }
     }
 }
@@ -173,29 +182,29 @@ impl FrameCodec for JpegCodec {
         "jpeg"
     }
 
+    /// N-13：自适应码率入口。质量被 clamp 在 [1,100]，由 AIMD 控制器保证
+    /// 语义区间 [40,90]，这里只做最后一道合法性守卫。
+    fn set_quality(&mut self, quality: u8) {
+        self.quality = quality.clamp(1, 100);
+    }
+
     fn encode(&mut self, frame: &FramePixels) -> Result<EncodedFrame, CodecError> {
-        let mut scaled = crate::frame_view::downscale_bgra(
+        let (out_w, out_h) = crate::frame_view::downscale_bgra_into(
             &frame.bgra,
             frame.width,
             frame.height,
             self.max_width,
+            &mut self.rgb,
         )
         .map_err(|_| CodecError::InvalidFrame)?;
         // 高亮框画在 JPEG 编码之前：随画面传到对端，且改色下一帧生效。
         // 4px 是 JPEG(q70) 压缩后仍醒目的宽度（1-2px 会被压成一条虚线）。
         if let Some(border) = &self.border {
             let color = border.load(std::sync::atomic::Ordering::Relaxed);
-            crate::frame_view::draw_border_rgb(
-                &mut scaled.rgb,
-                scaled.width,
-                scaled.height,
-                color,
-                4,
-            );
+            crate::frame_view::draw_border_rgb(&mut self.rgb, out_w, out_h, color, 4);
         }
-        let jpeg =
-            crate::frame_view::encode_jpeg(&scaled.rgb, scaled.width, scaled.height, self.quality)
-                .map_err(|_| CodecError::InvalidFrame)?;
+        let jpeg = crate::frame_view::encode_jpeg(&self.rgb, out_w, out_h, self.quality)
+            .map_err(|_| CodecError::InvalidFrame)?;
         let limit = MAX_FRAME_BYTES as usize;
         if jpeg.len() > limit {
             return Err(CodecError::TooLarge {
@@ -205,8 +214,8 @@ impl FrameCodec for JpegCodec {
         }
         Ok(EncodedFrame {
             payload: jpeg,
-            width: scaled.width,
-            height: scaled.height,
+            width: out_w,
+            height: out_h,
             codec: PayloadCodec::Jpeg,
         })
     }
@@ -246,6 +255,12 @@ pub struct PublisherStats {
     pub dropped_codec: u64,
     /// 成功写出的 payload 总字节数（不含 36B 帧头）。
     pub bytes: u64,
+    /// 成功发出帧的编码耗时累计（毫秒）。
+    pub encode_ms: u64,
+    /// 单帧编码耗时峰值（毫秒）。
+    pub encode_ms_max: u64,
+    /// 成功发出帧的写出耗时累计（毫秒）。
+    pub send_ms: u64,
 }
 
 /// 帧发布器：一条 TCP 连接 + 单调 seq。
@@ -283,6 +298,17 @@ impl FramePublisher {
         self.seq
     }
 
+    /// P1-13：重连后恢复 seq。对端看到的 seq 必须跨连接连续，
+    /// 否则渲染端会把重连后的帧当成"跳号"而弃用。
+    pub fn restore_seq(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
+    /// P1-13：重连后继承旧连接的累计统计（sent/bytes/丢弃计数不归零）。
+    pub fn restore_stats(&mut self, stats: PublisherStats) {
+        self.stats = stats;
+    }
+
     pub fn stats(&self) -> PublisherStats {
         self.stats
     }
@@ -309,6 +335,17 @@ impl FramePublisher {
                 return Err(PublishError::Codec(e));
             }
         };
+        self.send_encoded(window_id, dpi, encoded)
+    }
+
+    /// 发送**已编码好**的帧。N-11 起编码由发布循环的独立编码线程完成，
+    /// 发布循环只负责组头 + 写出；本入口供其直接使用编码结果。
+    fn send_encoded(
+        &mut self,
+        window_id: WindowId,
+        dpi: u32,
+        encoded: EncodedFrame,
+    ) -> Result<(), PublishError> {
         // 编码器已保证不超过 MAX_FRAME_BYTES（32 MiB），u32 一定装得下。
         let seq = self.seq + 1;
         let header = FrameHeader {
@@ -331,6 +368,18 @@ impl FramePublisher {
             Err(e) => Err(PublishError::Io(e)),
         }
     }
+
+    /// N-13：编码失败计数（编码线程回报 Err 时由发布循环调用）。
+    pub fn record_dropped_codec(&mut self) {
+        self.stats.dropped_codec += 1;
+    }
+
+    /// 记录一帧成功发出时的编码/写出耗时（毫秒）。
+    fn record_timing(&mut self, encode_ms: u64, send_ms: u64) {
+        self.stats.encode_ms += encode_ms;
+        self.stats.encode_ms_max = self.stats.encode_ms_max.max(encode_ms);
+        self.stats.send_ms += send_ms;
+    }
 }
 
 /// 发布循环配置。
@@ -344,39 +393,209 @@ pub struct PublishConfig {
     pub min_interval: Option<Duration>,
 }
 
+/// P1-13：发布遇到 Io 错误时的最大重连次数。指数退避后仍未恢复，
+/// 降级为显式错误状态上抛（不再静默继续，也不再永久黑屏）。
+const MAX_IO_RECONNECTS: u32 = 5;
+/// 重连退避基数：300ms → 300/600/1200/2400/4800ms，总等待约 9.3s。
+const RECONNECT_BACKOFF_BASE: Duration = Duration::from_millis(300);
+
+/// N-13：AIMD 自适应码率参数。降质比掉帧体验好（模糊能忍、卡顿不能忍）。
+/// 连续 N 帧发送耗时超过 X ms → quality -5；连续 M 帧稳定 → quality +2。
+const AIMD_SLOW_MS: u64 = 100;
+const AIMD_SLOW_STREAK: u32 = 3;
+const AIMD_STABLE_STREAK: u32 = 10;
+const AIMD_QUALITY_MIN: u8 = 40;
+
+/// N-13：AIMD 调整一步。返回调整后的质量。
+/// `ceiling` 是用户画质档位对应的质量上限：稳定时只能回升到档位本身，
+/// 绝不能把 smooth(55)/balanced(70) 悄悄抬到 90 覆盖用户选择。
+fn aimd_adjust(quality: &mut i16, delta: i16, ceiling: u8) -> u8 {
+    let hi = ceiling.max(AIMD_QUALITY_MIN) as i16;
+    *quality = (*quality + delta).clamp(AIMD_QUALITY_MIN as i16, hi);
+    *quality as u8
+}
+
+/// 编码线程回报结果的最长等待时间。编码线程用 catch_unwind 兜底，
+/// 正常不会走到超时；超时返回 Err 而不是永久挂起。
+const ENCODE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// N-4：AIMD 起始质量对齐画质档位（smooth 55 / balanced 70 / crisp 85），
+/// 与采集端 encode_config 的档位参数同源（环境变量 LONGREL_IMAGE_QUALITY）。
+fn initial_quality_from_tier() -> u8 {
+    let tier = ["LONGREL_IMAGE_QUALITY", "LONGRELK_IMAGE_QUALITY"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "balanced".to_string());
+    match tier.trim().to_ascii_lowercase().as_str() {
+        "smooth" => 55,
+        "crisp" => 85,
+        _ => DEFAULT_JPEG_QUALITY,
+    }
+}
+
+/// N-11：编码线程与发布循环之间的任务（帧 / 停止哨兵）。
+enum EncoderJob {
+    Frame(FramePixels),
+    Stop,
+}
+
+/// 编码任务通道（发布循环 → 编码线程）。
+type JobPipe = Arc<(Mutex<Option<EncoderJob>>, Condvar)>;
+
+/// 编码结果 + 本次编码耗时（毫秒）。
+type EncodedResult = (Result<EncodedFrame, ()>, u64);
+
+/// 编码结果通道（编码线程 → 发布循环）。
+type ResultPipe = Arc<(Mutex<Option<EncodedResult>>, Condvar)>;
+
+/// N-11：发布循环退出时通知编码线程收尾（任何 return 路径都经 Drop 触发）。
+struct EncoderStopper {
+    job: JobPipe,
+}
+
+impl Drop for EncoderStopper {
+    fn drop(&mut self) {
+        *self.job.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(EncoderJob::Stop);
+        self.job.1.notify_all();
+    }
+}
+
+/// 等待编码线程交出结果（带超时；锁中毒也继续取，不让 panic 连带挂死发布线程）。
+fn wait_encoded(
+    result_pipe: &(Mutex<Option<EncodedResult>>, Condvar),
+) -> io::Result<EncodedResult> {
+    let deadline = Instant::now() + ENCODE_WAIT_TIMEOUT;
+    let mut guard = result_pipe.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(result) = guard.take() {
+            return Ok(result);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "编码线程 30 秒内没有返回结果（画面发布已停止）",
+            ));
+        }
+        let (next, _) = result_pipe
+            .1
+            .wait_timeout(guard, deadline - now)
+            .unwrap_or_else(|e| e.into_inner());
+        guard = next;
+    }
+}
+
 /// 从 channel 取帧并发布，直到发送端全部 drop。
 ///
-/// 返回 `Ok(stats)` 表示正常收尾；建连失败返回 `Err`（由调用方决定是否重试，
-/// 本模块不做隐式重连——静默重试会掩盖"对端没起来"这类真实故障）。
+/// 返回 `Ok(stats)` 表示正常收尾；建连失败返回 `Err`。
+///
+/// P1-13：发布遇到 `PublishError::Io` 不再直接放弃——做有限次重连
+/// （指数退避，上限 `MAX_IO_RECONNECTS` 次），重连成功后 seq 连续恢复、
+/// 继续发布；全部失败才降级为显式错误状态上抛。网络抖一次不再永久黑屏。
+///
+/// N-11：编码在独立线程完成，并与"等下一拍"的节拍等待**重叠**：
+/// 取到最新帧后立刻交给编码线程，再等 `min_interval` 到点；等待期间编码线程
+/// 完成这一帧，同时继续把新到的帧收进 `pending`（下一拍发送）。这样编码耗时
+/// 不再叠加在帧间隔之上（33ms + 10ms ⇒ 23fps 的问题），也不会像旧写法那样
+/// 用固定 `sleep` 让编码空等。编码结果等待有 30 秒超时、编码线程 panic 由
+/// `catch_unwind` 兜底，不会因为编码异常让发布线程永久挂起。
+///
+/// N-13：简单 AIMD——按发送耗时与 Io 频率调整编码质量，下限 40，上限为
+/// **用户画质档位**（smooth 55 / balanced 70 / crisp 85）。网络差时降质而不是
+/// 干丢帧（模糊能忍、卡顿不能忍），网络恢复时只回升到档位本身，不覆盖用户选择。
 ///
 /// 每轮的处理顺序是**先丢旧保新、再对上节拍**：
 /// 1. 阻塞取到一帧后，把队列里剩余帧全部吸干，只保留最新一帧（被顶掉的计入
 ///    `dropped_stale`）——实时画面只关心"现在长什么样"。
-/// 2. 离上一帧发出还不到 `min_interval` 时**等到点再发**，而不是把这一帧丢掉。
-///
-/// 为什么不是"间隔不够就丢"（2026-12-07 实测）：60Hz 的动画窗口，采集端稳定
-/// 出 55 帧/秒，但丢掉一帧后要再等到下一帧才够间隔，速率被量化成 1/3——
-/// 目标 30 fps 实跑 18.3 fps（收到 109 帧、发出 37 帧）。改成按节拍发送后，
-/// 每个节拍发的都是当时最新的一帧，速率就是 1/interval。
-pub fn publish_frames<C: FrameCodec>(
+/// 2. 离上一帧发出还不到 `min_interval` 时**等到点再发**，而不是把这一帧丢掉；
+///    等待期间新到的帧进入 `pending`，下一拍再处理。
+pub fn publish_frames<C: FrameCodec + Send + 'static>(
     cfg: PublishConfig,
     rx: Receiver<FramePixels>,
-    mut codec: C,
+    codec: C,
 ) -> io::Result<PublisherStats> {
     let mut publisher = FramePublisher::connect(cfg.endpoint, Duration::from_secs(3))?;
     let mut last_sent: Option<Instant> = None;
     // 采集/限速的真实分布只在发布端看得见，量「帧率低」时靠这条日志定位：
-    // LONGREL_PUB_STATS=1 时每 2 秒打一行，分别是「取到多少帧、发出去多少、
-    // 被限速丢多少、被积压顶掉多少」。
+    // 默认每 10 秒打一行（子进程 stdout/stderr 由启动器落盘到 logs/<exe>.log），
+    // LONGREL_PUB_STATS=1 时改为每 2 秒一行，便于现场调参。
     let stats_log = std::env::var_os("LONGREL_PUB_STATS").is_some();
+    let report_interval = if stats_log {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(10)
+    };
     let mut last_report = Instant::now();
     let mut recv_total: u64 = 0;
+    // 上个报告点的累计值：用于算区间帧率与区间平均编码/写出耗时。
+    let mut report_sent: u64 = 0;
+    let mut report_encode_ms: u64 = 0;
+    let mut report_send_ms: u64 = 0;
+    let mut report_recv: u64 = 0;
+
+    // N-4/N-13：AIMD 起始质量对齐画质档位（见 initial_quality_from_tier）。
+    let initial_quality = initial_quality_from_tier();
+
+    // N-11：编码任务槽（发布循环每拍只提交一帧，并等它的结果再进入下一拍）。
+    let job_pipe: JobPipe = Arc::new((Mutex::new(None), Condvar::new()));
+    let result_pipe: ResultPipe = Arc::new((Mutex::new(None), Condvar::new()));
+    // N-13：AIMD 质量通道。编码线程每帧编前读取；发布循环只写这一个 cell。
+    let quality_cell: Arc<Mutex<u8>> = Arc::new(Mutex::new(initial_quality));
+    let encoder_jobs = Arc::clone(&job_pipe);
+    let encoder_results = Arc::clone(&result_pipe);
+    let encoder_quality = Arc::clone(&quality_cell);
+    thread::spawn(move || {
+        let mut codec = codec;
+        loop {
+            // 取待编码任务（Stop 哨兵 ⇒ 收尾退出）。锁中毒时继续取，避免连带挂死。
+            let job = {
+                let mut g = encoder_jobs.0.lock().unwrap_or_else(|e| e.into_inner());
+                while g.is_none() {
+                    g = encoder_jobs.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                g.take().expect("循环条件保证有任务")
+            };
+            let frame = match job {
+                EncoderJob::Frame(f) => f,
+                EncoderJob::Stop => break,
+            };
+            // N-13：编前应用最新质量（降质对下一帧即生效）。
+            let quality = *encoder_quality.lock().unwrap_or_else(|e| e.into_inner());
+            codec.set_quality(quality);
+            // 编码器 panic 不能带走发布线程：捕获后按"本帧编码失败"回报。
+            let encode_start = Instant::now();
+            let res =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| codec.encode(&frame)))
+                    .unwrap_or_else(|_| {
+                        eprintln!("[pub] 编码线程 panic，已丢弃当前帧并继续");
+                        Err(CodecError::InvalidFrame)
+                    })
+                    .map_err(|_| ());
+            let encode_ms = encode_start.elapsed().as_millis() as u64;
+            *encoder_results.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((res, encode_ms));
+            encoder_results.1.notify_all();
+        }
+    });
+    let _encoder_stopper = EncoderStopper {
+        job: Arc::clone(&job_pipe),
+    };
+
+    // N-13：AIMD 状态。ceiling = 用户档位质量：稳定时最多回升到这里。
+    let mut quality: i16 = initial_quality as i16;
+    let quality_ceiling = initial_quality;
+    let mut slow_streak: u32 = 0;
+    let mut stable_streak: u32 = 0;
+    // 等待节拍期间收到的最新帧，留到下一拍处理。
+    let mut pending: Option<FramePixels> = None;
 
     loop {
-        // 采集端全部 drop ⇒ ChannelClosed，正常收尾。
-        let mut latest = match rx.recv() {
-            Ok(f) => f,
-            Err(_) => break,
+        // 采集端全部 drop 且没有待处理帧 ⇒ 正常收尾。
+        let mut latest = match pending.take() {
+            Some(f) => f,
+            None => match rx.recv() {
+                Ok(f) => f,
+                Err(_) => break,
+            },
         };
         recv_total += 1;
 
@@ -396,59 +615,150 @@ pub fn publish_frames<C: FrameCodec>(
             }
         }
 
+        // N-11：立刻交给编码线程，让它与下面的节拍等待并行；不等编码结果。
+        *job_pipe.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(EncoderJob::Frame(latest));
+        job_pipe.1.notify_one();
+
         // 对上节拍：等到下一拍再发，而不是把刚取到的这一帧丢掉。
-        // 睡醒后先补吸一次队列，保证发出去的是"现在"的画面，不是睡前那帧。
+        // 等待期间继续收帧进 pending（下一拍发），编码线程同时在工作。
         if let (Some(interval), Some(prev)) = (cfg.min_interval, last_sent) {
-            let due = prev + interval;
-            let now = Instant::now();
-            if now < due {
-                thread::sleep(due - now);
-                while let Ok(f) = rx.try_recv() {
-                    latest = f;
-                    publisher.record_dropped_stale();
+            let deadline = prev + interval;
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                match rx.recv_timeout(deadline - now) {
+                    Ok(f) => {
+                        recv_total += 1;
+                        if pending.is_some() {
+                            publisher.record_dropped_stale();
+                        }
+                        pending = Some(f);
+                        while let Ok(newer) = rx.try_recv() {
+                            publisher.record_dropped_stale();
+                            pending = Some(newer);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        sender_gone = true;
+                        break;
+                    }
                 }
             }
         }
-        // 节拍以「这一拍开始发送的时刻」为准，不能等编码完再记：
-        // 从编码完成算间隔会把编码耗时叠在间隔之上（33ms + 10ms ⇒ 只有 23 fps）。
-        let slot = Instant::now();
-        match publisher.publish(cfg.window_id, cfg.dpi, &latest, &mut codec) {
-            Ok(()) => last_sent = Some(slot),
+
+        // 等这一帧的编码结果（编码与节拍等待重叠；带超时，panic 已兜底）。
+        let (encoded, encode_ms) = wait_encoded(&result_pipe)?;
+        // 节拍以「这一拍开始发送的时刻」为准：从发送完成再算间隔，会把写出耗时
+        // 叠进间隔里（33ms 间隔 + 10ms 写 ⇒ 实际只有 23 fps）。
+        let send_start = Instant::now();
+        match encoded {
+            Ok(encoded) => match publisher.send_encoded(cfg.window_id, cfg.dpi, encoded) {
+                Ok(()) => {
+                    last_sent = Some(send_start);
+                    let send_ms = send_start.elapsed().as_millis() as u64;
+                    publisher.record_timing(encode_ms, send_ms);
+                    // N-13：发送耗时稳定 → 缓慢升质；连续慢拍 → 降质。
+                    let dt_ms = send_ms;
+                    if dt_ms > AIMD_SLOW_MS {
+                        slow_streak += 1;
+                        stable_streak = 0;
+                        if slow_streak >= AIMD_SLOW_STREAK {
+                            let q = aimd_adjust(&mut quality, -5, quality_ceiling);
+                            *quality_cell.lock().unwrap_or_else(|e| e.into_inner()) = q;
+                            slow_streak = 0;
+                        }
+                    } else {
+                        stable_streak += 1;
+                        slow_streak = 0;
+                        if stable_streak >= AIMD_STABLE_STREAK {
+                            let q = aimd_adjust(&mut quality, 2, quality_ceiling);
+                            *quality_cell.lock().unwrap_or_else(|e| e.into_inner()) = q;
+                            stable_streak = 0;
+                        }
+                    }
+                }
+                // P1-13：连接坏了 → 有限次重连（指数退避），上限后显式报错。
+                Err(PublishError::Io(e)) => {
+                    // N-13：Io 频率也降质（网络差先模糊，别黑屏）。
+                    let q = aimd_adjust(&mut quality, -5, quality_ceiling);
+                    *quality_cell.lock().unwrap_or_else(|e| e.into_inner()) = q;
+                    let mut reconnected = false;
+                    for attempt in 0..MAX_IO_RECONNECTS {
+                        let delay = (RECONNECT_BACKOFF_BASE * 2u32.saturating_pow(attempt))
+                            .min(Duration::from_secs(8));
+                        thread::sleep(delay);
+                        match FramePublisher::connect(cfg.endpoint, Duration::from_secs(3)) {
+                            Ok(mut p) => {
+                                // seq 跨连接连续，渲染端不会把重连后的帧当跳号；
+                                // 统计也必须继承，否则诊断/日志里的已发帧数归零失真。
+                                p.restore_seq(publisher.seq());
+                                p.restore_stats(publisher.stats());
+                                publisher = p;
+                                reconnected = true;
+                                eprintln!(
+                                    "[pub] 帧通道断开，第 {}/{} 次重连成功（已发 {} 帧）",
+                                    attempt + 1,
+                                    MAX_IO_RECONNECTS,
+                                    publisher.stats().sent
+                                );
+                                break;
+                            }
+                            Err(_) => {
+                                // 对端仍未起来：继续退避重试。
+                            }
+                        }
+                    }
+                    if !reconnected {
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!(
+                                "帧通道发送失败（已发 {} 帧，重连 {} 次仍失败）：{}",
+                                publisher.stats().sent,
+                                MAX_IO_RECONNECTS,
+                                e
+                            ),
+                        ));
+                    }
+                }
+                // send_encoded 只做写出，不会产生 Codec 错误；穷尽性占位。
+                Err(PublishError::Codec(_)) => {}
+            },
             // 这一帧编码不合格：丢弃即可，连接仍然有效。
-            Err(PublishError::Codec(_)) => {}
-            // 连接坏了：如实上抛，不假装还在发布。
-            Err(PublishError::Io(e)) => {
-                return Err(io::Error::new(
-                    e.kind(),
-                    format!(
-                        "帧通道发送失败（已发 {} 帧）：{}",
-                        publisher.stats().sent,
-                        e
-                    ),
-                ));
-            }
+            Err(()) => publisher.record_dropped_codec(),
         }
 
         if sender_gone {
             break;
         }
 
-        if stats_log && last_report.elapsed() >= Duration::from_secs(2) {
+        let elapsed = last_report.elapsed();
+        if elapsed >= report_interval {
             let s = publisher.stats();
+            let sent_delta = s.sent.saturating_sub(report_sent);
+            let encode_delta = s.encode_ms.saturating_sub(report_encode_ms);
+            let send_delta = s.send_ms.saturating_sub(report_send_ms);
+            let recv_delta = recv_total.saturating_sub(report_recv);
             eprintln!(
-                "[pub] 收到={} 发出={} 限速丢={} 积压丢={} 编码丢={} 均帧={}KB",
-                recv_total,
+                "[pub] 收帧 {:.1}/s 发出={} 限速丢={} 积压丢={} 编码丢={} 均帧={}KB 质量={} 编码均={:.1}ms 编码峰={}ms 发送均={:.1}ms",
+                recv_delta as f64 / elapsed.as_secs_f64(),
                 s.sent,
                 s.dropped_rate,
                 s.dropped_stale,
                 s.dropped_codec,
-                if s.sent > 0 {
-                    s.bytes / s.sent / 1024
-                } else {
-                    0
-                }
+                s.bytes.checked_div(s.sent).unwrap_or(0) / 1024,
+                *quality_cell.lock().unwrap_or_else(|e| e.into_inner()),
+                encode_delta as f64 / sent_delta.max(1) as f64,
+                s.encode_ms_max,
+                send_delta as f64 / sent_delta.max(1) as f64,
             );
             last_report = Instant::now();
+            report_sent = s.sent;
+            report_encode_ms = s.encode_ms;
+            report_send_ms = s.send_ms;
+            report_recv = recv_total;
         }
     }
     Ok(publisher.stats())
@@ -462,6 +772,8 @@ mod tests {
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread;
+
+    type GotFrames = Arc<Mutex<Vec<(FrameHeader, Vec<u8>)>>>;
 
     /// 测试用：把 listener 的实际地址包成端点（端口由系统分配，不能用默认 38118）。
     fn endpoint_of(addr: std::net::SocketAddr) -> FrameEndpoint {
@@ -540,7 +852,7 @@ mod tests {
     fn published_frames_are_readable_by_frame_reader() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let got: Arc<Mutex<Vec<(FrameHeader, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let got: GotFrames = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&got);
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -750,11 +1062,53 @@ mod tests {
     }
 
     #[test]
+    fn aimd_respects_tier_ceiling_and_floor() {
+        // smooth 档位 ceiling=55：稳定时只能停在 55，不能悄悄升到 90。
+        let mut q = 55i16;
+        for _ in 0..20 {
+            assert_eq!(aimd_adjust(&mut q, 2, 55), 55);
+        }
+        // 降质可以低于档位，但不低于 40。
+        assert_eq!(aimd_adjust(&mut q, -5, 55), 50);
+        assert_eq!(aimd_adjust(&mut q, -5, 55), 45);
+        assert_eq!(aimd_adjust(&mut q, -5, 55), 40);
+        assert_eq!(aimd_adjust(&mut q, -5, 55), 40);
+        // balanced / crisp 同样以档位为上限，且能回升到档位。
+        let mut q = 60i16;
+        assert_eq!(aimd_adjust(&mut q, 2, 70), 62);
+        for _ in 0..10 {
+            aimd_adjust(&mut q, 2, 70);
+        }
+        assert_eq!(q, 70);
+    }
+
+    #[test]
     fn jpeg_codec_never_upscales() {
         // 源比目标窄：不放大（放大只会让文字发虚、白涨带宽）。
         let mut codec = JpegCodec::new(1920, 70);
         let out = codec.encode(&frame(64, 32)).unwrap();
         assert_eq!((out.width, out.height), (64, 32));
+    }
+
+    #[test]
+    fn jpeg_codec_reuses_rgb_buffer_and_output_is_identical() {
+        let mut codec = JpegCodec::new(64, 70);
+        let src = frame(128, 64);
+        let first = codec.encode(&src).unwrap();
+        let capacity_after_first = codec.rgb.capacity();
+        assert_eq!(codec.rgb.len(), 64 * 32 * 3);
+        let second = codec.encode(&src).unwrap();
+        assert_eq!(
+            codec.rgb.capacity(),
+            capacity_after_first,
+            "第二帧必须复用已有 RGB 缓冲容量，不再重新分配"
+        );
+        assert_eq!(first.payload, second.payload, "复用缓冲不能改变编码结果");
+        assert_eq!(
+            codec.rgb.len(),
+            64 * 32 * 3,
+            "每帧先清空再写，缓冲不能越积越长"
+        );
     }
 
     /// 线上形状：帧头必须是编码后的尺寸 + JPEG 编码标记。
@@ -763,7 +1117,7 @@ mod tests {
     fn published_frame_carries_jpeg_codec_and_scaled_dims() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let got: Arc<Mutex<Vec<(FrameHeader, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let got: GotFrames = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&got);
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

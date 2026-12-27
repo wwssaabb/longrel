@@ -30,7 +30,10 @@ pub struct SessionArbiter {
     pub mounted: Option<WindowId>,
     /// KVM 整屏座位（RemoteFull 时 >0）。
     full_seat: u8,
-    last_seq: u64,
+    /// 焦点事件（app_focus）的独立 seq 水位（P1-6：不得与 KVM 热键水位共用）。
+    focus_seq: u64,
+    /// KVM 热键（switch/switch_to）的独立 seq 水位。
+    kvm_seq: u64,
 }
 
 impl Default for SessionArbiter {
@@ -45,29 +48,36 @@ impl SessionArbiter {
             mode: SessionMode::Local,
             mounted: None,
             full_seat: 0,
-            last_seq: 0,
+            focus_seq: 0,
+            kvm_seq: 0,
         }
     }
 
     /// 焦点进入映射窗口 → RemoteApp（仅当不在 RemoteFull）。
     /// 返回是否发生状态变化。seq 去重保护重发的焦点事件。
+    ///
+    /// P1-7：拒绝路径零副作用——所有"返回 false"的分支（重复 seq、RemoteFull、
+    /// 幂等重发）都不写任何状态，状态只在真正发生迁移时写。
     pub fn focus_enter(&mut self, seq: u64, window_id: WindowId) -> bool {
-        if seq <= self.last_seq || self.mode == SessionMode::RemoteFull {
+        if seq <= self.focus_seq || self.mode == SessionMode::RemoteFull {
             return false;
         }
-        self.last_seq = seq;
+        // 幂等重发：已是 RemoteApp 且挂载同一窗口 → 无状态变化，零副作用。
+        if self.mode == SessionMode::RemoteApp && self.mounted == Some(window_id) {
+            return false;
+        }
+        self.focus_seq = seq;
         self.mounted = Some(window_id);
-        let changed = self.mode != SessionMode::RemoteApp;
         self.mode = SessionMode::RemoteApp;
-        changed
+        true
     }
 
     /// 焦点离开映射窗口 → Local（仅当当前在 RemoteApp）。
     pub fn focus_leave(&mut self, seq: u64) -> bool {
-        if seq <= self.last_seq || self.mode != SessionMode::RemoteApp {
+        if seq <= self.focus_seq || self.mode != SessionMode::RemoteApp {
             return false;
         }
-        self.last_seq = seq;
+        self.focus_seq = seq;
         self.mounted = None;
         self.mode = SessionMode::Local;
         true
@@ -76,10 +86,10 @@ impl SessionArbiter {
     /// KVM 热键切到整屏 → RemoteFull，暂停 appstream 输入。
     /// `seat` 为 KVM 目标座位（0 = 回本机）。
     pub fn kvm_switch(&mut self, seq: u64, seat: u8) -> bool {
-        if seq <= self.last_seq {
+        if seq <= self.kvm_seq {
             return false;
         }
-        self.last_seq = seq;
+        self.kvm_seq = seq;
         if seat == 0 {
             self.mode = SessionMode::Local;
             self.full_seat = 0;
@@ -92,6 +102,12 @@ impl SessionArbiter {
 
     pub fn full_seat(&self) -> u8 {
         self.full_seat
+    }
+
+    /// 新的控制会话（Deskflow hook 重启会从 seq=1 重新计数）到来时重置 KVM 水位。
+    /// 焦点事件水位不受影响：两条通道互不干扰。
+    pub fn reset_kvm_seq(&mut self) {
+        self.kvm_seq = 0;
     }
 
     /// 输入门控：RemoteFull 下丢弃 appstream 输入，避免双路注入。
@@ -227,6 +243,32 @@ mod tests {
         assert!(a.focus_enter(5, WindowId(7)));
         assert!(!a.focus_enter(5, WindowId(8)));
         assert_eq!(a.mounted, Some(WindowId(7)));
+    }
+
+    #[test]
+    fn kvm_switch_watermark_is_isolated_from_focus_events() {
+        // P1-6：KVM 热键 seq=100/101 不得让之后 seq=5 的焦点事件被判过期。
+        let mut a = SessionArbiter::new();
+        assert!(a.kvm_switch(100, 1));
+        assert_eq!(a.mode, SessionMode::RemoteFull);
+        assert!(a.kvm_switch(101, 0));
+        assert!(a.focus_enter(5, WindowId(7)), "焦点水位必须独立于 KVM 水位");
+        assert_eq!(a.mode, SessionMode::RemoteApp);
+        // 反向同理：焦点 seq=50 不得阻塞 KVM switch seq=10。
+        let mut b = SessionArbiter::new();
+        assert!(b.focus_enter(50, WindowId(7)));
+        assert!(b.kvm_switch(10, 2));
+        assert_eq!(b.mode, SessionMode::RemoteFull);
+    }
+
+    #[test]
+    fn reset_kvm_seq_allows_new_controller_session_to_start_from_one() {
+        let mut a = SessionArbiter::new();
+        assert!(a.kvm_switch(50, 1));
+        assert!(!a.kvm_switch(1, 0), "旧会话的 seq 回绕应先被拒绝");
+        a.reset_kvm_seq();
+        assert!(a.kvm_switch(1, 0), "重置后新会话必须能重新从 1 开始");
+        assert_eq!(a.mode, SessionMode::Local);
     }
 
     #[test]

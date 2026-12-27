@@ -139,6 +139,11 @@ impl<S: ProcessSpawner> Supervisor<S> {
     /// `kvm-bridge.exe` 是应用映射与画面的唯一依赖，缺它必须整体失败（fail-closed）；
     /// `deskflow-core.exe` / `rustdesk.exe` 只服务整屏 KVM，缺文件时跳过继续并在
     /// `skipped` 里如实记下原因，避免「只想用应用映射」的用户被整条链路拦住。
+    ///
+    /// N-15：spawn 本身即返回（进程 GUI 初始化在各自进程里异步进行），这里保持
+    /// 计划顺序串行 spawn——`ProcessSpawner::spawn(&mut self)` 的 trait 签名与
+    /// "启动顺序可断言"的测试语义都不允许无同步地并行调用。就绪状态由看门狗的
+    /// 端口健康检查（`runtime_health::check_ports`）逐步反映，而不是固定等待。
     pub fn start(&mut self, plan: &LaunchPlan) -> Result<(), String> {
         self.crash_failure = false;
         if !plan.ready {
@@ -302,6 +307,39 @@ impl<S: ProcessSpawner> Supervisor<S> {
     }
 }
 
+/// 子进程日志单文件上限：超过就在下次启动前轮转为 `.1`（只保留一份旧日志）。
+const CHILD_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 子进程日志路径：`<配置目录>/logs/<组件 exe 名>.log`，与启动器自身日志同目录。
+fn child_log_path(name: &str) -> std::path::PathBuf {
+    crate::config_dir()
+        .join("logs")
+        .join(format!("{}.log", name))
+}
+
+/// 打开子进程日志文件（追加写），过大时先轮转。返回 stdout/stderr 两个句柄。
+/// 打不开返回 None：日志失败不能阻断组件启动。
+fn prepare_child_log(path: &std::path::Path) -> Option<(std::fs::File, std::fs::File)> {
+    use std::fs::OpenOptions;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > CHILD_LOG_MAX_BYTES {
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(path, &rotated);
+        }
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let clone = file.try_clone().ok()?;
+    Some((file, clone))
+}
+
 /// 真实进程 spawner：用 std::process::Command 起 exe。
 /// 句柄用 Mutex<Child> 包装——Child::try_wait 需要 &mut，而 trait 的 is_alive 取 &self。
 pub struct SystemSpawner;
@@ -312,6 +350,18 @@ impl ProcessSpawner for SystemSpawner {
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Self::Handle, String> {
         let mut cmd = std::process::Command::new(&spec.program);
         cmd.args(&spec.args);
+        // 计划层注入的环境变量（如 bridge 的 LONGREL_IMAGE_QUALITY 画质档位）。
+        // 不在这里回读磁盘配置：spawn 只消费 ProcessSpec，行为可测试、无隐藏全局状态。
+        for (key, value) in &spec.env {
+            cmd.env(key, value);
+        }
+        // 2026-12-20：子进程 stdout/stderr 落盘。GUI 子系统下控制台组件
+        // （bridge/deskflow）的输出本来完全不可见；重定向后排查直接看
+        // <配置目录>/logs/<exe>.log（超 2MB 在下次启动时轮转为 .log.1）。
+        if let Some((out, err)) = prepare_child_log(&child_log_path(spec.component.exe_name())) {
+            cmd.stdout(std::process::Stdio::from(out));
+            cmd.stderr(std::process::Stdio::from(err));
+        }
         // 控制台子系统组件（kvm-bridge / deskflow-core）默认会弹黑色 cmd 窗口。
         // 用户不该看到一堆命令行窗口——统一用 CREATE_NO_WINDOW 隐藏。
         #[cfg(windows)]
@@ -327,9 +377,10 @@ impl ProcessSpawner for SystemSpawner {
     }
 
     fn terminate(&mut self, handle: &mut Self::Handle) -> Result<(), String> {
-        let mut child = handle
-            .lock()
-            .map_err(|e| format!("进程句柄锁失败：{}", e))?;
+        // 已持有 &mut：直接 get_mut，无需再加锁。
+        let child = handle
+            .get_mut()
+            .map_err(|_| "进程句柄锁已中毒".to_string())?;
         child.kill().map_err(|e| format!("终止进程失败：{}", e))?;
         // P1-17：kill 后必须 wait 回收进程对象。Windows 上 TerminateProcess
         // 不 wait 会让内核进程对象泄漏（句柄引用计数不归零），长期运行
@@ -354,5 +405,32 @@ mod tests {
     #[test]
     fn system_spawner_type_is_compileable() {
         let _ = SystemSpawner;
+    }
+
+    #[test]
+    fn child_log_rotates_when_over_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("longrel-supervisor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kvm-bridge.log");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(CHILD_LOG_MAX_BYTES + 1).unwrap();
+        drop(file);
+        let handles = prepare_child_log(&path).expect("日志文件应可打开");
+        assert!(path.is_file());
+        let rotated = path.with_extension("log.1");
+        assert!(rotated.is_file(), "超限日志应轮转为 .log.1");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            0,
+            "新日志从空文件开始"
+        );
+        assert_eq!(
+            std::fs::metadata(&rotated).unwrap().len(),
+            CHILD_LOG_MAX_BYTES + 1
+        );
+        drop(handles);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

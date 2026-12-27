@@ -101,7 +101,14 @@ pub enum LaunchOutcome {
     Failed(LaunchFailure),
 }
 
+/// 启动幂等缓存上限（P2-35）：只保留最近这么多条 seq 结果。
+/// 每次启动/重试都会新增一条 seq→结果，旧实现 HashMap 无上限、进程长跑会持续
+/// 增长；64 条足够覆盖"重连后重放最近若干次启动"的窗口，超出时淘汰最老（最小 seq）。
+pub const MAX_TRACKED_LAUNCHES: usize = 64;
+
 /// 幂等缓存：seq → 结果。重发同一 seq 直接回缓存结果，**不再 CreateProcess**（设计 §2.4.1）。
+///
+/// P2-35：容量有界（`MAX_TRACKED_LAUNCHES`），写满后淘汰最老的 seq。
 #[derive(Debug, Default)]
 pub struct LaunchTracker {
     results: HashMap<u64, LaunchOutcome>,
@@ -115,9 +122,15 @@ impl LaunchTracker {
     }
 
     /// 记录一次启动结果。同一 seq 重复调用会被忽略（first-write-wins）。
+    /// 缓存达到 `MAX_TRACKED_LAUNCHES` 时先淘汰 seq 最小（最老）的一条。
     pub fn record(&mut self, seq: u64, outcome: LaunchOutcome) -> bool {
         if self.results.contains_key(&seq) {
             return false;
+        }
+        if self.results.len() >= MAX_TRACKED_LAUNCHES {
+            if let Some(oldest) = self.results.keys().copied().min() {
+                self.results.remove(&oldest);
+            }
         }
         if let LaunchOutcome::Launched { pid, .. } = &outcome {
             self.last_pid = Some(*pid);
@@ -252,6 +265,34 @@ mod tests {
             Some(&LaunchOutcome::Failed(LaunchFailure::Timeout))
         );
         assert_eq!(t.last_pid(), None);
+    }
+
+    #[test]
+    fn cache_is_bounded_and_evicts_oldest_seq() {
+        // P2-35：长跑/大量启动不能让缓存无限增长；超上限淘汰最老（最小 seq）。
+        let mut t = LaunchTracker::new();
+        let total = MAX_TRACKED_LAUNCHES as u64 + 10;
+        for seq in 1..=total {
+            assert!(t.record(
+                seq,
+                LaunchOutcome::Launched {
+                    window_id: WindowId(seq),
+                    pid: seq as u32,
+                }
+            ));
+            assert!(
+                t.len() <= MAX_TRACKED_LAUNCHES,
+                "缓存不得超上限，实际 {}",
+                t.len()
+            );
+        }
+        assert_eq!(t.len(), MAX_TRACKED_LAUNCHES);
+        assert_eq!(t.get(1), None, "最老的 seq 应被淘汰");
+        assert_eq!(t.get(10), None, "前 10 条都应被淘汰");
+        assert!(t.get(11).is_some(), "保留最近 MAX_TRACKED_LAUNCHES 条");
+        assert!(t.get(total).is_some(), "最新一条必须在");
+        // 最近一次成功启动的 PID 仍指向最新记录。
+        assert_eq!(t.last_pid(), Some(total as u32));
     }
 
     #[test]

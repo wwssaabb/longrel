@@ -24,9 +24,12 @@ use crate::transport::FrameHeader;
 pub const MAX_SUBSCRIBERS: usize = 4;
 
 /// 一帧：帧头 + 共享像素。克隆只增 `Arc` 引用计数，不复制像素。
+///
+/// N-17：`header` 也包 `Arc`——每帧 × N 订阅者原本各 clone 一次 36 字节帧头，
+/// 现在只是引用计数递增。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
-    pub header: FrameHeader,
+    pub header: Arc<FrameHeader>,
     pub payload: Arc<Vec<u8>>,
 }
 
@@ -94,7 +97,10 @@ impl Slot {
 }
 
 struct HubInner {
-    slots: Mutex<Vec<Arc<Slot>>>,
+    /// P2-9：槽位表是写时复制快照（订阅/退订才重建）。`publish`/`stats`
+    /// 每帧只 `Arc::clone` 一次（不分配、不克隆 Vec），既避免每帧分配，
+    /// 又保持「不持 slots 锁遍历 cell」的锁纪律（N-17）。
+    slots: Mutex<Arc<Vec<Arc<Slot>>>>,
     published: AtomicU64,
     next_id: AtomicU64,
 }
@@ -115,7 +121,7 @@ impl FrameHub {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(HubInner {
-                slots: Mutex::new(Vec::new()),
+                slots: Mutex::new(Arc::new(Vec::new())),
                 published: AtomicU64::new(0),
                 next_id: AtomicU64::new(1),
             }),
@@ -131,7 +137,10 @@ impl FrameHub {
             }
             let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
             let slot = Arc::new(Slot::new(id));
-            slots.push(Arc::clone(&slot));
+            let mut next = Vec::with_capacity(slots.len() + 1);
+            next.extend(slots.iter().cloned());
+            next.push(Arc::clone(&slot));
+            *slots = Arc::new(next);
             slot
         };
         Some(FrameSubscriber {
@@ -144,12 +153,14 @@ impl FrameHub {
     pub fn publish(&self, header: FrameHeader, payload: Vec<u8>) -> PublishReport {
         self.inner.published.fetch_add(1, Ordering::SeqCst);
         let payload = Arc::new(payload);
-        // 先克隆槽位列表再释放列表锁：publish 不长期持有全局锁，
-        // 避免慢订阅者阻塞新订阅/退订。
-        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().unwrap().clone();
+        // N-17：帧头也共享一份，各订阅者只增 Arc 引用计数。
+        let shared_header = Arc::new(header);
+        // 先取槽位快照再释放列表锁：publish 不长期持有全局锁，
+        // 避免慢订阅者阻塞新订阅/退订。P2-9：快照是写时复制的 Arc，只增引用计数。
+        let slots: Arc<Vec<Arc<Slot>>> = Arc::clone(&self.inner.slots.lock().unwrap());
         let mut delivered = 0;
         let mut dropped_stale = 0;
-        for slot in &slots {
+        for slot in slots.iter() {
             let mut cell = slot.cell.lock().unwrap();
             if cell.closed {
                 continue;
@@ -159,7 +170,7 @@ impl FrameHub {
                 dropped_stale += 1;
             }
             cell.frame = Some(Frame {
-                header: header.clone(),
+                header: Arc::clone(&shared_header),
                 payload: Arc::clone(&payload),
             });
             delivered += 1;
@@ -173,7 +184,10 @@ impl FrameHub {
     }
 
     pub fn stats(&self) -> HubStats {
-        let slots = self.inner.slots.lock().unwrap();
+        // N-17：先克隆槽位表并释放 slots 锁，再逐个读 cell——
+        // 不再"持 slots 锁嵌套取 cell 锁"，与 close() 的锁序（cell → slots）
+        // 不再构成环路，stats 也不会因某个慢订阅者的 cell 锁而长时间占住全局锁。
+        let slots: Arc<Vec<Arc<Slot>>> = Arc::clone(&self.inner.slots.lock().unwrap());
         let mut taken = 0;
         let mut dropped_stale = 0;
         for slot in slots.iter() {
@@ -250,11 +264,15 @@ impl FrameSubscriber {
             cell.closed = true;
         }
         self.slot.cv.notify_all();
-        self.inner
-            .slots
-            .lock()
-            .unwrap()
-            .retain(|s| s.id != self.slot.id);
+        let mut slots = self.inner.slots.lock().unwrap();
+        if slots.iter().any(|s| s.id == self.slot.id) {
+            let next: Vec<Arc<Slot>> = slots
+                .iter()
+                .filter(|s| s.id != self.slot.id)
+                .cloned()
+                .collect();
+            *slots = Arc::new(next);
+        }
     }
 }
 

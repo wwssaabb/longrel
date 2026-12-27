@@ -133,6 +133,12 @@
 .mi .spinner { width: 12px; height: 12px; }
 
 .pagefoot--tray { width: calc(560px + 24px + 340px); }
+
+/* 窄视口（≤608 = 560 桌面 + 两侧 24 留白）：桌面与页脚改流式，480 宽评审不再横向溢出 */
+@media (max-width: 608px) {
+  .desk { width: 100%; max-width: 560px; }
+  .pagefoot--tray { width: 100%; flex-wrap: wrap; }
+}
 </style>
 </head>
 <body>

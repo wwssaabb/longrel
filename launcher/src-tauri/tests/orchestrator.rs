@@ -65,7 +65,7 @@ fn controlled_role_starts_deskflow_server_without_peer() {
 }
 
 #[test]
-fn controller_role_opens_rustdesk_gui_without_auto_connect() {
+fn controller_role_auto_connects_to_peer() {
     let mut c = sample_config();
     c.role = "controller".into();
     c.peer_address = "192.168.0.48".into();
@@ -75,8 +75,8 @@ fn controller_role_opens_rustdesk_gui_without_auto_connect() {
         .iter()
         .find(|p| p.component == Component::Rustdesk)
         .unwrap();
-    // 控制端只开 GUI 待命，由用户在 RustDesk 界面输地址；换目标不必先关当前连接。
-    assert!(rustdesk.args.is_empty());
+    // 控制端已知对端地址，直接 --connect；换目标只需改设置页后重启。
+    assert_eq!(rustdesk.args, vec!["--connect", "192.168.0.48:21118"]);
     let deskflow = plan
         .processes
         .iter()
@@ -205,6 +205,7 @@ fn process_spec_is_exported() {
         component: Component::Bridge,
         program: PathBuf::from("kvm-bridge.exe"),
         args: vec![],
+        env: vec![],
     };
     assert_eq!(spec.component, Component::Bridge);
 }

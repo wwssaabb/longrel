@@ -142,7 +142,7 @@ pub fn unprotect(blob: &ProtectedBlob) -> Result<String, String> {
 /// base64 编码（不引入 crate，用标准字母表手写）。
 pub fn to_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -176,7 +176,7 @@ pub fn from_base64(s: &str) -> Result<Vec<u8>, String> {
         }
     }
     let bytes = s.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("base64 长度必须为 4 的倍数".into());
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);

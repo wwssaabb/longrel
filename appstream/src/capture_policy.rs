@@ -70,11 +70,15 @@ pub fn fullscreen_decision(is_exclusive_fullscreen: bool) -> FullscreenDecision 
 /// 池里只需留几帧吸收调度抖动，8 帧 ≈ 165Hz 下 48ms，足够且显存只增几十 MB。
 pub const MAX_FRAME_POOL_FRAMES: u32 = 8;
 
-/// 采集冷启动参数（帧池容量 ≤ `MAX_FRAME_POOL_FRAMES`）。
-/// 缓冲秒数仍可表达意图，但不再与帧率相乘放大到 WGC 拒绝的容量。
-pub fn frame_pool_capacity(fps: u32, buffer_seconds: u32) -> u32 {
-    let wanted = fps.max(1).saturating_mul(buffer_seconds.max(1));
-    wanted.clamp(2, MAX_FRAME_POOL_FRAMES)
+/// 帧池容量：固定为 `MAX_FRAME_POOL_FRAMES`。
+///
+/// P2-36：旧签名 `frame_pool_capacity(fps, buffer_seconds)` 先算 `fps × 秒` 再
+/// `clamp(2, MAX_FRAME_POOL_FRAMES)`——真实参数下恒等于上限，`buffer_seconds`
+/// 事实上从不影响结果，接口却在暗示可调。WGC 帧池只用于吸收回调调度抖动
+/// （回调里同步拷走纹理，它不是网络缓冲），容量与刷新率/缓冲秒数本就无关；
+/// 故收敛为无参常量，`CaptureConfig::buffer_seconds` 仅保留字段兼容既有配置。
+pub fn frame_pool_capacity() -> u32 {
+    MAX_FRAME_POOL_FRAMES
 }
 
 #[cfg(test)]
@@ -117,33 +121,14 @@ mod tests {
     }
 
     #[test]
-    fn frame_pool_capacity_is_bounded_for_high_refresh_displays() {
-        // 165Hz 高刷屏不能再按 fps×秒算出 165 帧，否则 WGC CreateFreeThreaded
-        // 会 E_INVALIDARG；8 帧足够回调同步拷贝。
-        assert_eq!(frame_pool_capacity(165, 1), MAX_FRAME_POOL_FRAMES);
-        assert_eq!(frame_pool_capacity(60, 2), MAX_FRAME_POOL_FRAMES);
-        assert_eq!(frame_pool_capacity(30, 2), 8);
-        assert_eq!(frame_pool_capacity(0, 0), 2);
-    }
-
-    #[test]
-    fn frame_pool_capacity_stays_bounded_across_refresh_rates_and_buffers() {
-        for fps in [60, 120, 165, 240] {
-            for buffer_seconds in [0, 1, 2, 10, u32::MAX] {
-                let capacity = frame_pool_capacity(fps, buffer_seconds);
-                assert!(
-                    (2..=MAX_FRAME_POOL_FRAMES).contains(&capacity),
-                    "fps={fps} buffer={buffer_seconds} 得到非法容量 {capacity}"
-                );
-            }
-        }
-        // buffer_seconds=0 按 1 秒处理（60/120fps 仍被上限钳成 8）；
-        // 只有 fps 与 buffer 都无效时才落到下限 2。
-        assert_eq!(frame_pool_capacity(60, 0), MAX_FRAME_POOL_FRAMES);
-        assert_eq!(frame_pool_capacity(120, 0), MAX_FRAME_POOL_FRAMES);
-        assert_eq!(frame_pool_capacity(0, 0), 2);
-        assert_eq!(frame_pool_capacity(165, 1), MAX_FRAME_POOL_FRAMES);
-        assert_eq!(frame_pool_capacity(60, u32::MAX), MAX_FRAME_POOL_FRAMES);
+    fn frame_pool_capacity_is_a_fixed_jitter_buffer() {
+        // P2-36：容量不再由 fps × buffer_seconds 推导（旧公式在所有真实参数下
+        // 恒钳上限、buffer_seconds 是假旋钮）；固定为 8 帧的抖动缓冲。
+        assert_eq!(frame_pool_capacity(), MAX_FRAME_POOL_FRAMES);
+        assert!(
+            (2..=MAX_FRAME_POOL_FRAMES).contains(&frame_pool_capacity()),
+            "帧池容量必须落在 WGC 安全区间 [2, MAX_FRAME_POOL_FRAMES]"
+        );
     }
 
     #[test]

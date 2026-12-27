@@ -1,6 +1,8 @@
 //! G9 现场验证：模拟 MSI 安装布局，打印 RustDesk 路径解析结果。
 //! 用临时目录伪造 RustDesk 系统安装，跑完自动清理，不碰真实系统。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::AppConfig;
 use kvm_launcher::orchestrator::{
     build_launch_plan_with_rustdesk, collect_rustdesk_locations, resolve_rustdesk_path, Component,

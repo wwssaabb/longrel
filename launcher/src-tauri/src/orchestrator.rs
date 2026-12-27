@@ -38,6 +38,9 @@ pub struct ProcessSpec {
     pub component: Component,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// 额外注入的环境变量（如 bridge 的画质档位 `LONGREL_IMAGE_QUALITY`）。
+    /// 由计划层生成、supervisor 原样注入，spawn 时不再回读磁盘配置。
+    pub env: Vec<(String, String)>,
 }
 
 /// 直连访问的生成选项。
@@ -65,8 +68,7 @@ impl FirewallCommand {
             FirewallCommand::Add { port, rule } => format!(
                 "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={}",
                 rule, port
-            )
-            .into(),
+            ),
         }
     }
 }
@@ -248,6 +250,11 @@ pub fn build_launch_plan_with_rustdesk(
         component: Component::Bridge,
         program: install_dir.join(Component::Bridge.exe_name()),
         args: bridge_args,
+        // N-4 接线闭环：画质档位由计划传入，bridge 采集端读 LONGREL_IMAGE_QUALITY。
+        env: vec![(
+            "LONGREL_IMAGE_QUALITY".to_string(),
+            config.image_quality.clone(),
+        )],
     };
     let deskflow = ProcessSpec {
         component: Component::Deskflow,
@@ -258,6 +265,7 @@ pub fn build_launch_plan_with_rustdesk(
         } else {
             vec!["client".to_string(), peer.to_string()]
         },
+        env: Vec::new(),
     };
     let rustdesk = ProcessSpec {
         component: Component::Rustdesk,
@@ -274,6 +282,7 @@ pub fn build_launch_plan_with_rustdesk(
         } else {
             vec![]
         },
+        env: Vec::new(),
     };
 
     // 仅画面通道模式下不启动 Deskflow/RustDesk，相关告警（C17、缺文件）也就无意义，
@@ -395,6 +404,7 @@ pub fn build_firewall_plan(port: u16, rule: &str) -> Vec<FirewallCommand> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
 
     #[test]
@@ -528,10 +538,7 @@ mod tests {
         c.peer_address = String::new();
         let plan = build_launch_plan(&c, PathBuf::from("C:\\Longrel"));
         // 没填对端地址时不能瞎连：只打开 GUI 等用户补配置。
-        assert!(
-            rustdesk_args(&plan).is_empty(),
-            "空地址不应带 --connect"
-        );
+        assert!(rustdesk_args(&plan).is_empty(), "空地址不应带 --connect");
     }
 
     #[test]

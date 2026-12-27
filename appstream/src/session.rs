@@ -7,7 +7,8 @@
 //! - 每条消息返回 `ProtocolEffect`，不直接改状态（调用方按 effect 执行）；
 //! - 非法组合（如未挂载就 app_input、重复 attach）fail-closed：返回 `Reject`，
 //!   不产生任何状态变化；
-//! - seq 去重沿用 arbiter 的 `last_seq`。
+//! - seq 去重双水位：app 通道用 `app_seq`，KVM 热键通道用 `kvm_seq`，
+//!   互不推进（P1-6）。
 
 use crate::arbiter::SessionArbiter;
 use crate::protocol::AppMessage;
@@ -45,8 +46,13 @@ pub enum ProtocolEffect {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProtocolSession {
     pub arbiter: SessionArbiter,
-    /// 协议层统一 seq 水位（attach/detach 不经过 arbiter 的去重，需在此统一）。
-    last_seq: u64,
+    /// app 通道（AppMessage）seq 水位：attach/detach 不经过 arbiter 的去重，
+    /// 需在此统一。
+    app_seq: u64,
+    /// KVM 热键通道 seq 水位（`handle_kvm_switch`）。与 `app_seq` 独立——
+    /// KVM `switch(seq=100)` 不得让 seq<=100 的 app_input 被判 stale
+    /// （P1-6：两通道各自去重）。
+    kvm_seq: u64,
 }
 
 impl Default for ProtocolSession {
@@ -59,19 +65,20 @@ impl ProtocolSession {
     pub fn new() -> Self {
         Self {
             arbiter: SessionArbiter::new(),
-            last_seq: 0,
+            app_seq: 0,
+            kvm_seq: 0,
         }
     }
 
     /// 处理一条协议消息。返回 effect；内部只在合法迁移时改 arbiter。
     pub fn handle(&mut self, msg: &AppMessage) -> ProtocolEffect {
         let seq = msg.seq();
-        if seq <= self.last_seq {
+        if seq <= self.app_seq {
             // 重连场景：新客户端会话总是从 seq=1 开始，而水位在桥接进程内跨连接
             // 共享（D9 hook 每条消息新建连接）。若不重置，第二次连接起
             // 所有消息都会被判 duplicate_or_stale_seq → 永远拿不到窗口列表。
             if seq == 1 {
-                self.last_seq = 0;
+                self.app_seq = 0;
             } else {
                 return ProtocolEffect::Reject("duplicate_or_stale_seq".into());
             }
@@ -137,17 +144,19 @@ impl ProtocolSession {
             }
         };
         // 只在被接受时推进水位；拒绝不推进，避免一次非法消息阻塞后续合法消息。
-        self.last_seq = seq;
+        self.app_seq = seq;
         effect
     }
 
     /// KVM 热键（非协议消息，来自 handoff）单独入口。
+    ///
+    /// P1-6：走独立的 `kvm_seq` 水位，与 app 通道的 `app_seq` 互不干扰。
     pub fn handle_kvm_switch(&mut self, seq: u64, seat: u8) -> ProtocolEffect {
-        if seq <= self.last_seq {
+        if seq <= self.kvm_seq {
             return ProtocolEffect::Reject("duplicate_or_stale_seq".into());
         }
         if self.arbiter.kvm_switch(seq, seat) {
-            self.last_seq = seq;
+            self.kvm_seq = seq;
             if seat == 0 {
                 ProtocolEffect::Accepted
             } else {
@@ -156,6 +165,29 @@ impl ProtocolSession {
         } else {
             ProtocolEffect::Reject("duplicate_or_stale_seq".into())
         }
+    }
+
+    /// 新的控制会话（Deskflow hook 重启，seq 从 1 重新计数）到来时重置 KVM 水位。
+    /// 只清 KVM 通道，不动 app 通道水位与当前模式。
+    pub fn reset_kvm_seq(&mut self) {
+        self.kvm_seq = 0;
+        self.arbiter.reset_kvm_seq();
+    }
+
+    /// P2-18：宿主执行 `ProtocolEffect::Attach` 失败时回滚挂载登记。
+    ///
+    /// 只在当前登记的正是该窗口时清（不误撤其它窗口的挂载）；返回是否真的回滚。
+    /// 不回滚的话 `arbiter.mounted` 停留在失败窗口上，重发 `app_attach` 会走
+    /// "已挂载 → Accepted" 分支而不再产出 `Attach` effect，重试永远黑屏。
+    pub fn rollback_attach(&mut self, window: WindowId) -> bool {
+        if self.arbiter.mounted != Some(window) {
+            return false;
+        }
+        self.arbiter.mounted = None;
+        if self.arbiter.mode == SessionMode::RemoteApp {
+            self.arbiter.mode = SessionMode::Local;
+        }
+        true
     }
 
     /// 快照：当前模式 + 挂载窗口，供 UI 与诊断。
@@ -377,6 +409,27 @@ mod tests {
             ProtocolEffect::Reject(_)
         ));
         assert_eq!(s.snapshot(), before);
+    }
+
+    #[test]
+    fn rollback_attach_clears_mounted_so_retry_reissues_effect() {
+        // P2-18：attach 失败回滚后，重发同一窗口 app_attach 必须再次产出 Attach
+        // effect；旧行为是 Accepted（不再挂载）→ 重试永远黑屏。
+        let mut s = ProtocolSession::new();
+        assert_eq!(
+            s.handle(&attach(42, 1)),
+            ProtocolEffect::Attach(WindowId(42))
+        );
+        assert!(s.rollback_attach(WindowId(42)));
+        assert_eq!(s.snapshot(), (SessionMode::Local, None));
+        assert_eq!(
+            s.handle(&attach(42, 2)),
+            ProtocolEffect::Attach(WindowId(42)),
+            "回滚后重试必须重新产出 Attach effect"
+        );
+        // 回滚不属于当前挂载的窗口是 no-op，不能误撤别人的挂载。
+        assert!(!s.rollback_attach(WindowId(99)));
+        assert_eq!(s.snapshot().1, Some(WindowId(42)));
     }
 
     #[test]

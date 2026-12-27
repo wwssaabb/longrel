@@ -1,3 +1,5 @@
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::{get_password, load_config, save_config, set_password, AppConfig};
 use std::sync::atomic::{AtomicU64, Ordering};
 

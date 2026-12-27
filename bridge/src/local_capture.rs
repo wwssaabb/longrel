@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use kvm_appstream::capture::CaptureConfig;
-use kvm_appstream::frame_publisher::EncodeConfig;
+use kvm_appstream::frame_publisher::{EncodeConfig, DEFAULT_JPEG_QUALITY};
 use kvm_appstream::wgc_publisher;
 use kvm_appstream::{FrameEndpoint, WindowId};
 
@@ -102,20 +102,23 @@ impl LocalCapture {
         let uplink = self
             .uplink
             .ok_or_else(|| "帧通道未启用，本机无法采集画面".to_string())?;
-        let mut slot = self
-            .current
-            .lock()
-            .map_err(|_| "本机采集槽位锁已损坏".to_string())?;
-
-        if let Some(running) = slot.as_ref() {
-            if running.window == window {
-                // 同窗口重复挂载：采集不重启（避免画面黑一下、seq 归零）。
-                // 已停用高亮框，无需重建框线程。
-                return Ok(());
+        // P1-9：槽位锁内只做幂等检查与取走旧会话；join 旧采集线程放到锁外，
+        // 否则采集对象析构慢时 app_stats/window() 会被持锁阻塞。
+        let old = {
+            let mut slot = self
+                .current
+                .lock()
+                .map_err(|_| "本机采集槽位锁已损坏".to_string())?;
+            if let Some(running) = slot.as_ref() {
+                if running.window == window {
+                    // 同窗口重复挂载：采集不重启（避免画面黑一下、seq 归零）。
+                    return Ok(());
+                }
             }
-        }
-        // 换窗口：先彻底停掉旧的，再起新的（COM 对象不能跨线程收尾）。
-        if let Some(old) = slot.take() {
+            // 换窗口：取走旧的到锁外彻底停掉（COM 对象不能跨线程收尾）。
+            slot.take()
+        };
+        if let Some(old) = old {
             Self::stop_running(old);
         }
 
@@ -129,7 +132,7 @@ impl LocalCapture {
                 window.0,
                 capture_config(window.0),
                 uplink,
-                encode_config(border),
+                encode_config(window.0, border),
             ) {
                 Ok(publisher) => {
                     let size = publisher.size();
@@ -147,6 +150,17 @@ impl LocalCapture {
 
         match result_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(_)) => {
+                // 装回槽位前再取一次锁：等待期间若有并发 begin 抢占槽位，
+                // 本路采集让位（停掉自己的 worker），绝不双开采集。
+                let mut slot = self
+                    .current
+                    .lock()
+                    .map_err(|_| "本机采集槽位锁已损坏".to_string())?;
+                if slot.is_some() {
+                    drop(stop_tx);
+                    let _ = worker.join();
+                    return Err("采集槽位已被其它挂载占用".to_string());
+                }
                 // 高亮框已停用：它盖在被控端桌面上会干扰远程界面显示。
                 // 采集照常，画面不描边、窗口不画框。
                 *slot = Some(Running {
@@ -172,12 +186,14 @@ impl LocalCapture {
     /// 停止 `window` 的采集；不是当前在采的窗口就什么都不做
     /// （别的窗口的采集不该被无关的 detach 顺手停掉）。
     pub fn end(&self, window: WindowId) -> Option<WindowId> {
-        let mut slot = self.current.lock().ok()?;
-        let matches = slot.as_ref().map(|r| r.window == window).unwrap_or(false);
-        if !matches {
-            return None;
-        }
-        let running = slot.take()?;
+        let running = {
+            let mut slot = self.current.lock().ok()?;
+            let matches = slot.as_ref().map(|r| r.window == window).unwrap_or(false);
+            if !matches {
+                return None;
+            }
+            slot.take()?
+        };
         let done = running.window;
         Self::stop_running(running);
         Some(done)
@@ -185,10 +201,9 @@ impl LocalCapture {
 
     /// 收尾所有采集（bridge 退出时）。
     pub fn shutdown(&self) {
-        if let Ok(mut slot) = self.current.lock() {
-            if let Some(running) = slot.take() {
-                Self::stop_running(running);
-            }
+        let running = self.current.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(running) = running {
+            Self::stop_running(running);
         }
     }
 
@@ -237,17 +252,54 @@ fn capture_config(window: u64) -> CaptureConfig {
     config
 }
 
+/// N-4 画质档位 → (最大宽度, JPEG 质量)。与 launcher AppConfig.image_quality
+/// 取值一致：smooth / balanced / crisp，非法值回退 balanced（不猜）。
+fn tier_params(tier: &str) -> (u32, u8) {
+    if tier.eq_ignore_ascii_case("smooth") {
+        (960, 55)
+    } else if tier.eq_ignore_ascii_case("crisp") {
+        (1920, 85)
+    } else {
+        (1280, DEFAULT_JPEG_QUALITY)
+    }
+}
+
+/// N-4：读取画质档位。环境变量 LONGREL_IMAGE_QUALITY（launcher 侧约定
+/// 前缀 LONGREL_*，与 LONGREL_CAPTURE_FPS_CAP 一致）；同时兼容
+/// LONGRELK_IMAGE_QUALITY 拼写。bridge 启动参数（seats::parse_argv）
+/// 接入需改 seats.rs，本模块先走环境变量这一条可扩展路径。
+fn image_quality_tier() -> String {
+    for key in ["LONGREL_IMAGE_QUALITY", "LONGRELK_IMAGE_QUALITY"] {
+        if let Ok(v) = std::env::var(key) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    "balanced".to_string()
+}
+
 /// 采集端编码参数：**就在这里把画面编成 JPEG 再上网**。
 ///
-/// 与渲染端默认值一致（1280 宽 / q70）。为什么必须一致：渲染端拿到的是已经
-/// 编好的 JPEG，它不再有降采样机会；采集端若编成 1920 宽，跨机带宽会翻三倍，
-/// 若编成 640 宽，远端文字就糊了。
-fn encode_config(_border: Arc<AtomicU32>) -> EncodeConfig {
+/// 与渲染端默认值一致（质量见下——N-4 起按画质档位定档）。
+/// 为什么必须一致：渲染端拿到的是已经编好的 JPEG，它不再有降采样机会；
+/// 采集端若编成 1920 宽，跨机带宽会翻三倍，若编成 640 宽，远端文字就糊了。
+fn encode_config(window: u64, _border: Arc<AtomicU32>) -> EncodeConfig {
+    // N-4：档位定档（smooth/balanced/crisp），N-12：窗口 resize 在档位上限内自适应——
+    // max_width = min(窗宽, 档位上限) 且不小于 960（档位上限已是 960 起步）。
+    // 几何查不到（窗口已销毁等）时直接用档位上限，不猜。
+    // 窗口 resize：WGC 按新尺寸出帧，编码参数在下次挂载时重建生效
+    //（热重建编码器需要重建 WGC 会话，代价大于收益，未做）。
+    let (tier_max_width, quality) = tier_params(image_quality_tier().as_str());
+    let max_width = kvm_appstream::enum_windows_win::window_framing(window)
+        .map(|(rect, _)| rect.w.min(tier_max_width).max(960))
+        .unwrap_or(tier_max_width);
     // 画面内描边已停用：它会在映射窗口四周画一圈色框，用户要的是干净画面。
     // 保留参数只为不改调用签名；颜色原子仍可设置，但不再往 JPEG 里画。
     EncodeConfig {
-        max_width: 1280,
-        quality: 70,
+        max_width,
+        quality,
         border: None,
     }
 }

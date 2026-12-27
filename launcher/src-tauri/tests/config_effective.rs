@@ -1,6 +1,8 @@
 //! G3 配置生效闭环测试：UI 保存的 config.json → 加载 → 编排计划 → 监督器实际启动参数。
 //! 这是"看配置生效没"的验收测试——证明 G2 的配置确实驱动 G3 的进程编排。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::config::{load_config, save_config, AppConfig};
 use kvm_launcher::orchestrator::{build_launch_plan, Component};
 use kvm_launcher::supervisor::{ProcessSpawner, RunState, Supervisor};
@@ -80,8 +82,8 @@ fn saved_config_drives_real_process_arguments() {
         .unwrap()
         .1
         .clone();
-    // 控制端只起 RustDesk GUI 待命，由用户在界面输入目标，不自动连接。
-    assert!(rustdesk_args.is_empty());
+    // 控制端自动连接对端（配置里的 peer_address），无需用户在 RustDesk 界面手输地址。
+    assert_eq!(rustdesk_args, vec!["--connect", "192.168.1.77:21118"]);
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

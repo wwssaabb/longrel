@@ -96,7 +96,7 @@ mod tests {
 }"#;
         assert_eq!(json, expected);
         // 回环：PublishedWhitelist::parse 能读回；to_json 会排序，期望值是排序后的顺序
-        let back = PublishedWhitelist::parse(&json);
+        let back = PublishedWhitelist::parse(&json).expect("合法 JSON 必须解析成功");
         assert_eq!(back.exes, vec![r"c:\a.exe", r"c:\b.exe"]);
     }
 

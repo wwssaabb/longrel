@@ -21,6 +21,8 @@
 
 **需要你拍板**：A / B / C？
 
+> **结论更新（2026-12-28）**：**取消 B 下线，资产保留**。依据：① `docs/SELF-FULLSCREEN-DESIGN.md`（自研整屏方案，未开工）仍以多屏映射为方向；② `docs/USER-TODO-2026-12-09.md` 记载 `mapping_integration.patch` 已应用、待真机双屏+混合 DPI 验证；③ mapping crate 的窗口级类型与 `window_to_host`/`to_sendinput` 已被 appstream/bridge 13 个文件生产调用，原本就不能整删。处置：保留整屏段（`Monitor`/`VirtualDesktop`/`fit_transform`/`client_to_host`）与 `mapping_integration.patch`；P2-1~4 已于 2026-12-28 修复；`window_tree.rs`/`boundary.rs` 保留并标注"未接线，随方向定"。
+
 ## 决策 2：应用窗口高亮链（444 行，零构造点）
 
 **事实**：

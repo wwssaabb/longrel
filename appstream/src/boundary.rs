@@ -4,6 +4,9 @@
 //! - 重入幂等：连续 minimize 事件只发一次 SW_SHOWNOACTIVATE；
 //! - 优先级：独占全屏 > 最小化，一旦 detach 不再处理恢复类事件；
 //! - 无副作用：只输出 [`BoundaryEffect`]，Win32 调用由运行时执行。
+//!
+//! 状态（2026-12-28）：未接线，保留——对应最小化/全屏边界处理方向（生产调用数 0，仅测试覆盖），
+//! 按 2026-12-28 决策保留资产，不按死代码删除。
 
 use crate::capture_policy::{
     fullscreen_decision, minimize_action, FullscreenDecision, MinimizeAction,

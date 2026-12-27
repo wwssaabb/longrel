@@ -42,7 +42,7 @@ pub struct ComponentSource {
 }
 
 /// 清单中单个组件的期望版本与校验信息。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ComponentEntry {
     pub version: String,
@@ -59,19 +59,6 @@ pub struct ComponentEntry {
     /// GPL 组件的源码/许可证信息。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ComponentSource>,
-}
-
-impl Default for ComponentEntry {
-    fn default() -> Self {
-        Self {
-            version: String::new(),
-            asset: None,
-            sha256: None,
-            auto_update: false,
-            direct_connect_verified: false,
-            source: None,
-        }
-    }
 }
 
 /// `component-manifest.json`：随发布产物托管的组件版本清单。
@@ -531,6 +518,7 @@ pub fn migrate_config(current: &AppConfig, incoming: &AppConfig) -> AppConfig {
         components: incoming.components.clone(),
         schema_version: incoming.schema_version,
         rustdesk_path: current.rustdesk_path.clone(),
+        image_quality: current.image_quality.clone(),
     }
 }
 

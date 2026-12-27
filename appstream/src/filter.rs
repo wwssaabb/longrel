@@ -67,9 +67,13 @@ pub struct PublishedWhitelist {
 }
 
 impl PublishedWhitelist {
-    /// 解析白名单；非法 JSON 一律降级为空（fail-safe：不误伤可见窗口）。
-    pub fn parse(s: &str) -> Self {
-        serde_json::from_str(s).unwrap_or_default()
+    /// 解析白名单。非法 JSON / 字段类型不符一律返回 `Err`（fail-closed，P2-37）。
+    ///
+    /// 旧实现 `unwrap_or_default()` 把损坏文件静默降级为空白名单，而空白名单在
+    /// `accepts` 里等于「全量放行」——损坏即对所有窗口敞开，与全仓 fail-closed
+    /// 纪律相反。合法的显式空列表（`{"exes":[]}`）仍按 V1 语义退化为全量。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        serde_json::from_str::<Self>(s).map_err(|e| format!("published 白名单损坏：{}", e))
     }
 
     fn accepts(&self, exe: &str) -> bool {
@@ -238,12 +242,18 @@ mod tests {
     }
 
     #[test]
-    fn empty_whitelist_degrades_to_full_list() {
+    fn empty_whitelist_degrades_to_full_list_but_corrupt_json_is_rejected() {
         let list = vec![candidate("A", 1, "a.exe"), candidate("B", 2, "b.exe")];
         let out = filter_windows(list.clone(), &PublishedWhitelist::default());
         assert_eq!(out.len(), 2);
-        let out2 = filter_windows(list, &PublishedWhitelist::parse("{bad json"));
-        assert_eq!(out2.len(), 2);
+        // P2-37：显式空列表合法（V1 全量）；但**损坏**的 JSON 必须报错，
+        // 不能静默降级成空白名单从而放行所有窗口。
+        let parse_err = PublishedWhitelist::parse("{bad json").unwrap_err();
+        assert!(parse_err.contains("白名单损坏"), "实际错误：{}", parse_err);
+        assert!(PublishedWhitelist::parse(r#"{"exes": 123}"#).is_err());
+        assert!(PublishedWhitelist::parse("").is_err());
+        let ok = PublishedWhitelist::parse(r#"{"exes": []}"#).expect("显式空列表是合法配置");
+        assert_eq!(filter_windows(list, &ok).len(), 2);
     }
 
     #[test]

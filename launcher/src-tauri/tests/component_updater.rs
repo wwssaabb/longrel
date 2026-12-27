@@ -1,6 +1,8 @@
 //! G8 多组件协同更新：版本清单、升级/回滚计划、配置迁移、哈希校验、冲突与合规自检。
 //! RED → GREEN：文件操作用临时目录，测试结束清理，不触碰真实安装。
 
+#![allow(clippy::field_reassign_with_default)]
+
 use kvm_launcher::component_updater::*;
 use kvm_launcher::config::{save_config, AppConfig};
 use std::collections::BTreeMap;
@@ -286,7 +288,7 @@ fn detect_unmanaged_rustdesk_flags_official_install_only() {
 
     let conflicts = detect_unmanaged_rustdesk(
         &[official.clone(), managed.clone(), dir.join("Empty")],
-        &[managed.clone()],
+        std::slice::from_ref(&managed),
     );
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].path, official);
@@ -294,7 +296,7 @@ fn detect_unmanaged_rustdesk_flags_official_install_only() {
 
     // 大小写差异也应视为同一受管目录（Windows 不区分大小写）
     let lower = PathBuf::from(managed.to_string_lossy().to_lowercase());
-    assert!(detect_unmanaged_rustdesk(&[managed.clone()], &[lower]).is_empty());
+    assert!(detect_unmanaged_rustdesk(std::slice::from_ref(&managed), &[lower]).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -379,5 +381,5 @@ fn current_versions_reads_manifest_map_from_config() {
         .insert(COMPONENT_RUSTDESK.into(), "1.5.3".into());
     let v = current_versions(&cfg);
     assert_eq!(v.get(COMPONENT_RUSTDESK).unwrap(), "1.5.3");
-    assert!(v.get(COMPONENT_BRIDGE).is_none());
+    assert!(!v.contains_key(COMPONENT_BRIDGE));
 }

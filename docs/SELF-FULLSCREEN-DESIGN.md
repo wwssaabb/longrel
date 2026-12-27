@@ -1,6 +1,8 @@
 # 自研整屏远程技术方案（替代 RustDesk 作为整屏中间层）
 
 > 状态：方案评审稿，**未开工**。用户 2026-12-08 拍板先出方案再定。
+> 资产（2026-12-28）：`mapping` 的整屏映射段（`Monitor`/`VirtualDesktop`/`fit_transform`/`client_to_host`）与
+> `vendor/rustdesk/patches/mapping_integration.patch` **保留不删**（取消 B 下线），P2-1~4 已修。
 > 日期：2026-12-08
 > 触发：对端 `192.168.0.6` 未安装 RustDesk，Longrel 手动启动时只拉起 bridge，
 > 整屏远程缺少被控端；控制端 `--connect IP:21118` 报 `Failed to connect`。

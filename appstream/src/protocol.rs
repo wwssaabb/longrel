@@ -98,6 +98,7 @@ mod tests {
         assert_eq!(back.seq(), 7);
     }
 
+    #[test]
     fn app_attach_roundtrip() {
         let msg = AppMessage::AppAttach {
             window_id: WindowId(42),

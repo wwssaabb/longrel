@@ -223,6 +223,25 @@ impl FrameSink for PublisherSink {
     }
 }
 
+/// 排障转储配置（P2-13）：环境变量只在首次用到时读一次并缓存。
+/// 旧实现在每帧回调里 `env::var` + 分配 String（60–165fps 的稳定开销）。
+fn dump_config() -> &'static Option<(String, u64)> {
+    use std::sync::OnceLock;
+    static CFG: OnceLock<Option<(String, u64)>> = OnceLock::new();
+    CFG.get_or_init(|| {
+        let path = std::env::var("LONGREL_DUMP_BGRA").ok()?;
+        if path.trim().is_empty() {
+            return None;
+        }
+        let count: u64 = std::env::var("LONGREL_DUMP_BGRA_COUNT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1)
+            .max(1);
+        Some((path, count))
+    })
+}
+
 /// 排障用：把**采集到的原始 BGRA**落到文件，供离线核对
 /// 「采集端出来的像素本身对不对」，从而把问题定位在采集还是渲染。
 ///
@@ -230,21 +249,14 @@ impl FrameSink for PublisherSink {
 /// 后续帧写 `<路径>.<序号>`；`LONGREL_DUMP_BGRA_COUNT` 控制最多落几帧（默认 1）。
 /// 为什么要多帧：首帧干净不代表后续帧干净——帧池纹理复用后若没被完整更新，
 /// 会出现「前几帧正常、后面某些帧带残留」的形态，单帧采样看不出来。
-/// 路径旁边的 `<路径>.txt` 写宽高。正常运行时零副作用。
+/// 路径旁边的 `<路径>.txt` 写宽高。正常运行时零副作用（配置缓存后每帧只查一次静态）。
 fn dump_frames(frame: &FramePixels) {
     use std::sync::atomic::AtomicU64;
     static DUMPED: AtomicU64 = AtomicU64::new(0);
-    let Ok(path) = std::env::var("LONGREL_DUMP_BGRA") else {
+    let Some((path, count)) = dump_config().as_ref() else {
         return;
     };
-    if path.trim().is_empty() {
-        return;
-    }
-    let count: u64 = std::env::var("LONGREL_DUMP_BGRA_COUNT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1)
-        .max(1);
+    let count = *count;
     let n = DUMPED.fetch_add(1, Ordering::SeqCst);
     if n >= count {
         return;
