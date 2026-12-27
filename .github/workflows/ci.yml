@@ -10,6 +10,10 @@ jobs:
           components: rustfmt, clippy
       - name: 格式检查
         run: cargo fmt --all -- --check
+      - name: 设计令牌同步检查
+        run: node tests/tokens-sync.cjs
+      - name: 显示拓扑静态校验
+        run: node tests/display-topology-chain.cjs
       - name: 测试全部自研 crate（含 appstream）
         run: cargo test --workspace
       - name: Clippy（含所有 target）

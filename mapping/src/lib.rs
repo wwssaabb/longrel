@@ -100,8 +100,8 @@ pub struct VirtualDesktop {
 impl VirtualDesktop {
     /// 解析显示器拓扑 JSON。失败或显示器列表为空时返回可诊断错误，不 panic（P2-1）。
     pub fn from_json(s: &str) -> Result<Self, String> {
-        let d: VirtualDesktop = serde_json::from_str(s)
-            .map_err(|e| format!("显示器拓扑 JSON 解析失败：{e}"))?;
+        let d: VirtualDesktop =
+            serde_json::from_str(s).map_err(|e| format!("显示器拓扑 JSON 解析失败：{e}"))?;
         if d.monitors.is_empty() {
             return Err("显示器拓扑为空：monitors 列表不能为空".to_string());
         }
@@ -252,13 +252,29 @@ mod tests {
         };
         assert_eq!(empty.bounds(), None);
         assert_eq!(
-            client_to_host(&empty, Viewport { width: 800, height: 600 }, 10.0, 10.0),
+            client_to_host(
+                &empty,
+                Viewport {
+                    width: 800,
+                    height: 600
+                },
+                10.0,
+                10.0
+            ),
             None
         );
         // 零尺寸显示器不会让 scale 变 inf/NaN
         let zero = fit_transform(
-            Rect { x: 0, y: 0, w: 0, h: 0 },
-            Viewport { width: 800, height: 600 },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            Viewport {
+                width: 800,
+                height: 600,
+            },
         );
         assert_eq!(zero.scale, 0.0);
     }

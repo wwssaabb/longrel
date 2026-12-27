@@ -1,0 +1,2 @@
+# clippy 配置：保持默认推荐 lint，不在配置里放宽/追加 beta 规则。
+# 门禁以 CI 为准：`cargo clippy --workspace --all-targets -- -D warnings`。

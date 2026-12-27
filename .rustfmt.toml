@@ -1,0 +1,2 @@
+# rustfmt 配置（与 Cargo.toml edition 保持一致；CI 跑 `cargo fmt --all -- --check`）
+edition = "2021"

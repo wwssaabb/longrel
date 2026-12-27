@@ -116,7 +116,10 @@ pub(crate) struct ManifestFetchResult {
 
 /// G8 扩展：从 GitHub Releases 拉取 component-manifest.json，校验+防降级后原子落盘。
 /// 返回 Err 时不修改本地清单（fail-closed）。
-pub(crate) async fn fetch_manifest_core(force: bool, pubkey: &str) -> Result<ManifestFetchResult, String> {
+pub(crate) async fn fetch_manifest_core(
+    force: bool,
+    pubkey: &str,
+) -> Result<ManifestFetchResult, String> {
     let client = reqwest::Client::builder()
         .user_agent("longrel-updater")
         .timeout(Duration::from_secs(60))
@@ -560,7 +563,9 @@ pub(crate) fn kvm_component_apply(
 
 /// G8：从最近一次配置备份回滚（二进制由 replace_binary 保留的 .old 还原）。
 #[tauri::command]
-pub(crate) fn kvm_component_rollback(state: tauri::State<'_, LauncherState>) -> Result<String, String> {
+pub(crate) fn kvm_component_rollback(
+    state: tauri::State<'_, LauncherState>,
+) -> Result<String, String> {
     let backups = list_backups(&kvm_launcher::config_backup_dir()).map_err(|e| e.to_string())?;
     let latest = backups
         .first()
@@ -614,4 +619,3 @@ pub(crate) fn kvm_gpl_check() -> Result<Vec<String>, String> {
     }
     Ok(problems)
 }
-

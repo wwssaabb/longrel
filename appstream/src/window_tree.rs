@@ -191,10 +191,7 @@ pub fn canvas_to_client(
 ) -> Option<(WindowId, f64, f64, i32, i32)> {
     // 半开区间：nx/ny=1.0 对应画布最右/最下像素之外，hit_test 用严格 `<` 判定，
     // 闭区间放行 1.0 会让边界点击落到 None 或错窗口（P2-5）。
-    if !nx.is_finite()
-        || !ny.is_finite()
-        || !(0.0..1.0).contains(&nx)
-        || !(0.0..1.0).contains(&ny)
+    if !nx.is_finite() || !ny.is_finite() || !(0.0..1.0).contains(&nx) || !(0.0..1.0).contains(&ny)
     {
         return None;
     }
